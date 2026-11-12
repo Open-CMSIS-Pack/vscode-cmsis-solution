@@ -21,6 +21,7 @@ import { SearchList } from './search-list';
 import './compact-dropdown.css';
 
 export interface CompactDropdownProps {
+    'aria-label'?: string;
     displayText?: (value: string) => string;
     titleText?: (value: string) => string;
     available: string[];
@@ -40,12 +41,14 @@ export interface CompactDropdownProps {
 
 /**
  * A <select>-like dropdown suitable for including in contexts such as a data table.
- * If there is only one option, just a string is rendered.
+ * A single choice remains selectable when the current value is unavailable.
  */
 export const CompactDropdown = (props: CompactDropdownProps) => {
     const [expanded, setExpanded] = React.useState(false);
     const triggerRef = React.useRef(null);
     const rootRef = React.useRef<HTMLDivElement>(null);
+
+    const hasChoices = props.available.length > 1 || (props.available.length === 1 && props.available[0] !== props.selected);
 
     const toggleDropdown = (event: SyntheticEvent) => {
         event.stopPropagation();
@@ -115,17 +118,17 @@ export const CompactDropdown = (props: CompactDropdownProps) => {
         <div className={expanded ? `${props.className} compact-dropdown expanded` : `${props.className} compact-dropdown`} style={props.style} ref={rootRef}>
             <div className='compact-dropdown-inner'>
                 {props.addonBefore && <div className="compact-dropdown-addon-before">{props.addonBefore}</div>}
-                <div className={`compact-dropdown-trigger ${props.disabled ? ' disabled' : ''}`} onClick={toggleDropdown} ref={triggerRef} title={toolTip(props.selected)} tabIndex={0} role='combobox' aria-label={typeof props.addonBefore === 'string' ? props.addonBefore : undefined} aria-haspopup='listbox' aria-expanded={expanded} aria-controls='compact-dropdown-popover'>
+                <div className={`compact-dropdown-trigger ${props.disabled ? ' disabled' : ''}`} onClick={toggleDropdown} ref={triggerRef} title={toolTip(props.selected)} tabIndex={0} role='combobox' aria-label={props['aria-label'] ?? (typeof props.addonBefore === 'string' ? props.addonBefore : undefined)} aria-haspopup='listbox' aria-expanded={expanded} aria-controls='compact-dropdown-popover'>
                     <span className='compact-dropdown-value'>
                         {props.displayText ? props.displayText(props.selected) : props.selected || props.unselectedLabel}
                     </span>
                     {props.tag && <span className='compact-dropdown-tag'>{props.tag}</span>}
                     {props.warning && <span className="codicon codicon-warning compact-dropdown-warn" title={typeof props.warning === 'string' ? props.warning : ''} />}
-                    {props.available.length > 1 && <span className="fa-solid fa-angle-down compact-dropdown-caret" />}
+                    {hasChoices && <span className="fa-solid fa-angle-down compact-dropdown-caret" />}
                 </div>
                 {props.addonAfter && <div className="compact-dropdown-addon-after">{props.addonAfter}</div>}
             </div>
-            {props.available.length > 1 && (
+            {hasChoices && (
                 <Dropdown
                     expanded={expanded}
                     content={searchList}
