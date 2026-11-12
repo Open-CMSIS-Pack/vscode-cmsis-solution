@@ -46,7 +46,8 @@ describe('DebugAdapterSections', () => {
     it('rejects duplicate siblings and fields while permitting repeated leaf identities across branches', () => {
         const leaf: UISection = { id: 'leaf', section: 'Leaf', options: [] };
         const wrapper = new DebuggerWrap(new CTreeItem('debugger'));
-        const create = (sections: UISection[]) => new DebugAdapterSections(sections, () => wrapper, () => wrapper);
+        /** Reads the concrete sections after expanding and validating the declarations. */
+        const create = (sections: UISection[]) => new DebugAdapterSections(sections, () => wrapper, () => wrapper).sections;
         expect(() => create([{ section: 'Root', options: [], subsections: [leaf, leaf] }])).toThrow('Duplicate section identity');
         const field = { name: 'Value', 'yml-node': 'value', type: 'string' as const };
         expect(() => create([{ section: 'Root', options: [field, field] }])).toThrow('Duplicate field identity');
@@ -140,6 +141,23 @@ describe('DebugAdapterSections', () => {
         expect(item.toObject()).toEqual({ settings: { processors: [
             { pname: 'Core0', port: 3333 }, { pname: 'Core1', port: 5555 },
         ] } });
+    });
+
+    it('initializes declared defaults on the first field edit and preserves existing siblings on later edits', () => {
+        const item = new CTreeItem('debugger');
+        item.fromObject({});
+        const wrapper = new DebuggerWrap(item);
+        const settings = new DebugAdapterSections([{
+            section: 'Input', 'yml-node': 'input', options: [
+                { name: 'Value', type: 'string', 'yml-node': 'value' },
+                { name: 'Rate', type: 'number', 'yml-node': 'rate', scale: 1000, default: 2 },
+            ],
+        }], () => wrapper, () => wrapper);
+        settings.setParameter('input', [], 'value', 'first');
+        expect(item.toObject()).toEqual({ input: { rate: 2000, value: 'first' } });
+        settings.setParameter('input', [], 'rate', 3000);
+        settings.setParameter('input', [], 'value', 'second');
+        expect(item.toObject()).toEqual({ input: { rate: 3000, value: 'second' } });
     });
 
     it('creates nested map and sequence children once and restores choices after removal', () => {

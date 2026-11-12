@@ -208,7 +208,7 @@ describe('registry-driven settings actions', () => {
         await perform(source().fields[0].editAction!, 64.7);
         expect(main.controller.activeDebugger?.getSection(['trace', 'swo-uart'])?.item?.getChild('input-clock')?.toObject()).toBe(0);
         await perform(source().fields[0].editAction!, 64);
-        expect(main.controller.activeDebugger?.getTraceSource('swo-uart')?.inputClock).toBe(64000);
+        expect(main.controller.activeDebugger?.getSection(['trace', 'swo-uart'])?.item?.getChild('input-clock')?.toObject()).toBe(64000);
         await perform(source().toggleAction!, false);
         expect(source().selected).toBe(false);
         expect(trace().childCount).toBe(1);
@@ -217,9 +217,9 @@ describe('registry-driven settings actions', () => {
         expect(trace().children).toEqual([]);
         const removed = main.getSolutionSnapshot();
         await main.applySnapshot(disabled);
-        expect(main.controller.activeDebugger?.getTraceSource('swo-uart')?.getValue('mode')).toBe('off');
+        expect(main.controller.activeDebugger?.getSection(['trace', 'swo-uart'])?.getValue('mode')).toBe('off');
         await main.applySnapshot(removed);
-        expect(main.controller.activeDebugger?.getTraceSource('swo-uart')).toBeUndefined();
+        expect(main.controller.activeDebugger?.getSection(['trace', 'swo-uart'])).toBeUndefined();
         expect(onEdit).toHaveBeenCalledTimes(4);
         expect(messages()).toContainEqual({ type: 'IS_DIRTY', data: true });
         expect(messages().filter(message => message.type === 'SETTINGS_ACTION_RESULT').map(message => message.result.status))
