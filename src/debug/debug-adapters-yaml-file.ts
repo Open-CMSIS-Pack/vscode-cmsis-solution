@@ -44,7 +44,8 @@ export type UISectionChildren =
     UIOption<'number', {
         range?: [number, number];
         scale?: number;
-        default?: number;
+        default?: number | string; // A hex literal supplies the initial radix.
+        format?: 'decimal' | 'hex';
     }> |
     UIOption<'enum', {
         values: UIEnumValue[];
