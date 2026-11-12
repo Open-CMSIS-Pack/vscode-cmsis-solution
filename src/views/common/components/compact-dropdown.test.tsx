@@ -33,6 +33,14 @@ describe('CompactDropdown', () => {
         container.remove();
     });
 
+    it('accepts an accessible name independently of a visible addon', () => {
+        React.act(() => {
+            createRoot(container).render(<CompactDropdown aria-label='Debug Adapter' onChange={onChange} selected='Adapter' available={['Adapter']} />);
+        });
+        expect(container.querySelector('[role=combobox]')?.getAttribute('aria-label')).toBe('Debug Adapter');
+        expect(container.querySelector('.compact-dropdown-addon-before')).toBeNull();
+    });
+
     it('renders an empty string if there are no options', () => {
         React.act(() => {
             createRoot(container).render(<CompactDropdown onChange={onChange} selected="" available={[]} />);
@@ -51,6 +59,15 @@ describe('CompactDropdown', () => {
 
         expect(container.textContent?.trim()).toBe(selected);
         expect(container.querySelectorAll('select').length).toBe(0);
+    });
+
+    it('allows the only remaining choice to replace an unavailable selection', () => {
+        React.act(() => {
+            createRoot(container).render(<CompactDropdown onChange={onChange} selected="4000" available={['1000']} />);
+        });
+        React.act(() => Simulate.click(container.querySelector('[role=combobox]')!));
+        React.act(() => Simulate.click(container.querySelector('li[data-value="1000"]')!));
+        expect(onChange).toHaveBeenCalledWith('1000');
     });
 
     it('renders the selected value in a truncatable label with a full-value tooltip', () => {
