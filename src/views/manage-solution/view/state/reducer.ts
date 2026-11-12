@@ -151,7 +151,7 @@ const propertyValue = (
     const values = (properties ?? {}) as Record<string, unknown>;
     const processor = Array.isArray(properties) ? option.pname : undefined;
     if (option.type === 'number') {
-        const defaultValue = option.default ?? option.range?.[1] ?? 0;
+        const defaultValue = Number(option.default ?? option.range?.[1] ?? 0);
         const raw = getProperty<number>(
             option.scale === undefined ? defaultValue : defaultValue * option.scale,
             values,
