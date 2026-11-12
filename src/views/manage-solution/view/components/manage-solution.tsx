@@ -422,7 +422,7 @@ export const ManageSolution = (props: ManageSolutionProps) => {
 
                                                                         const displayVal = propertyValue;
                                                                         const numericDisplay = typeof displayVal === 'string' ? parseFloat(displayVal) : (displayVal as number);
-                                                                        const fallback = o.default ?? o.range?.[1] ?? 0;
+                                                                        const fallback = Number(o.default ?? o.range?.[1] ?? 0);
                                                                         const clamped = Math.min(Math.max(Number.isFinite(numericDisplay) ? numericDisplay : fallback, o.range?.[0] ?? -Infinity), o.range?.[1] ?? Infinity);
                                                                         const committed = Math.trunc(clamped);
                                                                         if (committed !== numericDisplay) {

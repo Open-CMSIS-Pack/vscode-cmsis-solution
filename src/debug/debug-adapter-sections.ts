@@ -18,6 +18,7 @@ import { ETreeItemKind } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { CTreeItemWrap } from '@open-cmsis-pack/cmsis-common/tree-item-wrapper';
 import { DebuggerWrap } from '../solutions/files/csolution-wrap';
 import { UISection } from './debug-adapters-yaml-file';
+import { isHexNumber, storedOptionDefault } from './debug-adapter-options';
 import { resolveSectionYamlBinding, sectionYamlNodeName } from './section-yaml-binding';
 
 /** Binds a checkbox to a stored value instead of the presence of its section. */
@@ -197,7 +198,33 @@ export class DebugAdapterSections {
         if (!branch || !definition || !option) {
             return;
         }
-        const storedValue = option.type === 'number' ? Number(value) : value;
+        if (option.type === 'number' && value === '') {
+            const existing = this.node(branch)?.item;
+            if (!existing) {
+                return;
+            }
+            if (existing.isMap()) {
+                const owner = existing.getValue('pname');
+                if (!existing.getChild(key) || (pname && owner && owner !== pname)) {
+                    return;
+                }
+            }
+
+            // A legacy map can supply the same value to several processors until the first edit.
+            const container = this.ensureBranch(branch)?.item;
+            const targets = container?.isSequence() ? container.getChildren() : [container];
+            for (const target of targets) {
+                if (!target) {
+                    continue;
+                }
+                const processor = target.getValue('pname');
+                if (!pname || processor === pname || (container?.isMap() && !processor)) {
+                    target.removeChild(target.getChild(key));
+                }
+            }
+            return;
+        }
+        const storedValue = option.type === 'number' && !isHexNumber(value) ? Number(value) : value;
         if (option.type === 'number') {
             const numericValue = Number(storedValue);
             const scale = option.scale ?? 1;
@@ -298,8 +325,8 @@ export class DebugAdapterSections {
     private applyDefaults(branch: DebugAdapterSectionDefinition[]): void {
         const debuggerWrap = this.ensureDebugger();
         branch.at(-1)!.ui.options.forEach(option => {
-            if (option.default !== undefined) {
-                const value = option.type === 'number' ? Number(option.default) * (option.scale ?? 1) : option.default;
+            const value = storedOptionDefault(option);
+            if (value !== undefined) {
                 debuggerWrap.setSectionParameter(this.yamlPath(branch), option['yml-node'], value, option.pname);
             }
         });
