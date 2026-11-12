@@ -27,7 +27,7 @@ import { ConfigurationProvider } from '../../vscode-api/configuration-provider';
 import { WebviewManager, WebviewManagerOptions } from '../webview-manager';
 import { ManageSolutionController } from './manage-solution-controller';
 import { AdapterSettingsPresenter, type AdapterSettingsAction } from './adapter-settings-presenter';
-import { settingsFields, type AdapterSnapshot, type SettingsActionRequest, type SettingsActionResult, type SettingsField } from './settings-contract';
+import { settingsFields, type AdapterSnapshot, type SettingsActionRequest, type SettingsActionResult } from './settings-contract';
 import { IncomingMessage, OutgoingMessage } from './messages';
 import { SolutionData } from './view/state/manage-solution-state';
 import { initialState } from './view/state/reducer';
@@ -37,11 +37,15 @@ import { isDeepStrictEqual } from 'util';
 import { OpenCommand } from '../solution-outline/commands/open-command';
 import { IOpenFileExternal } from '../../open-file-external-if';
 
-/** Carries a chosen file path and its validity token into the queued edit. */
-type SettingsFileSelection = {
+/** A completed action carries the same settings revision as its corresponding UI update. */
+type SettingsOutcome = Omit<SettingsActionResult, 'requestId'>;
+
+/** Captures the file dialog inputs and the token checked when it closes. */
+type PreparedFileSelection = {
     editAction: string;
     token: symbol;
-    value: string;
+    title: string;
+    currentPath: string;
 };
 
 export const MANAGE_SOLUTION_WEBVIEW_OPTIONS: Readonly<WebviewManagerOptions> = {
@@ -246,103 +250,94 @@ export class ManageSolutionWebviewMain {
         return this.settingsPresenter.prepare(await this.controller.adapterSettingsContext(autoUpdate));
     }
 
-    private async sendAdapterSettings(): Promise<void> {
-        await this.webviewManager.sendMessage({ type: 'ADAPTER_SETTINGS', snapshot: await this.settingsSnapshot() });
+    /** Publishes the current settings and returns the snapshot delivered to the webview. */
+    private async sendAdapterSettings(): Promise<AdapterSnapshot> {
+        const snapshot = await this.settingsSnapshot();
+        await this.webviewManager.sendMessage({ type: 'ADAPTER_SETTINGS', snapshot });
+        return snapshot;
     }
 
     /** Acknowledges an action with its outcome and the canonical settings snapshot. */
     private async applySettingsRequest(request: SettingsActionRequest): Promise<void> {
-        let status: SettingsActionResult['status'] = 'rejected';
+        let outcome: SettingsOutcome;
         try {
-            status = await this.executeSettingsRequest(request);
+            outcome = await this.executeSettingsRequest(request);
         } catch {
-            status = 'rejected';
+            outcome = { status: 'rejected', snapshot: await this.settingsSnapshot() };
         }
-
         await this.webviewManager.sendMessage({
             type: 'SETTINGS_ACTION_RESULT',
-            result: { requestId: request.requestId, status, snapshot: await this.settingsSnapshot() },
+            result: { requestId: request.requestId, ...outcome },
         });
     }
 
-    /** Orders validation, edits, and Open while releasing the queue before a file dialog. */
-    private async executeSettingsRequest(request: SettingsActionRequest): Promise<SettingsActionResult['status']> {
-        const prepared = await this.enqueueOperation(async () => {
+    /** Orders validation and edits while releasing the queue before a file dialog. */
+    private async executeSettingsRequest(request: SettingsActionRequest): Promise<SettingsOutcome> {
+        const prepared = await this.enqueueOperation(async (): Promise<SettingsOutcome | PreparedFileSelection> => {
             const snapshot = await this.settingsSnapshot();
             const action = this.settingsPresenter.resolve(request);
             if (!action) {
-                return 'rejected';
+                return { status: 'rejected', snapshot };
             }
 
             if (action.kind !== 'browse' && action.kind !== 'open') {
-                return this.commitSettingsAction(request);
+                return this.commitSettingsAction(request.actionId, action);
             }
 
             const field = settingsFields(snapshot.sections).find(field => field.type === 'file'
                 && (field.browseAction === request.actionId || field.openAction === request.actionId));
             if (!field) {
-                return 'rejected';
+                return { status: 'rejected', snapshot };
             }
 
             if (action.kind === 'open') {
                 await this.openFile(field.value.toString());
-                return 'applied';
+                return { status: 'applied', snapshot };
             }
 
             if (!field.editAction) {
-                return 'rejected';
+                return { status: 'rejected', snapshot };
             }
             const token = Symbol();
             this.fileSelections.set(field.editAction, token);
-            return { action, field, token };
+            return { editAction: field.editAction, token, title: action.option?.description ?? 'Select File', currentPath: field.value.toString() };
         });
 
-        if (typeof prepared === 'string') {
+        if ('status' in prepared) {
             return prepared;
         }
 
-        return this.browseSettingsFile(request, prepared.action, prepared.field, prepared.token);
+        return this.browseSettingsFile(request, prepared);
     }
 
-    /** Selects and converts a file path, retaining its validity token until the queued edit finishes. */
-    private async browseSettingsFile(
-        request: SettingsActionRequest,
-        action: AdapterSettingsAction,
-        field: SettingsField,
-        token: symbol,
-    ): Promise<SettingsActionResult['status']> {
-        const editAction = field.editAction;
-        if (!editAction) {
-            return 'rejected';
-        }
-
+    /** Opens the picker outside the queue and revalidates its token and action before committing. */
+    private async browseSettingsFile(request: SettingsActionRequest, prepared: PreparedFileSelection): Promise<SettingsOutcome> {
+        const { editAction, token, currentPath, title } = prepared;
         const solutionDir = this.getSolutionDir();
-        const currentPath = field.value.toString();
         try {
             const files = await vscode.window.showOpenDialog({
                 canSelectMany: false,
                 openLabel: 'Select File',
-                title: action.option?.description ?? 'Select File',
+                title,
                 filters: { 'All Files': ['*'] },
                 defaultUri: vscode.Uri.file(currentPath ? this.absolutePath(currentPath, solutionDir) : solutionDir),
             });
 
-            await this.settingsSnapshot();
-            if (!this.settingsPresenter.resolve(request) || this.fileSelections.get(editAction) !== token) {
-                return 'rejected';
-            }
-
-            const selectedFile = files?.[0];
-            if (!selectedFile) {
-                return 'cancelled';
-            }
-
-            const selectedPath = action.option?.['path-type'] === 'absolute'
-                ? selectedFile.fsPath
-                : path.relative(solutionDir, selectedFile.fsPath);
-            const value = backToForwardSlashes(selectedPath);
-
-            return await this.enqueueOperation(() => this.commitSettingsAction(request, { editAction, token, value }));
+            return await this.enqueueOperation(async (): Promise<SettingsOutcome> => {
+                const snapshot = await this.settingsSnapshot();
+                const current = this.settingsPresenter.resolve(request);
+                if (!current || this.fileSelections.get(editAction) !== token) {
+                    return { status: 'rejected', snapshot };
+                }
+                const selectedFile = files?.[0];
+                if (!selectedFile) {
+                    return { status: 'cancelled', snapshot };
+                }
+                const selectedPath = current.option?.['path-type'] === 'absolute'
+                    ? selectedFile.fsPath
+                    : path.relative(solutionDir, selectedFile.fsPath);
+                return this.commitSettingsAction(editAction, { ...current, kind: 'edit', value: backToForwardSlashes(selectedPath) });
+            });
         } finally {
             if (this.fileSelections.get(editAction) === token) {
                 this.fileSelections.delete(editAction);
@@ -350,21 +345,9 @@ export class ManageSolutionWebviewMain {
         }
     }
 
-    /** Revalidates and records an action while its caller holds the operation queue. */
-    private async commitSettingsAction(
-        request: SettingsActionRequest,
-        selection?: SettingsFileSelection,
-    ): Promise<SettingsActionResult['status']> {
-        let status: SettingsActionResult['status'] = 'rejected';
-
+    /** Records the resolved edit while the caller holds the queue and publishes its resulting state. */
+    private async commitSettingsAction(actionId: string, action: AdapterSettingsAction): Promise<SettingsOutcome> {
         await this.recordEdit('UPDATE_ADAPTER_SETTINGS', async () => {
-            await this.settingsSnapshot();
-            const current = this.settingsPresenter.resolve(request);
-            if (!current || (selection && this.fileSelections.get(selection.editAction) !== selection.token)) {
-                return;
-            }
-
-            const action = selection ? { ...current, kind: 'edit' as const, value: selection.value } : current;
             switch (action.kind) {
                 case 'adapter':
                     this.controller.setSelectedDebugger(action.value as string);
@@ -380,16 +363,12 @@ export class ManageSolutionWebviewMain {
                     break;
                 default:
                     if (action.kind === 'edit') {
-                        this.fileSelections.delete(request.actionId);
+                        this.fileSelections.delete(actionId);
                     }
                     this.controller.applySettingsAction(action);
             }
-
-            status = 'applied';
-            await this.sendContextDataFromControllerState();
         });
-
-        return status;
+        return { status: 'applied', snapshot: await this.sendContextDataFromControllerState() };
     }
 
     /** Keep raw debugger configuration out of table messages and prevent it returning in project edits. */
@@ -539,13 +518,15 @@ export class ManageSolutionWebviewMain {
         await this.sendContextDataFromControllerState();
     }
 
-    private async sendContextDataFromControllerState(): Promise<void> {
-        await Promise.all([
+    /** Broadcasts the current context and returns the settings revision included in that update. */
+    private async sendContextDataFromControllerState(): Promise<AdapterSnapshot> {
+        const [snapshot] = await Promise.all([
             this.sendAdapterSettings(),
             this.webviewManager.sendMessage({ type: 'DATA_CONTEXT_SELECTION', data: this.browserSolutionData() }),
             this.webviewManager.sendMessage({ type: 'IS_DIRTY', data: this.isDirty }),
             this.setBusyState(false),
         ]);
+        return snapshot;
     }
 
     private async addNewProject(): Promise<void> {

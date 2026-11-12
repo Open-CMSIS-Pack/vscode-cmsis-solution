@@ -127,28 +127,6 @@ export class ImageWrap extends CTreeItemWrap {
     get projectName() { return stripSuffix(this.projectContext, '.'); }
 }
 
-/** Wraps one debugger trace transport and its sibling options in the trace sequence. */
-export class DebuggerTraceWrap extends CTreeItemWrap {
-    /** Reports whether this transport captures trace; an omitted mode defaults to off. */
-    get enabled(): boolean {
-        const mode = this.getValue('mode');
-        return mode === 'server' || mode === 'file';
-    }
-
-    /** Switches capture off or enables file output, retaining an already active output mode. */
-    set enabled(enabled: boolean) {
-        if (enabled !== this.enabled) {
-            this.setValue('mode', enabled ? 'file' : 'off');
-        }
-    }
-
-    /** Reads the trace input clock frequency in Hz. */
-    get inputClock(): number | undefined {
-        const value = this.getValue('input-clock');
-        return value === undefined ? undefined : Number(value);
-    }
-}
-
 export class DebuggerWrap extends CTreeItemWrap {
 
     override get nameKey(): string {
@@ -209,69 +187,6 @@ export class DebuggerWrap extends CTreeItemWrap {
         entries.forEach(entry => entry.createChild(param, true).fromObject(value));
     }
 
-    /** Finds a configured trace transport by its marker, including a marker with no value. */
-    getTraceSource(transport: string): DebuggerTraceWrap | undefined {
-        const trace = this.item?.getChild('trace');
-        const source = trace?.isSequence() ? trace.getChildren().find(entry => entry.getChild(transport)) : undefined;
-        return source ? new DebuggerTraceWrap(source) : undefined;
-    }
-
-    get sectionNames(): string[] {
-        return this.item?.getChildren()
-            .map(child => child.getTag()?.toLocaleLowerCase() || '').filter(Boolean) ?? [];
-    }
-
-    isSectionEnabled(section: string): boolean {
-        return !!this.item?.getChild(section);
-    }
-
-    toggleSection(section: string, defaults: Record<string, string | Record<string, string>>): void {
-        let sectionNode = this.item?.getChild(section);
-        if (sectionNode) {
-            // remove section if exists
-            this.item?.removeChild(sectionNode);
-        } else {
-            // create one
-            sectionNode = this.item?.createChild(section, true);
-            sectionNode?.setKind(ETreeItemKind.Map).setText(undefined);
-            for (const [key, value] of Object.entries(defaults)) {
-                if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-                    const entries = Object.entries(value);
-                    sectionNode?.setKind(ETreeItemKind.Sequence);
-                    const pnameNode = sectionNode?.createChild('-');
-                    for (const [k, v] of entries) {
-                        pnameNode?.setValue(k, v);
-                    }
-                } else {
-                    sectionNode?.setValue(key, value as string | undefined);
-                }
-            }
-        }
-    }
-
-    setParameter(section: string | undefined, param: string, value: string | undefined) {
-        const section_node = section ? this.item?.getChild(section) : this.item;
-        if (!section_node) {
-            return;
-        }
-
-        if (section_node.isSequence()) {
-            const children = section_node.getChildren().filter(p => p.getChild()?.getTag() === param);
-            if (children.length > 0) {
-                // For sequence sections, set the parameter on every sequence element.
-                for (const child of children) {
-                    child.setValue(param, value);
-                }
-            } else {
-                // No entries yet: create the first sequence element and set the parameter on it.
-                const entry = section_node.createChild('-');
-                entry.setKind(ETreeItemKind.Map).setText(undefined);
-                entry.setValue(param, value);
-            }
-        } else {
-            section_node.setValue(param, value);
-        }
-    }
 }
 
 export class TargetSetWrap extends CTreeItemWrap {
