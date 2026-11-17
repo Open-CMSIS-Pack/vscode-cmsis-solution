@@ -16,11 +16,10 @@
 
 import path from 'path';
 import * as fs from 'node:fs';
-import { DebugAdapter, DebugAdaptersYamlFile, loadDebugAdaptersYml, UISection, UISectionChildren } from '../../debug/debug-adapters-yaml-file';
+import { DebugAdapter, type DebugAdapterOptionValue, DebugAdaptersYamlFile, loadDebugAdaptersYml } from '../../debug/debug-adapters-yaml-file';
 import { sectionYamlNodeName } from '../../debug/section-yaml-binding';
 import { storedOptionDefault } from '../../debug/debug-adapter-options';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
-import { Optional } from '@open-cmsis-pack/cmsis-common/type-helper';
 import { DebuggerWrap, ImageWrap, ProjectRefWrap, TargetSetWrap, TargetTypeWrap } from '../../solutions/files/csolution-wrap';
 import { CSolutionYamlFile } from '../../solutions/files/csolution-yaml-file';
 import { isAutoRefreshOnFileChangeEnabled, SolutionManager } from '../../solutions/solution-manager';
@@ -30,10 +29,11 @@ import { extractSuffix, stripTwoExtensions } from '@open-cmsis-pack/cmsis-common
 import { CmsisSettingsJsonFile } from './../../global/cmsis-settings-json-file';
 import { GenericPropertyList, getSelectedTargetSet, ImageSelection, ProjectSelection, SolutionData, TargetSet, TargetType } from './view/state/manage-solution-state';
 import { CsolutionService } from '../../json-rpc/csolution-rpc-client';
-import { DebugAdapterSections, sectionYamlPath } from '../../debug/debug-adapter-sections';
+import type { DeviceWithTrace } from '../../debug/debug-adapter-templates';
+import { DebugAdapterSections } from '../../debug/debug-adapter-sections';
 import type { AdapterSettingsAction, AdapterSettingsContext } from './adapter-settings-presenter';
 
-export type CustomDebugAdapterDefaults = { [adapterName: string]: { [propertyName: string]: string | number } };
+export type CustomDebugAdapterDefaults = { [adapterName: string]: { [propertyName: string]: DebugAdapterOptionValue } };
 
 type TargetConfiguration = {
     debugAdapterName?: string;
@@ -54,6 +54,8 @@ export class ManageSolutionController {
     private readonly _cmsisJsonFile = new CmsisSettingsJsonFile();
     private debugAdaptersYmlFile?: DebugAdaptersYamlFile = undefined;
     private availableCoreNamesCache: string[] = [];
+    /** Full metadata for the last applicable device query, including future RPC properties. */
+    private deviceInfo?: DeviceWithTrace;
     private defaults?: TargetConfiguration;
     public customDebugAdapterDefaults: CustomDebugAdapterDefaults = {};
     private _csolutionService?: CsolutionService;
@@ -433,12 +435,13 @@ export class ManageSolutionController {
             (this.defaults?.targetType === this.activeTargetTypeName ? this.defaults?.device : undefined);
     }
 
-    /** Refreshes stored processor names for an explicit context update, ignoring an obsolete device response. */
+    /** Refreshes stored device metadata for an explicit context update, ignoring an obsolete device response. */
     public async getAvailableCoreNames(): Promise<string[]> {
         const device = this.activeDeviceId;
         const info = device ? await this.csolutionService.getDeviceInfo({ id: device }) : undefined;
         if (device === this.activeDeviceId) {
-            this.availableCoreNamesCache = info?.device?.processors?.flatMap(processor => processor.name ? [processor.name] : []) ?? [];
+            this.deviceInfo = info?.device as DeviceWithTrace | undefined;
+            this.availableCoreNamesCache = this.deviceInfo?.processors?.flatMap(processor => processor.name ? [processor.name] : []) ?? [];
         }
         return this.availableCoreNamesCache;
     }
@@ -493,25 +496,19 @@ export class ManageSolutionController {
         return image;
     }
 
-    /** Expands processor options throughout the static settings tree. */
-    private refreshSections(sections: UISection[], usedCores: string[]): void {
-        sections.forEach(section => {
-            if (section['pname-options'] !== undefined) {
-                section.options = this.expandPnameOptions(section, usedCores);
-            }
-            this.refreshSections(section.subsections ?? [], usedCores);
-        });
-    }
-
-    /** Resolves fresh registry declarations so stored states never replace declared initial values. */
-    private sectionModel(): DebugAdapterSections {
-        const definition = this.debugAdaptersYmlFile?.getAdapterByName(this.activeDebuggerName);
-        this.customizeDebugAdapterDefaults(definition);
-        this.refreshSections(definition?.['user-interface'] ?? [], this.usedCoreNames);
+    /** Uses fresh declarations for the active debugger or a newly selected adapter. */
+    private sectionModel(
+        definition: DebugAdapter | undefined = this.debugAdaptersYmlFile?.getAdapterByName(this.activeDebuggerName),
+        getDebugger = () => this.activeDebugger,
+    ): DebugAdapterSections {
         return new DebugAdapterSections(
             definition?.['user-interface'] ?? [],
-            () => this.activeDebugger,
+            getDebugger,
             () => this.activeTargetSetWrap.ensureDebugger(),
+            this.deviceInfo,
+            this.usedCoreNames,
+            definition && this.customDebugAdapterDefaults[definition.name],
+            definition?.defaults,
         );
     }
 
@@ -531,22 +528,12 @@ export class ManageSolutionController {
         const model = this.sectionModel();
         switch (action.kind) {
             case 'edit':
-                model.setParameter(action.root, action.path, action.option!['yml-node'], action.value as string | number, action.option?.pname);
+                model.setParameter(action.root, action.path, action.option!['yml-node'], action.value!, action.option?.pname);
                 break;
             case 'toggle': model.setEnabled(action.root, action.path, action.value as boolean); break;
             case 'add': model.add(action.root, action.path); break;
             case 'remove': model.remove(action.root, action.path); break;
         }
-    }
-
-    private expandPnameOptions(section: UISection, availableCores: string[]): UISectionChildren[] {
-        if (section['pname-options'] === undefined) {
-            return section.options;
-        }
-        if (availableCores.length === 0) {
-            return section.options.map(option => ({ ...option, pname: '' }));
-        }
-        return availableCores.flatMap(core => section.options.map(option => ({ ...option, pname: core })));
     }
 
     /**
@@ -757,28 +744,6 @@ export class ManageSolutionController {
         }
     }
 
-    /** Applies user-provided default overrides to options throughout the adapter's section tree. */
-    private customizeDebugAdapterDefaults(da: Optional<DebugAdapter>) {
-        if (da && da.name in this.customDebugAdapterDefaults && da['user-interface']) {
-            const customConfig = this.customDebugAdapterDefaults[da.name];
-            /** Applies dotted YAML keys recursively, including sections identified by their child IDs. */
-            const applyDefaults = (sections: UISection[], parents: UISection[] = []): void => {
-                sections.forEach(section => {
-                    const branch = [...parents, section];
-                    section.options.forEach(option => {
-                        const yamlKey = [...sectionYamlPath(branch), option['yml-node']].join('.');
-                        if (yamlKey in customConfig) {
-                            option.default = customConfig[yamlKey];
-                        }
-                    });
-                    applyDefaults(section.subsections ?? [], branch);
-                });
-            };
-            applyDefaults(da['user-interface']);
-        }
-        return da;
-    }
-
     /**
      * Sets selected debugger and initializes top-level defaults, preserving the start processor.
      * @param name Debugger adapter name or alias.
@@ -786,25 +751,25 @@ export class ManageSolutionController {
     public setSelectedDebugger(name: string) {
         const startPname = this.activeDebugger?.startPname;
         const adapter = this.debugAdaptersYmlFile?.getAdapterByName(name);
-        this.customizeDebugAdapterDefaults(adapter);
 
         // ultimately convert alias to real name
         const adapterName = adapter?.name ?? name;
 
-        const selectedDebugger: Record<string, string | number> = { name: adapterName };
+        const selectedDebugger: Record<string, DebugAdapterOptionValue> = { name: adapterName };
+        if (startPname !== undefined) {
+            selectedDebugger['start-pname'] = startPname;
+        }
 
-        const uiSection = adapter?.['user-interface']?.find(sec => sectionYamlNodeName(sec) === undefined);
+        const uiSection = adapter && this.sectionModel(adapter, () => undefined).resolvedSections(selectedDebugger)
+            .find(sec => !sec.readOnly && sectionYamlNodeName(sec) === undefined);
         uiSection?.options?.forEach(option => {
             const value = storedOptionDefault(option);
-            if (value !== undefined) {
+            if (value !== undefined && selectedDebugger[option['yml-node']] === undefined) {
                 selectedDebugger[option['yml-node']] = value;
             }
         });
 
         const debuggerWrap = this.activeTargetSetWrap.ensureDebugger(adapterName);
         debuggerWrap.object = selectedDebugger;
-        if (startPname !== undefined) {
-            debuggerWrap.startPname = startPname;
-        }
     }
 };
