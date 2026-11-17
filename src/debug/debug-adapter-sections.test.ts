@@ -23,7 +23,7 @@ import { UISection } from './debug-adapters-yaml-file';
 const captureDefinition: UISection = {
     id: 'capture', section: 'Capture', 'yml-node': 'capture-settings', options: [],
     subsections: [{
-        id: 'group', section: 'Group', usage: 'available',
+        id: 'group', section: 'Group', usage: 'addable',
         'yml-node': { name: 'group-sinks', kind: 'sequence' }, options: [],
         subsections: [{
             id: 'sink', section: 'Sink', usage: 'available', select: true,
@@ -197,10 +197,24 @@ describe('DebugAdapterSections', () => {
         expect(settings.sections[0].subsections?.[0].subsections?.[0].select).toBe(true);
     });
 
+    it('keeps explicitly fixed subsections visible and rejects add/remove operations on them', () => {
+        const { item } = createSettings({ 'capture-settings': { 'group-sinks': [] } });
+        const wrap = new DebuggerWrap(item);
+        const description: UISection = {
+            ...captureDefinition, subsections: [{ ...captureDefinition.subsections![0], usage: 'fixed' }],
+        };
+        const settings = new DebugAdapterSections([description], () => wrap, () => wrap);
+        expect(settings.sections[0].subsections?.[0]).toMatchObject({ section: 'Group' });
+        expect(settings.sections[0].subsections?.[0].usage).toBeUndefined();
+        settings.remove('capture', ['group']);
+        settings.add('capture', ['group']);
+        expect(item.toObject()).toEqual({ 'capture-settings': { 'group-sinks': [] } });
+    });
+
     it('rejects unavailable types and unconfigured paths while retaining existing unavailable children', () => {
         const { item } = createSettings({ 'capture-settings': { 'group-sinks': [] } });
         const description: UISection = {
-            ...captureDefinition, subsections: [{ ...captureDefinition.subsections![0], usage: 'used' }],
+            ...captureDefinition, subsections: [{ ...captureDefinition.subsections![0], usage: 'added' }],
         };
         const debuggerWrap = new DebuggerWrap(item);
         const settings = new DebugAdapterSections([description], () => debuggerWrap, () => debuggerWrap);

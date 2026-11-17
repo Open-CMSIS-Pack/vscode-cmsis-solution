@@ -14,10 +14,11 @@
  * limitations under the License.
  */
 
-import { UISection, UISectionChildren } from '../../debug/debug-adapters-yaml-file';
-import { normalizeNumberOption, readNumberOption } from '../../debug/debug-adapter-options';
-import { sectionYamlNodeName } from '../../debug/section-yaml-binding';
-import { sectionIdentity, sectionYamlPath } from '../../debug/debug-adapter-sections';
+import { type DebugAdapterOptionValue, UISection, UISectionChildren } from '../../debug/debug-adapters-yaml-file';
+import { enumValueInRange, normalizeNumberOption, readNumberOption } from '../../debug/debug-adapter-options';
+import { sectionYamlNodeName, sectionStoragePath } from '../../debug/section-yaml-binding';
+import { sectionIdentity } from '../../debug/debug-adapter-sections';
+import type { CTreeItem, ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { DebuggerWrap } from '../../solutions/files/csolution-wrap';
 import {
     AdapterHeader, AdapterSnapshot, SettingsActionRequest, SettingsField, SettingsFieldBase, SettingsSection, settingsIdentity,
@@ -40,8 +41,21 @@ export type AdapterSettingsAction = {
     root: string;
     path: string[];
     option?: UISectionChildren;
-    value?: string | number | boolean;
+    value?: DebugAdapterOptionValue;
+    canEnable?: boolean;
 };
+
+/** Assigns distinct dropdown keys when different YAML scalars have the same display text. */
+function enumChoiceKeys(option: Extract<UISectionChildren, { type: 'enum' }>): Map<DebugAdapterOptionValue, string> {
+    const values = new Set(option.values.map(choice => choice.value));
+    const distinctLabels = new Set(Array.from(values, String));
+    const needsTypedKeys = distinctLabels.size < values.size;
+    const keys = new Map<DebugAdapterOptionValue, string>();
+    for (const value of values) {
+        keys.set(value, needsTypedKeys ? JSON.stringify([value]) : String(value));
+    }
+    return keys;
+}
 
 /** Registers a host-only address and returns the opaque action identity exposed to the webview. */
 type RegisterAction = (address: AdapterSettingsAction, identity: string[]) => string;
@@ -103,7 +117,14 @@ export class AdapterSettingsPresenter {
                     if (value === undefined) {
                         return undefined;
                     }
-                } else if (typeof value !== 'string' || (option.type === 'enum' && !option.values.some(choice => choice.value === value))) {
+                } else if (option.type === 'enum') {
+                    const keys = enumChoiceKeys(option);
+                    const choice = option.values.find(candidate => keys.get(candidate.value) === value);
+                    if (!choice || !enumValueInRange(option, choice.value)) {
+                        return undefined;
+                    }
+                    value = choice.value;
+                } else if (typeof value !== 'string') {
                     return undefined;
                 }
                 break;
@@ -111,7 +132,7 @@ export class AdapterSettingsPresenter {
             case 'enableDebugger':
             case 'toggle':
             case 'autoUpdate':
-                if (typeof value !== 'boolean') {
+                if (typeof value !== 'boolean' || (address.kind === 'toggle' && value && address.canEnable === false)) {
                     return undefined;
                 }
                 break;
@@ -178,12 +199,12 @@ export class AdapterSettingsPresenter {
         const path = identity.slice(1);
         const disabled = inheritedDisabled || section.select === false;
         const children = section.subsections ?? [];
-        const sectionNode = context.debugger?.getSection(sectionYamlPath(branch))?.item;
+        const sectionNode = context.debugger?.getSection(sectionStoragePath(branch))?.item;
 
         /** Registers a section action using its complete path or a candidate child's path. */
         const sectionAction = (kind: AdapterSettingsAction['kind'], child?: UISection) => {
             const childPath = child ? [...path, sectionIdentity(child)] : path;
-            return action({ kind, root, path: childPath }, [root, ...childPath]);
+            return action({ kind, root, path: childPath, ...(kind === 'toggle' ? { canEnable: section.condition !== false } : {}) }, [root, ...childPath]);
         };
         const fields = section.options.map(option => {
             const fieldIdentity = [...identity, option['yml-node'], option.pname ?? ''];
@@ -203,21 +224,22 @@ export class AdapterSettingsPresenter {
                 disabled,
                 editAction: disabled ? undefined : fieldAction('edit'),
             };
-            return this.prepareField(option, valueNode?.getValue(option['yml-node']), base, fieldAction);
+            return this.prepareField(option, valueNode, base, fieldAction);
         });
 
         return {
             id: this.identity('section', [contextId, ...identity]),
-            label: section.section,
+            label: section.section ?? '',
             description: section.description,
             warning: section.warning,
             disabled,
             selected: section.select,
             toggleAction: section.select !== undefined && !inheritedDisabled
+                && (section.condition !== false || section.select)
                 && (sectionYamlNodeName(section) || (branch.length > 1 && section.id)) ? sectionAction('toggle') : undefined,
             removeAction: section.usage === 'used' ? sectionAction('remove') : undefined,
             addActions: disabled ? [] : children.filter(child => child.usage === 'available').map(child => ({
-                label: child.section, action: sectionAction('add', child),
+                label: child.section ?? '', action: sectionAction('add', child),
             })),
             childCount: children.some(child => child.usage !== undefined)
                 ? children.filter(child => child.usage === 'used').length : undefined,
@@ -231,21 +253,31 @@ export class AdapterSettingsPresenter {
     /** Resolves type-specific display values and file actions from common field presentation data. */
     private prepareField(
         option: UISectionChildren,
-        raw: string | undefined,
+        valueNode: ITreeItem<CTreeItem> | undefined,
         base: SettingsFieldBase,
         action: (kind: 'edit' | 'browse' | 'open') => string,
     ): SettingsField {
+        const raw = valueNode?.getValue(option['yml-node']);
         switch (option.type) {
             case 'number': {
                 const value = readNumberOption(option, raw);
-                return { ...base, type: 'number', value, min: option.range?.[0], max: option.range?.[1] } satisfies SettingsField;
+                return { ...base, type: 'number', value, format: option.format, min: option.range?.[0], max: option.range?.[1] } satisfies SettingsField;
             }
             case 'enum': {
-                const value = raw ?? option.default ?? '';
+                const scalar = valueNode?.getChild(option['yml-node'])?.toObject() ?? raw ?? option.default ?? '';
+                const current = typeof scalar === 'boolean' || typeof scalar === 'number' ? scalar : String(scalar);
+                const keys = enumChoiceKeys(option);
+                const value = keys.get(current) ?? String(current);
+                const choices = option.values.filter(choice => enumValueInRange(option, choice.value));
+                let warning = base.warning;
+                if (!warning && !choices.some(choice => keys.get(choice.value) === value)) {
+                    warning = option.values.some(choice => keys.get(choice.value) === value)
+                        ? `Value outside the allowed range: ${current}` : `Unknown value: ${current}`;
+                }
                 return {
                     ...base, type: 'enum', value,
-                    choices: option.values.map(choice => ({ label: choice.name, value: choice.value, description: choice.description })),
-                    warning: option.values.some(choice => choice.value === value) ? undefined : `Unknown value: ${value}`,
+                    choices: choices.map(choice => ({ label: choice.name, value: keys.get(choice.value)!, description: choice.description })),
+                    warning,
                 } satisfies SettingsField;
             }
             case 'file': {
