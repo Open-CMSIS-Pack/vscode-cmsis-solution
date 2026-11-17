@@ -198,6 +198,44 @@ describe('registry-driven settings actions', () => {
             .toEqual(['rejected', 'applied']);
     });
 
+    it('writes the typed value of a scalar, named, or value-only enum choice', async () => {
+        const { main, latest, perform, send } = await setup();
+        const registry = main.controller['debugAdaptersYmlFile']!;
+        registry.rootItem = new CTreeItem('');
+        registry.rootItem.fromObject({ 'debug-adapters': [{
+            name: 'Modes',
+            template: 'unused.adapter.json',
+            'user-interface': [{
+                section: 'Modes',
+                options: [{
+                    name: 'Mode',
+                    type: 'enum',
+                    'yml-node': 'mode',
+                    default: false,
+                    values: ['auto', false, { name: 'On', value: true }, { name: 'Literal', value: 'true' }, { name: 'monitor' }, { value: 0 }, { name: 'TCP server', value: 'server', description: 'TCP' }],
+                }],
+            }],
+        }] });
+        main.controller.setSelectedDebugger('Modes');
+        await send({ type: 'GET_ADAPTER_SETTINGS' });
+
+        const field = latest().sections[0].fields[0];
+        expect(main.controller.activeDebugger?.object).toEqual({ name: 'Modes', mode: false });
+        if (field.type !== 'enum') {
+            throw new Error('Expected enum field');
+        }
+        expect(field.choices.map(choice => choice.label)).toEqual(['auto', 'false', 'On', 'Literal', 'monitor', '0', 'TCP server']);
+        expect(field.choices[6].description).toBe('TCP');
+        expect(field.value).toBe(field.choices[1].value);
+        expect(field.choices[2].value).not.toBe(field.choices[3].value);
+        const storedValues = ['auto', false, true, 'true', 'monitor', 0, 'server'];
+        for (const [index, stored] of storedValues.entries()) {
+            await perform(field.editAction!, field.choices[index].value);
+            expect(main.controller.activeDebugger?.object).toEqual({ name: 'Modes', mode: stored });
+            expect(latest().sections[0].fields[0].value).toBe(field.choices[index].value);
+        }
+    });
+
     it('adds, edits, disables and removes trace through opaque actions and restores undo/redo snapshots', async () => {
         const { main, latest, perform, onEdit, messages } = await setup();
         const trace = () => latest().sections.find(section => section.label === 'Trace')!;
@@ -224,6 +262,34 @@ describe('registry-driven settings actions', () => {
         expect(messages()).toContainEqual({ type: 'IS_DIRTY', data: true });
         expect(messages().filter(message => message.type === 'SETTINGS_ACTION_RESULT').map(message => message.result.status))
             .toEqual(['applied', 'rejected', 'applied', 'applied', 'applied']);
+    });
+
+    it('rejects stale Add and enable actions when protocol changes and restores conditions with undo/redo', async () => {
+        const { main, latest, perform, messages } = await setup();
+        const trace = () => latest().sections.find(section => section.label === 'Trace')!;
+        const source = () => trace().children.find(section => section.label === 'Serial Wire')!;
+        const initial = latest();
+        const add = trace().addActions.find(action => action.label === 'Serial Wire')!.action;
+        await perform(add);
+        const swd = main.getSolutionSnapshot();
+        const protocol = latest().sections.flatMap(section => section.fields).find(field => field.label === 'Protocol')!;
+        await perform(protocol.editAction!, 'jtag');
+        expect(source().warning).toBe('Serial Wire trace requires device support and SWD.');
+        await perform(add, undefined, initial);
+        expect(messages().filter(message => message.type === 'SETTINGS_ACTION_RESULT').at(-1)).toMatchObject({ result: { status: 'rejected' } });
+        const snapshot = latest();
+        const toggle = source().toggleAction!;
+        await perform(toggle, true, snapshot);
+        expect(messages().filter(message => message.type === 'SETTINGS_ACTION_RESULT').at(-1)).toMatchObject({ result: { status: 'rejected' } });
+        await perform(toggle, false);
+        expect(source()).toMatchObject({ selected: false, toggleAction: undefined });
+        const jtag = main.getSolutionSnapshot();
+        await main.applySnapshot(swd);
+        expect(source()).toMatchObject({ selected: true, warning: undefined });
+        await main.applySnapshot(jtag);
+        expect(source()).toMatchObject({ selected: false, warning: 'Serial Wire trace requires device support and SWD.' });
+        await perform(source().removeAction!);
+        expect(trace().addActions.map(action => action.label)).not.toContain('Serial Wire');
     });
 
     it('rejects stale context and unknown actions and keeps debugger state out of browser table snapshots', async () => {

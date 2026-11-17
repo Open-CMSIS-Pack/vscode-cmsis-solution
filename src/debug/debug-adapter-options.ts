@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { UISectionChildren } from './debug-adapters-yaml-file';
+import type { DebugAdapterOptionValue, UISectionChildren } from './debug-adapters-yaml-file';
 
 /** Numeric option metadata used for display values and edits. */
 type NumberOption = Extract<UISectionChildren, { type: 'number' }>;
@@ -109,8 +109,17 @@ export function normalizeNumberOption(option: NumberOption, input: string | numb
     return Number.isFinite(stored) ? stored : undefined;
 }
 
+/** Checks numeric enum choices against their resolved inclusive bounds, retaining symbolic choices. */
+export function enumValueInRange(option: Extract<UISectionChildren, { type: 'enum' }>, value: DebugAdapterOptionValue): boolean {
+    if (typeof value === 'boolean') {
+        return true;
+    }
+    const numeric = parseOptionNumber(value);
+    return !option.range || numeric === undefined || (numeric >= option.range[0] && numeric <= option.range[1]);
+}
+
 /** Converts a declared default to storage units without losing its initial radix. */
-export function storedOptionDefault(option: UISectionChildren): string | number | undefined {
+export function storedOptionDefault(option: UISectionChildren): DebugAdapterOptionValue | undefined {
     if (option.type !== 'number' || option.default === undefined) {
         return option.default;
     }
