@@ -15,12 +15,60 @@
  */
 
 .settings-tree { display: grid; grid-template-columns: 190px minmax(0, 1fr); margin-top: 20px; min-height: 225px; }
-.settings-navigation { border-right: 1px solid var(--vscode-panel-border); }
-.settings-navigation-row { cursor: pointer; border-right: 2px solid transparent; outline-offset: -2px; margin-bottom: 8px; margin-right: -1px; }
+.settings-navigation {
+    --navigation-indent: 22px;
+    --navigation-header-inset: 12px;
+    --navigation-checkbox-width: 20px;
+    --navigation-header-gap: 4px;
+    --navigation-guide-color: var(--vscode-tree-indentGuidesStroke, var(--vscode-panel-border));
+    padding-top: 6px;
+    border-right: 1px solid var(--vscode-panel-border);
+}
+.settings-navigation-row {
+    position: relative;
+    padding-left: calc(var(--navigation-depth) * var(--navigation-indent));
+    cursor: pointer;
+    border-right: 2px solid transparent;
+    outline-offset: -2px;
+    margin-right: -1px;
+}
+.settings-navigation-row + .settings-navigation-row:not([data-subsection]) { margin-top: 20px; }
+.settings-navigation-guide {
+    position: absolute;
+    pointer-events: none;
+    left: calc(var(--navigation-header-inset) + var(--navigation-checkbox-width) / 2 + var(--guide-depth) * var(--navigation-indent));
+    top: 0;
+    bottom: 0;
+    border-left: 1px solid var(--navigation-guide-color);
+}
+.settings-navigation-guide[data-ends] { bottom: 1px; }
+.settings-navigation-row[data-has-subsections] .settings-label {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+}
+.settings-navigation-row[data-has-subsections] .settings-label::before,
+.settings-navigation-row[data-has-subsections] .settings-label::after {
+    content: '';
+    flex: 1;
+}
+.settings-navigation-row[data-has-subsections] .settings-label::after {
+    margin-left: calc(var(--navigation-indent) - var(--navigation-checkbox-width) / 2 - var(--navigation-header-gap));
+    border-left: 1px solid var(--navigation-guide-color);
+}
 .settings-navigation-row:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 .settings-navigation-row.active { color: var(--vscode-textLink-foreground); border-right-color: var(--vscode-focusBorder); }
-.settings-navigation .settings-section-header { padding: 0 10px 0 12px; gap: 4px; }
-.settings-navigation .settings-checkbox-slot { flex-basis: 20px; }
+.settings-navigation .settings-section-header {
+    min-height: 30px;
+    padding: 0 10px 0 var(--navigation-header-inset);
+    gap: var(--navigation-header-gap);
+}
+.settings-navigation .settings-checkbox-slot {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    flex-basis: var(--navigation-checkbox-width);
+}
 .settings-section-header { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 14px; }
 .settings-checkbox-slot { flex: 0 0 16px; }
 .settings-chevron-slot { flex: 0 0 16px; }
@@ -38,6 +86,26 @@
 .settings-section-body > .settings-container:first-of-type { margin-top: 15px; }
 .settings-section-body > .settings-container:first-child { margin-top: 0; }
 .settings-container .settings-section-body > .settings-container:last-child { margin-bottom: 10px; }
+.settings-inline-section { margin-bottom: 8px; }
+.settings-inline-section > .settings-section-header { padding: 0; min-height: 32px; }
+.settings-inline-section > .settings-section-header > .settings-label { font-weight: 600; }
+.settings-inline-section > .settings-section-body { padding: 0; }
+.settings-inline-row { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 16px; align-items: start; min-width: 0; }
+.settings-inline-row[data-inline-layout='columns'] { grid-template-columns: var(--settings-header-width) minmax(0, 1fr); }
+.settings-inline-row > .settings-section-header { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+.settings-inline-row > .settings-section-header > .settings-label { min-width: 0; }
+.settings-inline-row > .settings-section-body { min-width: 0; }
+.settings-inline-row > .settings-section-body > .settings-field:first-child { margin-top: 0; }
+.settings-inline-row .settings-actions:empty { display: none; }
+.settings-inline-row > .settings-section-body > .settings-field > .compact-dropdown { flex: 1; min-width: 0; }
+.settings-layout-probe { position: fixed; left: -100000px; top: 0; visibility: hidden; pointer-events: none; width: max-content; max-width: none; contain: layout style; }
+.settings-layout-probe .settings-layout-sample { display: block; width: max-content; max-width: none; }
+.settings-layout-probe .settings-section-header { width: max-content; max-width: none; flex-wrap: nowrap; }
+.settings-layout-probe .settings-label { flex: none; white-space: nowrap; overflow-wrap: normal; }
+.settings-layout-probe .settings-section-body { width: max-content; }
+.settings-layout-probe .settings-field { width: max-content; flex-wrap: nowrap; }
+.settings-layout-probe .settings-field > * { flex: none; width: max-content; max-width: none; }
+.settings-unlabeled-section > .settings-section-body > .settings-field:first-child { margin-top: 0; }
 .settings-field { display: flex; align-items: center; gap: 8px; margin: 14px 0; flex-wrap: wrap; }
 .settings-content-section > .settings-section-body > .settings-field:first-child { margin-top: 0; }
 .settings-field > .ant-input-number-group-wrapper, .settings-field > .ant-input-group-wrapper { flex: 1; min-width: 0; }
@@ -51,7 +119,7 @@
 .settings-field-warning-slot { display: inline-flex; align-items: center; width: 16px; flex: none; margin-inline-start: auto; }
 .settings-processor { min-width: 70px; }
 .settings-warning { color: var(--vscode-editorWarning-foreground); }
-.settings-section-header .settings-warning { display: inline-flex; align-items: center; font-size: 16px; }
+.settings-warning-icon { display: inline-flex; align-items: center; flex: none; font-size: 16px; }
 .settings-warning-tooltip { white-space: pre-line; }
 .settings-adapter-choice { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 .settings-adapter-header .settings-adapter-choice .compact-dropdown { width: 252px; }

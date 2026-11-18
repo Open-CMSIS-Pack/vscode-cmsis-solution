@@ -65,6 +65,7 @@ export type UISectionChildren =
 /** Describes a settings section at any depth, including optional switches and dynamic children. */
 export type UISection = {
     id?: string;                       // Stable identity within the parent, falling back to the YAML node or label.
+    layoutId?: string;                 // Generated identity for a layout-only section, independent of YAML storage.
     section: string | null;             // Empty or null labels leave the section's content visible without a heading.
     description?: string;               // Hover over text.
     warning?: string;                   // Constraint tooltip, including when disabled; active sections also show a warning icon.
