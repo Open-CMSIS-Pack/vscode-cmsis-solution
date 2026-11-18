@@ -198,6 +198,58 @@ describe('registry-driven settings actions', () => {
             .toEqual(['rejected', 'applied']);
     });
 
+    it('enables compact unnamed Telnet settings with custom defaults and restores edits through undo/redo', async () => {
+        const { main, latest, perform, send } = await setup();
+        main.controller.customDebugAdapterDefaults = { 'CMSIS-DAP@pyOCD': { 'telnet.mode': 'console' } };
+        await send({ type: 'GET_ADAPTER_SETTINGS' });
+        const telnet = () => latest().sections.find(section => section.label === 'Telnet')!;
+        const initialChildId = telnet().children[0].id;
+        expect(telnet()).toMatchObject({ selected: false, children: [{ label: '', collapsible: false, disabled: true }] });
+        expect(main.controller.activeDebugger?.object).not.toHaveProperty('telnet');
+
+        await perform(telnet().toggleAction!, true);
+        expect(telnet().children[0]).toMatchObject({ id: initialChildId, fields: [{ value: 'console', disabled: false }] });
+        expect(main.controller.activeDebugger?.object).toMatchObject({ telnet: [{ mode: 'console' }] });
+        const enabled = main.getSolutionSnapshot();
+        await perform(telnet().children[0].fields[0].editAction!, 'file');
+        const edited = main.getSolutionSnapshot();
+        expect(main.controller.activeDebugger?.object).toMatchObject({ telnet: [{ mode: 'file' }] });
+
+        await main.applySnapshot(enabled);
+        expect(telnet().children[0]).toMatchObject({ id: initialChildId, fields: [{ value: 'console' }] });
+        await main.applySnapshot(edited);
+        expect(telnet().children[0].fields[0].value).toBe('file');
+        await perform(telnet().toggleAction!, false);
+        expect(main.controller.activeDebugger?.object).not.toHaveProperty('telnet');
+        expect(telnet().children[0]).toMatchObject({ id: initialChildId, disabled: true });
+    });
+
+    it('routes anonymous root and nested groups by declaration index while sharing parent storage', async () => {
+        const { main, send, latest, perform } = await setup();
+        const registry = main.controller['debugAdaptersYmlFile']!;
+        registry.rootItem = new CTreeItem('');
+        registry.rootItem.fromObject({ 'debug-adapters': [{
+            name: 'Layout', template: 'unused.json', 'user-interface': [
+                { options: [{ name: 'First', type: 'string', 'yml-node': 'first', default: 'one' }] },
+                { section: null, options: [{ name: 'Second', type: 'string', 'yml-node': 'second', default: 'two' }] },
+                { section: 'Section[0]', 'yml-node': 'section[0]', subsections: [
+                    { options: [{ name: 'Third', type: 'string', 'yml-node': 'third' }] },
+                    { section: '', options: [{ name: 'Fourth', type: 'string', 'yml-node': 'fourth' }] },
+                ] },
+            ],
+        }] });
+        main.controller.setSelectedDebugger('Layout');
+        await send({ type: 'GET_ADAPTER_SETTINGS' });
+        const [first, second, parent] = latest().sections;
+        expect(new Set([first.id, second.id, parent.id]).size).toBe(3);
+        await perform(second.fields[0].editAction!, 'updated');
+        await perform(parent.children[1].fields[0].editAction!, 'nested');
+        expect(latest().sections[1].id).toBe(second.id);
+        expect(main.controller.activeDebugger?.object).toEqual({
+            name: 'Layout', first: 'one', second: 'updated', 'section[0]': { fourth: 'nested' },
+        });
+    });
+
     it('writes the typed value of a scalar, named, or value-only enum choice', async () => {
         const { main, latest, perform, send } = await setup();
         const registry = main.controller['debugAdaptersYmlFile']!;
