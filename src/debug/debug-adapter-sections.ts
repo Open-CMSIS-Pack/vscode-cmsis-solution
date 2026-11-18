@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { ETreeItemKind } from '@open-cmsis-pack/cmsis-common/tree-item';
+import { ETreeItemKind, type CTreeItem, type ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { CTreeItemWrap } from '@open-cmsis-pack/cmsis-common/tree-item-wrapper';
 import { DebuggerWrap, type SectionPathSegment } from '../solutions/files/csolution-wrap';
 import { type DebugAdapterOptionValue, RegistryValue, UISection, validateLiteralBindings } from './debug-adapters-yaml-file';
@@ -39,12 +39,16 @@ type DebugAdapterSectionDefinition = {
 /** Resolves the identity used in section messages, retaining legacy root label normalization. */
 export function sectionIdentity(section: UISection, root = false): string {
     const label = section.section ?? '';
-    return section.id ?? sectionYamlNodeName(section) ?? (root ? label.toLocaleLowerCase() : label);
+    return section.id ?? sectionYamlNodeName(section) ?? section.layoutId ?? (root ? label.toLocaleLowerCase() : label);
 }
 
-/** Converts a descriptor branch into map keys or markers identifying sequence entries. */
+/** Builds option override paths, omitting optional selectors that identify an entry rather than a subtree. */
 export function sectionYamlPath(branch: UISection[]): string[] {
     return branch.flatMap((section, depth) => {
+        const binding = section['yml-node'];
+        if (typeof binding === 'object' && binding.optional && 'value' in binding) {
+            return [];
+        }
         const key = sectionYamlNodeName(section) ?? (depth > 0 ? section.id : undefined);
         return key ? [key] : [];
     });
@@ -322,6 +326,28 @@ export class DebugAdapterSections {
         return sectionStoragePath(branch.map(definition => definition.ui));
     }
 
+    /** Migrates a marked map intact or copies shared fields to each declared selector. */
+    private migrateMap(item: ITreeItem<CTreeItem>, selectors: { name: string; value?: unknown }[]): void {
+        if (!selectors.length) {
+            return;
+        }
+        const fields = item.getChildren();
+        const marked = selectors.some(selector => item.getChild(selector.name));
+        item.removeChildrenNotInTags([]);
+        item.setKind(ETreeItemKind.Sequence).setText(undefined);
+
+        for (const selector of selectors) {
+            const entry = item.createChild('-').setKind(ETreeItemKind.Map);
+            fields.forEach(field => entry.addChild(field.clone(entry)));
+            if (marked) {
+                break;
+            }
+            if (selector.value != null && selector.value !== '') {
+                entry.createChild(selector.name).fromObject(selector.value);
+            }
+        }
+    }
+
     /** Creates containers in the required shape, migrating shared maps when multiple processors are used. */
     private ensureBranch(branch: DebugAdapterSectionDefinition[]): CTreeItemWrap | undefined {
         const debuggerWrap = this.ensureDebugger();
@@ -340,28 +366,68 @@ export class DebugAdapterSections {
                     || definition.dynamic?.kind === 'sequence' || multipleProcessors;
                 node?.item?.setKind(sequence ? ETreeItemKind.Sequence : ETreeItemKind.Map).setText(undefined);
             } else if (multipleProcessors && node?.item?.isMap()) {
-                const fields = node.item.getChildren();
-                node.item.removeChildrenNotInTags([]);
-                node.item.setKind(ETreeItemKind.Sequence).setText(undefined);
-
-                for (const pname of processorNames) {
-                    const entry = node.item.createChild('-').setKind(ETreeItemKind.Map);
-                    fields.forEach(field => entry.addChild(field.clone(entry)));
-                    entry.setValue('pname', pname);
-                }
+                this.migrateMap(node.item, Array.from(processorNames, value => ({ name: 'pname', value })));
+            } else if (node?.item?.isMap() && definition.ui['yml-node'] !== undefined
+                && resolveSectionYamlBinding(definition.ui['yml-node']).kind === 'sequence') {
+                const selectors = (definition.subsections ?? []).flatMap(child => {
+                    const binding = child.ui['yml-node'];
+                    return typeof binding === 'object' && binding.optional && 'value' in binding ? [binding] : [];
+                });
+                this.migrateMap(node.item, selectors);
             }
         }
         return node;
     }
 
-    /** Initializes only a newly created section's fields, converting display defaults to storage units. */
+    /** Identifies static branches with initial values, without materializing empty or optional children. */
+    private hasInitialValues(definition: DebugAdapterSectionDefinition): boolean {
+        return definition.ui.condition !== false && definition.ui.select !== false
+            && (definition.ui.select === true
+                || definition.ui.options.some(option => storedOptionDefault(option) !== undefined)
+                || (definition.subsections ?? []).some(child => this.hasInitialValues(child)));
+    }
+
+    /** Fills missing fields and initializes static children, retaining values in shared layout containers. */
     private applyDefaults(branch: DebugAdapterSectionDefinition[]): void {
         const debuggerWrap = this.ensureDebugger();
-        branch.at(-1)!.ui.options.forEach(option => {
+        const path = this.yamlPath(branch);
+        const container = debuggerWrap.getSection(path)?.item;
+        if (!container) {
+            return;
+        }
+
+        for (const option of branch.at(-1)!.ui.options) {
             const value = storedOptionDefault(option);
-            if (value !== undefined) {
-                debuggerWrap.setSectionParameter(this.yamlPath(branch), option['yml-node'], value, option.pname);
+            if (value === undefined) {
+                continue;
             }
-        });
+            const entries = container.isSequence()
+                ? container.getChildren().filter(entry => !option.pname || entry.getValue('pname') === option.pname)
+                : [container];
+            if (entries.length === 0) {
+                debuggerWrap.setSectionParameter(path, option['yml-node'], value, option.pname);
+                continue;
+            }
+            for (const entry of entries) {
+                if (!entry.getChild(option['yml-node'])) {
+                    entry.createChild(option['yml-node']).fromObject(value);
+                }
+            }
+        }
+
+        for (const child of branch.at(-1)!.subsections ?? []) {
+            if (!this.hasInitialValues(child)) {
+                continue;
+            }
+            const childBranch = [...branch, child];
+            const sharesParentStorage = this.yamlPath(childBranch).length === path.length;
+            if (sharesParentStorage || !this.node(childBranch)) {
+                const node = this.ensureBranch(childBranch);
+                this.applyDefaults(childBranch);
+                if (node && child.ui.select === true) {
+                    child.switch?.write(node, true);
+                }
+            }
+        }
     }
 }

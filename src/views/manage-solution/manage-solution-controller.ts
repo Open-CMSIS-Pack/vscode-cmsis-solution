@@ -760,14 +760,17 @@ export class ManageSolutionController {
             selectedDebugger['start-pname'] = startPname;
         }
 
-        const uiSection = adapter && this.sectionModel(adapter, () => undefined).resolvedSections(selectedDebugger)
-            .find(sec => !sec.readOnly && sectionYamlNodeName(sec) === undefined);
-        uiSection?.options?.forEach(option => {
-            const value = storedOptionDefault(option);
-            if (value !== undefined && selectedDebugger[option['yml-node']] === undefined) {
-                selectedDebugger[option['yml-node']] = value;
+        if (adapter) {
+            const sections = this.sectionModel(adapter, () => undefined).resolvedSections(selectedDebugger);
+            const options = sections.filter(section => !section.readOnly && section.condition !== false
+                && sectionYamlNodeName(section) === undefined).flatMap(section => section.options);
+            for (const option of options) {
+                const value = storedOptionDefault(option);
+                if (value !== undefined && selectedDebugger[option['yml-node']] === undefined) {
+                    selectedDebugger[option['yml-node']] = value;
+                }
             }
-        });
+        }
 
         const debuggerWrap = this.activeTargetSetWrap.ensureDebugger(adapterName);
         debuggerWrap.object = selectedDebugger;

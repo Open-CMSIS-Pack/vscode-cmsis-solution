@@ -988,7 +988,7 @@ describe('manage-solution-controller', () => {
         controller['debugAdaptersYmlFile'] = registry;
         await controller.getAvailableCoreNames();
         await controller.adapterSettingsContext(true);
-        editSetting(controller, 'telnet', 'mode', 'off', [], 'M55_HE');
+        editSetting(controller, 'telnet', 'mode', 'off', [JSON.stringify(['pname', 'M55_HE'])]);
 
         expect(stdio?.getChildren()).toHaveLength(2);
         expect(stdio?.getChildByValue('pname', 'M55_HP')?.getValue('mode')).toBe('console');
@@ -1021,7 +1021,7 @@ describe('manage-solution-controller', () => {
         await controller.adapterSettingsContext(true);
         expect(stdio?.toObject()).toEqual(entries);
 
-        editSetting(controller, 'telnet', 'mode', 'file', [], 'C0');
+        editSetting(controller, 'telnet', 'mode', 'file', [JSON.stringify(['pname', 'C0'])]);
 
         expect(stdio?.toObject()).toEqual([...entries, { pname: 'C0', mode: 'file' }]);
     });

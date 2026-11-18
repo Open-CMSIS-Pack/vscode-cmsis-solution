@@ -368,11 +368,17 @@ function expandSections(
         if (!Array.isArray(definitions)) {
             throw new Error('UI sections must resolve to a list');
         }
-        const results = definitions.flatMap(entry => {
+        const results = definitions.flatMap((entry, index) => {
             const generated = literal || typeof input === 'string' || typeof entry === 'string';
             const definition = literal || typeof input === 'string' ? entry : render(entry, context, scope);
             try {
-                return expandOne(definition as UISection, parents, scope, inherited, generated);
+                const expanded = expandOne(definition as UISection, parents, scope, inherited, generated);
+                for (const section of expanded) {
+                    if (!bindingsOnly && !section.id && !section.section && !sectionYamlNodeName(section)) {
+                        section.layoutId = `section[${index}]`;
+                    }
+                }
+                return expanded;
             } catch (error) {
                 if (!bindingsOnly) {
                     console.error(`Invalid adapter section ${entry?.section ?? ''}:`, error);
@@ -385,7 +391,14 @@ function expandSections(
         }
         const identities = new Map<string, number>();
         const addresses = new Map<string, number>();
+        const namedIdentities = new Set(results.filter(section => !section.layoutId).map(section =>
+            section.id ?? sectionYamlNodeName(section) ?? (parents.length ? section.section : section.section?.toLocaleLowerCase())));
         for (const result of results) {
+            if (result.layoutId) {
+                while (namedIdentities.has(result.layoutId)) {
+                    result.layoutId += '#';
+                }
+            }
             const binding = result['yml-node'];
             const identity = result.id ?? sectionYamlNodeName(result) ?? result.section ?? '';
             identities.set(identity, (identities.get(identity) ?? 0) + 1);
@@ -590,6 +603,7 @@ function expandSections(
                 ...storage,
                 ...field(presentation) as typeof presentation,
             };
+            ui.section ??= '';
             if (readOnly) {
                 ui.readOnly = true;
                 ui.usage = undefined;
