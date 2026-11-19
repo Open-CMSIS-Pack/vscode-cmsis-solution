@@ -82,7 +82,7 @@ const expressions = new Eta({ useWith: true, autoEscape: false });
 function expressionFailure(expression: string, error: unknown, onError?: () => void): undefined {
     console.error(`Invalid adapter expression ${expression}:`, error);
     onError?.();
-    throw error;
+    return undefined;
 }
 
 /** Evaluates a read-only expression, logging failures and returning undefined so expansion can continue. */
