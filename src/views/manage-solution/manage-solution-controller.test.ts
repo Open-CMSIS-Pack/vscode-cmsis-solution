@@ -1036,7 +1036,7 @@ describe('manage-solution-controller', () => {
         controller.activeTargetTypeName = 'test-target';
         controller.activeTargetTypeWrap!.device = 'TestVendor::TestDevice';
         const stdio = targetSet.ensureDebugger('CMSIS-DAP@pyOCD').item
-            ?.createChild('telnet', true)
+            ?.createChild('stdio', true)
             ?.setKind(ETreeItemKind.Sequence);
         const hpEntry = stdio?.createChild('-');
         hpEntry?.setKind(ETreeItemKind.Map).setText(undefined);
@@ -1061,7 +1061,7 @@ describe('manage-solution-controller', () => {
         controller['debugAdaptersYmlFile'] = registry;
         await controller.getAvailableCoreNames();
         await controller.adapterSettingsContext(true);
-        editSetting(controller, 'telnet', 'mode', 'off', [JSON.stringify(['pname', 'M55_HE'])]);
+        editSetting(controller, 'stdio', 'mode', 'off', [JSON.stringify(['pname', 'M55_HE'])]);
 
         expect(stdio?.getChildren()).toHaveLength(2);
         expect(stdio?.getChildByValue('pname', 'M55_HP')?.getValue('mode')).toBe('console');
@@ -1077,7 +1077,7 @@ describe('manage-solution-controller', () => {
         const targetSet = controller.csolutionYml.ensureTargetTypeAndSet('test-target', 'test-set');
         controller.activeTargetTypeName = 'test-target';
         controller.activeTargetTypeWrap!.device = 'TestVendor::TestDevice';
-        const stdio = targetSet.ensureDebugger('CMSIS-DAP@pyOCD').item?.createChild('telnet', true);
+        const stdio = targetSet.ensureDebugger('CMSIS-DAP@pyOCD').item?.createChild('stdio', true);
         stdio?.fromObject(entries);
         const registry = new DebugAdaptersYamlFile();
         expect(await registry.load(path.join(__dirname, '../../../test-data/debug-adapters/declarative.yml'))).toBe(ETextFileResult.Success);
@@ -1094,7 +1094,7 @@ describe('manage-solution-controller', () => {
         await controller.adapterSettingsContext(true);
         expect(stdio?.toObject()).toEqual(entries);
 
-        editSetting(controller, 'telnet', 'mode', 'file', [JSON.stringify(['pname', 'C0'])]);
+        editSetting(controller, 'stdio', 'mode', 'file', [JSON.stringify(['pname', 'C0'])]);
 
         expect(stdio?.toObject()).toEqual([...entries, { pname: 'C0', mode: 'file' }]);
     });
