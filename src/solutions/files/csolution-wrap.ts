@@ -153,9 +153,29 @@ export class DebuggerWrap extends CTreeItemWrap {
     get startPname() { return this.getValue('start-pname'); }
     set startPname(pname: string | undefined) { this.setValue('start-pname', pname); }
 
+    /** Exposes legacy standard I/O settings under the canonical key for registry expressions. */
+    get settingsConfiguration(): Record<string, unknown> | undefined {
+        const config = this.object as Record<string, unknown> | undefined;
+        if (config && config.stdio === undefined && config.telnet !== undefined) {
+            return { ...config, stdio: config.telnet };
+        }
+        return config;
+    }
+
+    /** Disabling standard I/O removes both spellings so a shadowed legacy setting cannot reactivate it. */
+    removeSection(path: SectionPathSegment[]): void {
+        if (path.length === 1 && path[0] === 'stdio') {
+            this.getSection(['telnet'])?.remove();
+        }
+        this.getSection(path)?.remove();
+    }
+
     /** Resolves nested maps and trace-style sequence entries, optionally creating missing containers. */
     getSection(path: SectionPathSegment[], create = false): CTreeItemWrap | undefined {
         let node = create ? this.ensureItem() : this.item;
+        if (path[0] === 'stdio' && !node?.getChild('stdio') && node?.getChild('telnet')) {
+            path = ['telnet', ...path.slice(1)];
+        }
         for (const segment of path) {
             const key = typeof segment === 'string' ? segment : segment.name;
             if (!node) {

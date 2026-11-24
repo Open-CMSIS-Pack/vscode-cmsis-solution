@@ -170,8 +170,11 @@ Enabling this parent initializes its static processor subsections and their
 defaults. Existing single-core map settings remain readable and migrate to
 sequence entries when edited, retaining unknown fields and supported comments.
 Optional selector markers do not add a component to custom-default option paths,
-so the Telnet mode override remains `telnet.mode`. Legacy `pname-options`
-definitions remain supported.
+so the Telnet mode override remains `telnet.mode`. Legacy `pname-options` definitions remain supported.
+
+For a section bound to `stdio`, Manage Solution edits the existing `telnet` key
+when it is the only spelling present. New settings use `stdio`. If both keys
+exist, `stdio` takes precedence. Disabling the section removes both keys.
 
 `collapsible` defaults to `true` and applies independently to each content
 section. Setting it to `false` renders a static header followed by visible
