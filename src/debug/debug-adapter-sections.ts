@@ -70,7 +70,7 @@ export class DebugAdapterSections {
     }
 
     /** Resolves declarations against the current debugger or an explicitly supplied initial configuration. */
-    public resolvedSections(config = this.getDebugger()?.object ?? {}): UISection[] {
+    public resolvedSections(config = this.getDebugger()?.settingsConfiguration ?? {}): UISection[] {
         return expandAdapterSections(this.declarations, {
             config: config as Record<string, unknown>,
             device: templateDevice(this.device),
@@ -224,7 +224,7 @@ export class DebugAdapterSections {
                 definition.switch.write(node, enabled);
             }
         } else if (!enabled) {
-            existing?.remove();
+            this.getDebugger()?.removeSection(this.yamlPath(branch));
         } else if (!existing) {
             this.ensureBranch(branch);
             this.applyDefaults(branch);
