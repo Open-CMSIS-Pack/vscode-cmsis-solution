@@ -28,6 +28,7 @@ import type { CommandsProvider } from '../vscode-api/commands-provider';
 import type { SolutionConverter } from '../solutions/solution-converter';
 import type { ClangdManager } from '../solutions/clangd-manager';
 import type { CmsisCommands } from '../tasks/commands/cmsis-commands';
+import type { PyocdTaskProvider } from '../debug/pyocd-task-provider';
 
 export class CsolutionExtensionImpl implements CsolutionExtension {
     private readonly apis: { dispose: () => unknown }[] = [];
@@ -43,6 +44,7 @@ export class CsolutionExtensionImpl implements CsolutionExtension {
         private readonly solutionConverter: Pick<SolutionConverter, 'convertSolution'>,
         private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
         private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
+        private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getTaskResult'>,
     ) { }
 
     public async activate(context: ExtensionContext): Promise<void> {
@@ -61,7 +63,7 @@ export class CsolutionExtensionImpl implements CsolutionExtension {
         if (version === 2) {
             api = new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider);
         } else if (version === 3) {
-            api = new CsolutionApiV3Impl(new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider), this.dataManager, this.solutionManager, this.csolutionService, this.toolsEnvironment, this.commandsProvider, this.solutionConverter, this.buildTaskProvider, this.clangdManager, this.debugActions);
+            api = new CsolutionApiV3Impl(new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider), this.dataManager, this.solutionManager, this.csolutionService, this.toolsEnvironment, this.commandsProvider, this.solutionConverter, this.buildTaskProvider, this.clangdManager, this.debugActions, this.pyocdTaskProvider);
         }
         if (api) {
             this.apis.push(api);
