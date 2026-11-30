@@ -15,6 +15,7 @@
  */
 
 import { Disposable, window } from 'vscode';
+import * as vscode from 'vscode';
 import * as path from 'path';
 import { ETextFileResult, TextFile } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
@@ -353,6 +354,24 @@ describe('CsolutionApiV3Impl', () => {
             await api.setActiveTarget('Board@Debug');
             expect(solution.getActiveTargetSetName()).toBe('Board@Debug');
             expect(commandsProvider.executeCommand).toHaveBeenCalledTimes(2);
+        });
+
+        it('persists the selection in the owning workspace folder of the active solution', async () => {
+            // vscode-uri normalizes the Windows drive letter, so derive the folder through it
+            const owningFolder = vscode.Uri.file(path.resolve('api-owning-folder')).fsPath;
+            const workspaceFolder = { uri: vscode.Uri.file(owningFolder), name: 'Owner', index: 0 };
+            jest.mocked(vscode.workspace.getWorkspaceFolder).mockReturnValue(workspaceFolder as never);
+            try {
+                solution.solutionPath = path.join(owningFolder, 'examples', 'App', 'App.csolution.yml');
+                solution.cmsisJsonFile = new CmsisSettingsJsonFile();
+                solution.cmsisJsonFile.solutionPath = solution.solutionPath;
+
+                await api.setActiveTarget('Board@Debug');
+
+                expect([...files.keys()]).toEqual([path.join(owningFolder, '.vscode', 'cmsis.json')]);
+            } finally {
+                jest.mocked(vscode.workspace.getWorkspaceFolder).mockReset();
+            }
         });
 
         it('serializes overlapping selections across API instances through refresh', async () => {

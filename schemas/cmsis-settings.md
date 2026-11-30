@@ -1,3 +1,19 @@
+/**
+ * Copyright 2026 Arm Limited
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 # CMSIS workspace settings
 
 The CMSIS Solution extension stores workspace-specific solution state in
@@ -35,8 +51,10 @@ Paths use forward slashes on every platform.
 The extension reads `activeSolution` as the default solution when a workspace
 has no valid persisted selection. A persisted user selection or explicit
 deactivation in VS Code workspace storage takes precedence. In a multi-root
-workspace, the extension reads `.vscode/cmsis.json` from the first workspace
-folder. `activeTarget` mirrors the current state for people and external tools;
+workspace, each solution uses `.vscode/cmsis.json` in its owning workspace
+folder. When no selection is persisted, workspace folders are checked in order
+for a valid `activeSolution` belonging to that folder. `activeTarget` mirrors
+the current state for people and external tools;
 target selection is restored from `targetSet`.
 
 ### Persisted Target Selection
