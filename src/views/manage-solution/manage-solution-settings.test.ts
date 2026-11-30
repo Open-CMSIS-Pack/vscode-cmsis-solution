@@ -17,14 +17,17 @@
 import path from 'path';
 import * as vscode from 'vscode';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
-import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
+import { ETextFileResult, TextFile } from '@open-cmsis-pack/cmsis-common/text-file';
+import { TestDataHandler } from '../../__test__/test-data';
+import * as templates from '../../debug/debug-adapter-templates';
 import { DebugAdaptersYamlFile } from '../../debug/debug-adapters-yaml-file';
 import { csolutionServiceFactory } from '../../json-rpc/csolution-rpc-client.factory';
 import { commandsProviderFactory } from '../../vscode-api/commands-provider.factories';
 import { getMockWebViewManager } from '../__test__/mock-webview-manager';
+import { ManageSolutionController } from './manage-solution-controller';
 import { manageSolutionWebviewMainFactory } from './manage-solution-webview-main.factories';
 import { OutgoingMessage, IncomingMessage } from './messages';
-import { AdapterSnapshot } from './settings-contract';
+import { AdapterSnapshot, settingsSections } from './settings-contract';
 
 /** Creates a host with the declarative registry and captures canonical action responses. */
 async function setup() {
@@ -71,9 +74,52 @@ async function setupFileSettings(pathType?: 'absolute' | 'relative') {
 }
 
 describe('registry-driven settings actions', () => {
+    const testData = new TestDataHandler();
+
+    afterAll(() => testData.dispose());
+
     afterEach(() => {
         jest.clearAllMocks();
         jest.mocked(vscode.window.showOpenDialog).mockReset();
+    });
+
+    it('routes anonymous root and nested groups by declaration index while sharing parent storage', async () => {
+        const { main, send, latest, perform } = await setup();
+        const registry = main.controller['debugAdaptersYmlFile']!;
+        registry.rootItem = new CTreeItem('');
+        registry.rootItem.fromObject({ 'debug-adapters': [{
+            name: 'Layout', template: 'unused.json', 'user-interface': [
+                { options: [{ name: 'First', type: 'string', 'yml-node': 'first', default: 'one' }] },
+                { section: null, options: [{ name: 'Second', type: 'string', 'yml-node': 'second', default: 'two' }] },
+                { section: 'Section[0]', 'yml-node': 'section[0]', subsections: [
+                    { options: [{ name: 'Third', type: 'string', 'yml-node': 'third' }] },
+                    { section: '', options: [{ name: 'Fourth', type: 'string', 'yml-node': 'fourth' }] },
+                ] },
+            ],
+        }] });
+        main.controller.setSelectedDebugger('Layout');
+        await send({ type: 'GET_ADAPTER_SETTINGS' });
+        const [first, second, parent] = latest().sections;
+        expect(new Set([first.id, second.id, parent.id]).size).toBe(3);
+        await perform(second.fields[0].editAction!, 'updated');
+        await perform(parent.children[1].fields[0].editAction!, 'nested');
+        expect(latest().sections[1].id).toBe(second.id);
+        expect(main.controller.activeDebugger?.object).toEqual({
+            name: 'Layout', first: 'one', second: 'updated', 'section[0]': { fourth: 'nested' },
+        });
+    });
+
+    it('expands once per validation, mutation and updated snapshot for a file edit', async () => {
+        const { perform, field, messages } = await setupFileSettings();
+        const expansion = jest.spyOn(templates, 'expandAdapterSections');
+        try {
+            await perform(field.editAction!, 'new.bin');
+            const update = messages().filter(message => message.type === 'ADAPTER_SETTINGS').at(-1)!;
+            expect(messages().at(-1)).toMatchObject({ result: { status: 'applied', snapshot: update.snapshot } });
+            expect(expansion).toHaveBeenCalledTimes(3);
+        } finally {
+            expansion.mockRestore();
+        }
     });
 
     it.each([false, true])('saves a preceding field edit when the model starts dirty: %s', async initiallyDirty => {
@@ -282,32 +328,6 @@ describe('registry-driven settings actions', () => {
         expect(debuggerWrap.object).toEqual({ name: 'CMSIS-DAP@pyOCD' });
     });
 
-    it('routes anonymous root and nested groups by declaration index while sharing parent storage', async () => {
-        const { main, send, latest, perform } = await setup();
-        const registry = main.controller['debugAdaptersYmlFile']!;
-        registry.rootItem = new CTreeItem('');
-        registry.rootItem.fromObject({ 'debug-adapters': [{
-            name: 'Layout', template: 'unused.json', 'user-interface': [
-                { options: [{ name: 'First', type: 'string', 'yml-node': 'first', default: 'one' }] },
-                { section: null, options: [{ name: 'Second', type: 'string', 'yml-node': 'second', default: 'two' }] },
-                { section: 'Section[0]', 'yml-node': 'section[0]', subsections: [
-                    { options: [{ name: 'Third', type: 'string', 'yml-node': 'third' }] },
-                    { section: '', options: [{ name: 'Fourth', type: 'string', 'yml-node': 'fourth' }] },
-                ] },
-            ],
-        }] });
-        main.controller.setSelectedDebugger('Layout');
-        await send({ type: 'GET_ADAPTER_SETTINGS' });
-        const [first, second, parent] = latest().sections;
-        expect(new Set([first.id, second.id, parent.id]).size).toBe(3);
-        await perform(second.fields[0].editAction!, 'updated');
-        await perform(parent.children[1].fields[0].editAction!, 'nested');
-        expect(latest().sections[1].id).toBe(second.id);
-        expect(main.controller.activeDebugger?.object).toEqual({
-            name: 'Layout', first: 'one', second: 'updated', 'section[0]': { fourth: 'nested' },
-        });
-    });
-
     it('writes the typed value of a scalar, named, or value-only enum choice', async () => {
         const { main, latest, perform, send } = await setup();
         const registry = main.controller['debugAdaptersYmlFile']!;
@@ -344,6 +364,109 @@ describe('registry-driven settings actions', () => {
             expect(main.controller.activeDebugger?.object).toEqual({ name: 'Modes', mode: stored });
             expect(latest().sections[0].fields[0].value).toBe(field.choices[index].value);
         }
+    });
+
+    it('migrates and edits one processor’s RTT channels while preserving comments through undo, redo and reload', async () => {
+        const { main, latest, perform, send, onEdit, messages } = await setup();
+        const controller = main.controller;
+        const solution = new TextFile(path.join(testData.tmpDir, 'channels.csolution.yml'));
+        solution.text = `solution:
+  target-types:
+    - type: Target
+      device: Vendor::DualCore
+      target-set:
+        - set:
+          debugger:
+            name: CMSIS-DAP@pyOCD
+            rtt:
+              - pname: CM4
+                control-block:
+                  address: '0x20000000' # Control block comment
+                channel:
+                  number: 0x04 # Legacy channel comment
+                  custom: preserve
+              - pname: CM7
+                channel:
+                  - number: 1 # Other processor comment
+`;
+        expect(await solution.save()).toBe(ETextFileResult.Success);
+        controller.csolutionService = csolutionServiceFactory({
+            getDeviceInfo: jest.fn().mockResolvedValue({
+                device: { processors: [{ name: 'CM4', core: 'Cortex-M4' }, { name: 'CM7', core: 'Cortex-M7' }] },
+            }),
+        });
+        expect(await controller.loadSolution(solution.fileName)).toBe(ETextFileResult.Success);
+        await controller.getAvailableCoreNames();
+        await send({ type: 'GET_ADAPTER_SETTINGS' });
+
+        /** Returns the repeatable Channel section for the selected processor. */
+        const channel = (processor: string) => settingsSections(latest().sections.find(section => section.label === 'RTT')!.children
+            .filter(section => section.label === processor)).find(section => section.label === 'Channel')!;
+        expect(channel('CM4').children.map(entry => entry.fields[0].value)).toEqual(['0x04']);
+        await perform(channel('CM4').appendAction!);
+        expect(channel('CM4').children.map(entry => entry.fields[0].value)).toEqual(['0x04', 5]);
+        await perform(channel('CM7').appendAction!);
+        expect(channel('CM7').children.map(entry => entry.fields[0].value)).toEqual([1, 2]);
+        await perform(channel('CM7').children[1].removeAction!);
+        controller.customDebugAdapterDefaults = { 'CMSIS-DAP@pyOCD': { 'rtt.channel.number': 4 } };
+        await send({ type: 'GET_ADAPTER_SETTINGS' });
+        await perform(channel('CM4').appendAction!);
+        const [legacy, second, third] = channel('CM4').children;
+        expect([legacy, second, third].map(entry => entry.fields[0].value)).toEqual(['0x04', 5, 4]);
+        await perform(second.fields[1].editAction!, 'file');
+        await perform(third.fields[0].editAction!, '0x07');
+        const channelNode = controller.activeDebugger?.getSection(['rtt', { name: 'pname', value: 'CM4' }, 'channel'])?.item;
+        channelNode?.childAtIndex(1)?.getChild('mode')?.setProperty('comments', { comment: ' Removed entry comment' });
+
+        const secondFile = second.fields.find(field => field.label === 'Input file');
+        expect(secondFile?.type).toBe('file');
+        if (secondFile?.type !== 'file') {
+            throw new Error('Expected a file field');
+        }
+        let markDialogOpened!: () => void;
+        let completeDialog!: (files: vscode.Uri[]) => void;
+        const dialogOpened = new Promise<void>(resolve => {
+            markDialogOpened = resolve;
+        });
+        const dialogResult = new Promise<vscode.Uri[]>(resolve => {
+            completeDialog = resolve;
+        });
+        jest.mocked(vscode.window.showOpenDialog).mockImplementation(() => {
+            markDialogOpened();
+            return dialogResult;
+        });
+        const browsing = perform(secondFile.browseAction!);
+        await dialogOpened;
+        await perform(second.removeAction!);
+        completeDialog([vscode.Uri.file(path.join(testData.tmpDir, 'obsolete.bin'))]);
+        await browsing;
+
+        expect(messages().filter(message => message.type === 'SETTINGS_ACTION_RESULT').at(-1))
+            .toMatchObject({ result: { status: 'rejected' } });
+        expect(channel('CM4').children.map(entry => entry.id)).toEqual([legacy.id, third.id]);
+        expect(channel('CM7').children.map(entry => entry.fields[0].value)).toEqual([1]);
+        const [, before, after] = onEdit.mock.calls.at(-1)!;
+        await main.applySnapshot(before);
+        expect(channel('CM4').children.map(entry => entry.fields[1].value)).toEqual(['stdio', 'file', 'stdio']);
+        expect(controller.csolutionYml.stringify()).toContain('number: 0x04 # Legacy channel comment');
+        expect(controller.csolutionYml.stringify()).toContain('mode: file # Removed entry comment');
+        await main.applySnapshot(after);
+        expect(channel('CM4').children.map(entry => entry.fields[0].value)).toEqual(['0x04', '0x07']);
+        expect(controller.csolutionYml.stringify()).not.toContain('# Removed entry comment');
+
+        expect(await controller.csolutionYml.save()).toBe(ETextFileResult.Success);
+        expect(await solution.load()).toBe(ETextFileResult.Success);
+        expect(solution.text).toContain('number: 0x04 # Legacy channel comment');
+        expect(solution.text).toContain('# Control block comment');
+        expect(solution.text).toContain('number: 1 # Other processor comment');
+        const reloaded = new ManageSolutionController();
+        reloaded.csolutionService = controller.csolutionService;
+        reloaded['debugAdaptersYmlFile'] = controller['debugAdaptersYmlFile'];
+        expect(await reloaded.loadSolution(solution.fileName)).toBe(ETextFileResult.Success);
+        expect(reloaded.activeDebugger?.item?.getChild('rtt')?.toObject()).toEqual([
+            { pname: 'CM4', 'control-block': { address: '0x20000000' }, channel: [{ number: '0x04', custom: 'preserve' }, { number: '0x07', mode: 'stdio' }] },
+            { pname: 'CM7', channel: [{ number: 1 }] },
+        ]);
     });
 
     it('adds, edits, disables and removes trace through opaque actions and restores undo/redo snapshots', async () => {

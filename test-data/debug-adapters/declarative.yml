@@ -113,6 +113,33 @@ debug-adapters:
             usage: addable
             select: true
             options: []
+      - section: RTT
+        yml-node: { name: rtt, kind: sequence }
+        options: []
+        subsections-layout: navigation
+        subsections:
+          - section: ${{ processors.name }}
+            yml-node: { name: pname, value: '${{ processors.name }}', optional: true }
+            collapsible: false
+            options: []
+            subsections:
+              - section: Channel
+                yml-node: { name: channel, kind: sequence }
+                collapsible: true
+                options:
+                  - name: Number
+                    yml-node: number
+                    type: number
+                    default: >-
+                      ${{ Math.max(-1, ...siblings.map(ch => Number(ch.number ?? -1)).filter(Number.isSafeInteger)) + 1 }}
+                  - name: Mode
+                    yml-node: mode
+                    type: enum
+                    default: stdio
+                    values: [stdio, file]
+                  - name: Input file
+                    yml-node: file-in
+                    type: file
   - name: Without sections
     template: unused.adapter.json
     user-interface: []

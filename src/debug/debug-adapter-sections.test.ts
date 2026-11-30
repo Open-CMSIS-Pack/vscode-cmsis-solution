@@ -123,6 +123,23 @@ describe('DebugAdapterSections', () => {
         });
     });
 
+    it.each([
+        { saved: { port: 4444 }, expected: [{ pname: 'Core0', port: 4444 }, { pname: 'Core1' }] },
+        { saved: { pname: 'Core0', port: 4444 }, expected: { pname: 'Core0', port: 4444 } },
+        { saved: { mode: 'server' }, expected: { mode: 'server' } },
+    ])('preserves the other processor when clearing a legacy port in $saved', ({ saved, expected }) => {
+        const { item } = createSettings({ stdio: saved });
+        const debuggerWrap = new DebuggerWrap(item);
+        const settings = new DebugAdapterSections([{
+            section: 'Standard I/O', 'yml-node': 'stdio', 'pname-options': true,
+            options: [{ name: 'Port', 'yml-node': 'port', type: 'number' }],
+        }], () => debuggerWrap, () => debuggerWrap, undefined, ['Core0', 'Core1']);
+
+        settings.setParameter('stdio', [], 'port', '', 'Core1');
+
+        expect(item.toObject()).toEqual({ stdio: expected });
+    });
+
     it('creates separate processor entries when editing a missing nested section before applying defaults', () => {
         const { item } = createSettings();
         const debuggerWrap = new DebuggerWrap(item);
@@ -340,6 +357,49 @@ describe('declarative section storage', () => {
         const wrapper = new DebuggerWrap(item);
         return { item, settings: new DebugAdapterSections(sections, () => wrapper, () => wrapper) };
     }
+
+    it('prunes selector-only processor groups after removing their last setting', () => {
+        const processors: UISection[] = ['CM4', 'CM7'].map(core => ({
+            id: core, section: core, 'yml-node': { name: 'pname', value: core, optional: true }, options: [],
+            subsections: [
+                { section: 'Control block', 'yml-node': 'control-block', select: false, options: [] },
+                {
+                    section: 'Channel', 'yml-node': { name: 'channel', kind: 'sequence' },
+                    options: [{ name: 'Number', 'yml-node': 'number', type: 'number' }],
+                },
+            ],
+        }));
+        const { item, settings } = model({
+            name: 'CMSIS-DAP@pyOCD', rtt: [
+                { pname: 'CM4', channel: [{ number: 0 }] },
+                { pname: 'CM7', 'control-block': { address: '0x20000000' } },
+            ],
+        }, [{ section: 'RTT', 'yml-node': { name: 'rtt', kind: 'sequence' }, options: [], subsections: processors }]);
+
+        const channel = item.getChild('rtt')!.childAtIndex(0)!.getChild('channel')!.childAtIndex(0)!;
+        settings.removeEntry('rtt', ['CM4', 'channel'], channel);
+        expect(item.getChild('rtt')?.toObject()).toEqual([{ pname: 'CM7', 'control-block': { address: '0x20000000' } }]);
+
+        settings.setEnabled('rtt', ['CM7', 'control-block'], false);
+        expect(item.toObject()).toEqual({ name: 'CMSIS-DAP@pyOCD' });
+    });
+
+    it.each([
+        { select: undefined, extraFields: { custom: false }, expected: [{ core: 'A', custom: false }] },
+        { select: true, extraFields: {}, expected: [{ core: 'A' }] },
+        { select: undefined, extraFields: {}, expected: undefined },
+    ])('preserves meaningful processor content after removing a dynamic child (%j)', ({ select, extraFields, expected }) => {
+        const { item, settings } = model({ sources: [{ core: 'A', port: {}, ...extraFields }] }, [{
+            section: 'Sources', 'yml-node': { name: 'sources', kind: 'sequence' }, options: [],
+            subsections: [{
+                id: 'processor', section: 'Processor', 'yml-node': { name: 'core', value: 'A' }, select, options: [],
+                subsections: [{ section: 'Port', 'yml-node': 'port', usage: 'available', options: [] }],
+            }],
+        }]);
+
+        settings.remove('sources', ['processor', 'port']);
+        expect(item.getChild('sources')?.toObject()).toEqual(expected);
+    });
 
     it('resolves candidates without writing, initializes once, and removes the whole entry', () => {
         const { item, settings } = model({ custom: 'keep' });

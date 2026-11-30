@@ -17,8 +17,8 @@
 import { type DebugAdapterOptionValue, UISection, UISectionChildren } from '../../debug/debug-adapters-yaml-file';
 import { enumValueInRange, normalizeNumberOption, readNumberOption } from '../../debug/debug-adapter-options';
 import { sectionYamlNodeName, sectionStoragePath } from '../../debug/section-yaml-binding';
-import { sectionIdentity } from '../../debug/debug-adapter-sections';
 import type { CTreeItem, ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
+import { canAppendOptionEntry, optionSequenceEntries, sectionIdentity } from '../../debug/debug-adapter-sections';
 import { DebuggerWrap } from '../../solutions/files/csolution-wrap';
 import {
     AdapterHeader, AdapterSnapshot, SettingsActionRequest, SettingsField, SettingsFieldBase, SettingsSection, settingsIdentity,
@@ -37,10 +37,12 @@ export type AdapterSettingsContext = {
 
 /** Host-only addresses. These never form part of a snapshot or an action request. */
 export type AdapterSettingsAction = {
-    kind: 'edit' | 'browse' | 'open' | 'toggle' | 'add' | 'remove' | 'adapter' | 'processor' | 'autoUpdate' | 'enableDebugger';
+    kind: 'edit' | 'browse' | 'open' | 'toggle' | 'add' | 'remove' | 'appendEntry' | 'removeEntry'
+        | 'adapter' | 'processor' | 'autoUpdate' | 'enableDebugger';
     root: string;
     path: string[];
     option?: UISectionChildren;
+    entry?: ITreeItem<CTreeItem>;
     value?: DebugAdapterOptionValue;
     canEnable?: boolean;
 };
@@ -65,6 +67,8 @@ export class AdapterSettingsPresenter {
     private revision = 0;
     private sequence = 0;
     private readonly identities = new Map<string, string>();
+    /** Tracks sequence entries by node identity while the debugger tree is edited in place. */
+    private entryIdentities = new WeakMap<ITreeItem<CTreeItem>, string>();
     private actions = new Map<string, { address: AdapterSettingsAction; availableSince: number }>();
     private snapshot?: AdapterSnapshot;
 
@@ -92,6 +96,11 @@ export class AdapterSettingsPresenter {
             sections: context.sections.map(section => this.prepareSection(context, contextId, [section], false, action)),
         };
         return this.snapshot;
+    }
+
+    /** Discards entry identities when undo or redo can reuse tree nodes for different entries. */
+    public invalidateEntryIdentities(): void {
+        this.entryIdentities = new WeakMap();
     }
 
     /** Rejects stale/unknown actions, validates types and converts edited display values to storage units. */
@@ -161,6 +170,16 @@ export class AdapterSettingsPresenter {
         return id;
     }
 
+    /** Keeps field and action identities stable when neighboring entries are removed. */
+    private entryIdentity(entry: ITreeItem<CTreeItem>): string {
+        let id = this.entryIdentities.get(entry);
+        if (!id) {
+            id = String(++this.sequence);
+            this.entryIdentities.set(entry, id);
+        }
+        return id;
+    }
+
     /** Resolves adapter and processor choices independently of the recursive section tree. */
     private prepareHeader(context: AdapterSettingsContext, action: RegisterAction): AdapterHeader {
         /** Registers an action belonging to the separate adapter header. */
@@ -202,22 +221,25 @@ export class AdapterSettingsPresenter {
         const canToggle = section.select !== undefined && !inheritedDisabled && !readOnly;
         const children = section.subsections ?? [];
         const sectionNode = readOnly ? undefined : context.debugger?.getSection(sectionStoragePath(branch))?.item;
+        const repeatable = section.repeatableOptions;
+        const collapsible = section.collapsible ?? true;
 
         /** Registers a section action using its complete path or a candidate child's path. */
         const sectionAction = (kind: AdapterSettingsAction['kind'], child?: UISection) => {
             const childPath = child ? [...path, sectionIdentity(child)] : path;
             return action({ kind, root, path: childPath, ...(kind === 'toggle' ? { canEnable: section.condition !== false } : {}) }, [root, ...childPath]);
         };
-        const fields = section.options.map(option => {
-            const fieldIdentity = [...identity, option['yml-node'], option.pname ?? ''];
-            const valueNode = sectionNode?.isSequence()
-                ? sectionNode.getChildren().find(entry => !option.pname || entry.getValue('pname') === option.pname)
-                : sectionNode;
-            const processor = section['pname-options'] !== undefined && context.processors.length > 1
-                ? option.pname || undefined : undefined;
+        /** Projects the fields for the section or one concrete entry. */
+        const prepareFields = (fieldPath: string[], entry?: ITreeItem<CTreeItem>) => section.options.map(option => {
+            const fieldIdentity = [...fieldPath, option['yml-node'], option.pname ?? ''];
+            let valueNode = entry ?? sectionNode;
+            if (valueNode?.isSequence()) {
+                valueNode = valueNode.getChildren().find(candidate => !option.pname || candidate.getValue('pname') === option.pname);
+            }
+            const processor = section['pname-options'] !== undefined && context.processors.length > 1 ? option.pname || undefined : undefined;
 
             /** Registers a field action without exposing its storage address to the webview. */
-            const fieldAction = (kind: 'edit' | 'browse' | 'open') => readOnly ? undefined : action({ kind, root, path, option }, fieldIdentity);
+            const fieldAction = (kind: 'edit' | 'browse' | 'open') => readOnly ? undefined : action({ kind, root, path, option, entry }, fieldIdentity);
             const base: SettingsFieldBase = {
                 id: this.identity('field', [contextId, ...fieldIdentity]),
                 label: option.name,
@@ -228,6 +250,22 @@ export class AdapterSettingsPresenter {
             };
             return this.prepareField(option, valueNode, base, fieldAction);
         });
+
+        const entrySections = repeatable ? optionSequenceEntries(sectionNode).map((entry, index): SettingsSection => {
+            const entryPath = [...identity, this.entryIdentity(entry)];
+            return {
+                id: this.identity('section', [contextId, ...entryPath]),
+                label: `${section.section ? `${section.section} entry` : 'Entry'} ${index + 1}`,
+                disabled,
+                removeAction: disabled ? undefined : action({ kind: 'removeEntry', root, path, entry }, entryPath),
+                addActions: [],
+                childrenLayout: 'content',
+                collapsible,
+                fields: prepareFields(entryPath, entry),
+                children: [],
+            };
+        }) : undefined;
+        const canAppend = repeatable && !disabled && branch.every(part => part.condition !== false) && canAppendOptionEntry(sectionNode);
 
         return {
             id: this.identity('section', [contextId, ...identity]),
@@ -240,15 +278,16 @@ export class AdapterSettingsPresenter {
                 && (section.condition !== false || section.select)
                 && (sectionYamlNodeName(section) || (branch.length > 1 && section.id)) ? sectionAction('toggle') : undefined,
             removeAction: section.usage === 'used' && !readOnly ? sectionAction('remove') : undefined,
+            appendAction: canAppend ? sectionAction('appendEntry') : undefined,
             addActions: disabled ? [] : children.filter(child => child.usage === 'available' && !child.readOnly).map(child => ({
                 label: child.section || 'Unnamed section', action: sectionAction('add', child),
             })),
             childCount: children.some(child => child.usage !== undefined)
                 ? children.filter(child => child.usage === 'used').length : undefined,
-            childrenLayout: section['subsections-layout'] ?? 'content',
-            collapsible: section.collapsible ?? true,
-            fields,
-            children: children.filter(child => readOnly || child.usage !== 'available' || child.readOnly)
+            childrenLayout: repeatable ? 'content' : section['subsections-layout'] ?? 'content',
+            collapsible: !repeatable && collapsible,
+            fields: repeatable ? [] : prepareFields(identity),
+            children: entrySections ?? children.filter(child => readOnly || child.usage !== 'available' || child.readOnly)
                 .map(child => this.prepareSection(context, contextId, [...branch, child], disabled, action)),
         };
     }

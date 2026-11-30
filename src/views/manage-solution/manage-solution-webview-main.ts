@@ -19,6 +19,7 @@ import * as vscode from 'vscode';
 import { ExtensionContext } from 'vscode';
 import { URI } from 'vscode-uri';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
+import type { CTreeItem, ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import * as manifest from '../../manifest';
 import { SolutionLoadStateChangeEvent, SolutionManager } from '../../solutions/solution-manager';
 import { backToForwardSlashes } from '../../utils/path-utils';
@@ -64,6 +65,8 @@ export class ManageSolutionWebviewMain {
     private readonly webviewManager: WebviewManager<IncomingMessage, OutgoingMessage>;
 
     private readonly onEdit?: (label: string, before: SolutionData, after: SolutionData) => void;
+    /** Retains exact debugger YAML for snapshots held by the in-memory edit history. */
+    private readonly debuggerTrees = new WeakMap<SolutionData, ITreeItem<CTreeItem>>();
 
     protected _controller?: ManageSolutionController;
     private wasDirty: boolean = false;
@@ -205,8 +208,15 @@ export class ManageSolutionWebviewMain {
         this.fileSelections.clear();
         await this.enqueueOperation(async () => {
             this.fileSelections.clear();
+            this.settingsPresenter.invalidateEntryIdentities();
             const previousContext = this.controller.getActiveTypeAndSetNames();
-            this.controller.solutionData = this.cloneSolutionData(snapshot);
+            const data = this.cloneSolutionData(snapshot);
+            const debuggerTree = this.debuggerTrees.get(snapshot);
+            if (debuggerTree) {
+                this.controller.restoreSolutionSnapshot(data, debuggerTree);
+            } else {
+                this.controller.solutionData = data;
+            }
             if (!isDeepStrictEqual(previousContext, this.controller.getActiveTypeAndSetNames())) {
                 await this.controller.getAvailableCoreNames();
             }
@@ -214,8 +224,14 @@ export class ManageSolutionWebviewMain {
         });
     }
 
+    /** Captures editable data and retains its debugger tree for in-memory restoration. */
     public getSolutionSnapshot(): SolutionData {
-        return this.cloneSolutionData(this.controller.solutionData);
+        const snapshot = this.cloneSolutionData(this.controller.solutionData);
+        const debuggerTree = this.controller.activeDebugger?.item;
+        if (debuggerTree) {
+            this.debuggerTrees.set(snapshot, debuggerTree.clone());
+        }
+        return snapshot;
     }
 
     private cloneSolutionData(data: SolutionData): SolutionData {
@@ -236,9 +252,9 @@ export class ManageSolutionWebviewMain {
 
     /** Records one mutation while its caller holds the operation queue. */
     private async recordEdit(label: string, action: () => Promise<void>): Promise<void> {
-        const before = this.cloneSolutionData(this.controller.solutionData);
+        const before = this.getSolutionSnapshot();
         await action();
-        const after = this.cloneSolutionData(this.controller.solutionData);
+        const after = this.getSolutionSnapshot();
         if (this.onEdit && !isDeepStrictEqual(before, after)) {
             this.onEdit(label, before, after);
         }
