@@ -15,9 +15,9 @@
  */
 
 import * as React from 'react';
-import { Button, Checkbox, Tooltip, type CheckboxChangeEvent } from 'antd';
-import { WarningOutlined } from '@ant-design/icons';
-import { settingsSections, type SettingsSection } from '../../settings-contract';
+import { Button, Checkbox, type CheckboxChangeEvent } from 'antd';
+import { SettingsWarningIcon } from './settings-warning-icon';
+import type { SettingsSection } from '../../settings-contract';
 import { CmsisCodicon } from '../../../common/components/cmsis-codicon';
 import { SettingsAddMenu } from './settings-add-menu';
 
@@ -30,10 +30,19 @@ export type SettingsSectionHeaderProps = {
     navigation?: boolean;
 };
 
-/** Returns the first section or field warning in display order throughout a section's subtree. */
-function sectionWarning(section: SettingsSection): string | undefined {
-    for (const descendant of settingsSections([section])) {
-        const warning = descendant.warning || descendant.fields.find(field => field.warning)?.warning;
+/** Finds the first warning owned by this group, stopping at separately navigable children for a tab. */
+function sectionWarning(section: SettingsSection, navigation: boolean): string | undefined {
+    const own = section.warning || section.fields.find(field => field.warning)?.warning;
+    if (own) {
+        return own;
+    }
+
+    const hasNavigationChildren = navigation && section.childrenLayout === 'navigation';
+    for (const child of section.children) {
+        if (hasNavigationChildren && child.label) {
+            continue;
+        }
+        const warning = sectionWarning(child, false);
         if (warning) {
             return warning;
         }
@@ -48,22 +57,13 @@ export const SettingsSectionHeader = ({ section, onAction, collapsible, expanded
     const showToggle = section.selected !== undefined && !!section.toggleAction;
     const showExpand = !navigation && !!section.label && collapsible;
     const showAdd = section.childCount !== undefined || section.addActions.length > 0;
-    const showControls = showToggle || showAdd || !!section.removeAction;
+    const showControls = showToggle || showAdd || !!section.appendAction || !!section.removeAction;
     const expandLabel = `${expanded ? 'Collapse' : 'Expand'} ${section.label}`;
     const expandIcon = expanded ? 'chevron-down' : 'chevron-right';
+    const appendLabel = `Add to ${actionLabel}`;
     const removeLabel = `Remove ${actionLabel}`;
-    const warningMessage = sectionWarning(section);
-    const warning = warningMessage && (
-        <Tooltip title={<span className='settings-warning-tooltip'>{warningMessage}</span>}>
-            <span
-                role='status'
-                aria-label={warningMessage}
-                className='settings-warning'
-            >
-                <WarningOutlined />
-            </span>
-        </Tooltip>
-    );
+    const warningMessage = navigation || showExpand ? sectionWarning(section, !!navigation) : section.warning;
+    const warning = warningMessage && <SettingsWarningIcon message={warningMessage} />;
 
     if (!section.label && !showControls && !warningMessage) {
         return null;
@@ -91,6 +91,13 @@ export const SettingsSectionHeader = ({ section, onAction, collapsible, expanded
     function handleRemove(): void {
         if (section.removeAction) {
             onAction(section.removeAction);
+        }
+    }
+
+    /** Appends one entry without opening a menu. */
+    function handleAppend(): void {
+        if (section.appendAction) {
+            onAction(section.appendAction);
         }
     }
 
@@ -145,7 +152,7 @@ export const SettingsSectionHeader = ({ section, onAction, collapsible, expanded
                 onClick={stopHeaderEvent}
                 onKeyDown={stopHeaderEvent}
             >
-                {navigation && warning}
+                {warning}
                 {showAdd && (
                     <SettingsAddMenu
                         label={actionLabel}
@@ -153,7 +160,16 @@ export const SettingsSectionHeader = ({ section, onAction, collapsible, expanded
                         onAction={onAction}
                     />
                 )}
-                {!navigation && warning}
+                {section.appendAction && (
+                    <Button
+                        type='text'
+                        size='small'
+                        aria-label={appendLabel}
+                        title={appendLabel}
+                        icon={<CmsisCodicon name='add' />}
+                        onClick={handleAppend}
+                    />
+                )}
                 {section.removeAction && (
                     <Button
                         type='text'

@@ -70,6 +70,7 @@ export type UISection = {
     description?: string;               // Hover over text.
     warning?: string;                   // Constraint tooltip, including when disabled; active sections also show a warning icon.
     readOnly?: boolean;                 // Host-resolved state when expressions cannot provide a safe storage location.
+    repeatableOptions?: boolean;        // Host-resolved options-only sequence with one set of fields per YAML entry.
     condition?: boolean | string;       // Host expression controlling availability, resolved before presentation.
     'condition-message'?: string;       // Warning shown for configured sections whose condition is false.
     'yml-node'?: UISectionYamlNode;                // Map key or marker identifying this section in a YAML sequence.

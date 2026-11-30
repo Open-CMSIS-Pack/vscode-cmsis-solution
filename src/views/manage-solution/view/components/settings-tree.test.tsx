@@ -64,6 +64,37 @@ function renderEditableField(field: Field) {
 }
 
 describe('isolated settings tree', () => {
+    it('offers Add on the sequence header and keeps disclosure and removal independent for each entry', () => {
+        const { onAction, onSelect } = renderTree([section('RTT', { children: [section('Channel', {
+            appendAction: 'append-channel',
+            collapsible: false,
+            children: [section('Channel entry 1', {
+                collapsible: true,
+                removeAction: 'remove-first',
+                fields: [{ id: 'first-mode', label: 'First mode', type: 'string', value: 'stdio', disabled: false }],
+            }), section('Channel entry 2', {
+                collapsible: true,
+                removeAction: 'remove-second',
+                fields: [{ id: 'second-mode', label: 'Second mode', type: 'string', value: 'file', disabled: false }],
+            })],
+        })] })]);
+
+        expect(screen.queryByRole('button', { name: 'Expand Channel' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Expand Channel entry 1' }));
+        expect(screen.getByRole('textbox', { name: 'First mode' })).toHaveValue('stdio');
+        expect(screen.queryByRole('textbox', { name: 'Second mode' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Expand Channel entry 2' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse Channel entry 1' }));
+        expect(screen.queryByRole('textbox', { name: 'First mode' })).not.toBeInTheDocument();
+        expect(screen.getByRole('textbox', { name: 'Second mode' })).toHaveValue('file');
+        fireEvent.click(screen.getByRole('button', { name: 'Add to Channel' }));
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Remove Channel entry 2' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Remove Channel entry 1' }));
+        expect(onAction.mock.calls).toEqual([['append-channel'], ['remove-second'], ['remove-first']]);
+        expect(onSelect).not.toHaveBeenCalled();
+    });
+
     it('renders a static subsection header and fields without a collapse control', () => {
         const { container } = renderTree([section('Telnet', { children: [section('Core0', {
             collapsible: false,
@@ -193,19 +224,19 @@ describe('isolated settings tree', () => {
         expect(onSelect).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps an empty container non-collapsible with warning details in a tooltip before Remove', async () => {
+    it('places the warning before Add and Remove on an empty section', async () => {
         renderTree([section('Root', { childCount: 1, children: [section('Empty', {
             selected: true, toggleAction: 'toggle', removeAction: 'remove', warning: 'Check configuration',
             addActions: [{ label: 'Candidate', action: 'add' }],
         })] })]);
         expect(screen.queryByRole('button', { name: 'Expand Empty' })).not.toBeInTheDocument();
         expect(screen.getByRole('checkbox', { name: 'Enable Empty' })).toBeChecked();
-        expect(screen.getByRole('button', { name: 'Add to Empty' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Remove Empty' })).toBeInTheDocument();
+        const add = screen.getByRole('button', { name: 'Add to Empty' });
         const warning = within(screen.getByRole('tabpanel')).getByRole('status', { name: 'Check configuration' });
         const remove = screen.getByRole('button', { name: 'Remove Empty' });
         expect(warning.textContent).toBe('');
-        expect(warning.nextElementSibling).toBe(remove);
+        expect(warning.nextElementSibling).toBe(add);
+        expect(add.nextElementSibling).toBe(remove);
         expect(warning.parentElement).toBe(warning.closest('.settings-section-header')?.lastElementChild);
         expect(screen.queryByText('Enabled')).not.toBeInTheDocument();
         expect(screen.queryByText('Check configuration')).not.toBeInTheDocument();
@@ -251,12 +282,44 @@ describe('isolated settings tree', () => {
         ]);
         const tab = screen.getByRole('tab', { name: 'Trace' });
         expect(tab).toHaveAttribute('aria-selected', 'false');
+        if (layout === 'navigation') {
+            expect(within(tab).queryByRole('status')).not.toBeInTheDocument();
+            const childTab = screen.getByRole('tab', { name: 'Serial Wire' });
+            expect(within(childTab).getByRole('status', { name: 'SWD is required.' })).toBeInTheDocument();
+            return;
+        }
         const warning = within(tab).getByRole('status', { name: 'SWD is required.' });
         const add = within(tab).getByRole('button', { name: 'Add to Trace' });
         expect(warning.textContent).toBe('');
         expect(warning.parentElement).toBe(add.parentElement);
         expect(warning.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(within(screen.getByRole('tab', { name: 'Clean' })).queryByRole('status')).not.toBeInTheDocument();
+    });
+
+    it.each(['simple', 'four fields', 'nested', 'empty sequence'])('chooses a shared subsection layout for %s siblings', shape => {
+        const fields: Field[] = ['A', 'B', 'C', 'D'].map(label => ({ id: label, label, disabled: false, type: 'string', value: '' }));
+        const peer = section('Peer', {
+            collapsible: false, fields: fields.slice(0, 3),
+            ...((shape === 'four fields') && { fields }),
+            ...((shape === 'nested') && { children: [section('Nested')] }),
+            ...((shape === 'empty sequence') && { fields: [], appendAction: 'append' }),
+        });
+        renderTree([section('Root', { children: [section('Control block', { collapsible: false, fields: fields.slice(0, 3) }), peer] })]);
+        const panel = screen.getByRole('tabpanel');
+        expect(panel.querySelectorAll('.settings-inline-row')).toHaveLength(shape === 'simple' ? 2 : 0);
+    });
+
+    it('keeps a field warning off the static Channel header and on its collapsible entry', () => {
+        renderTree([section('Core', { children: [section('Channel', {
+            collapsible: false, children: [section('Channel entry 1', {
+                fields: [{ id: 'port', label: 'TCP port', type: 'number', value: '', disabled: false, warning: 'Missing port' }],
+            })],
+        })] })]);
+        const channel = screen.getByText('Channel').closest('.settings-section-header') as HTMLElement;
+        expect(within(channel).queryByRole('status')).not.toBeInTheDocument();
+        expect(within(screen.getByRole('tabpanel')).getAllByRole('status')).toHaveLength(1);
+        fireEvent.click(screen.getByRole('button', { name: 'Expand Channel entry 1' }));
+        expect(within(screen.getByRole('tabpanel')).getAllByRole('status')).toHaveLength(2);
     });
 
     it('shows a single warning icon at the right of a navigation entry without Add', () => {
@@ -269,9 +332,9 @@ describe('isolated settings tree', () => {
         expect(within(tab).queryByRole('button')).not.toBeInTheDocument();
     });
 
-    it('propagates only the first descendant warning through every navigation and content level', async () => {
+    it('shows a descendant warning on its nearest navigation entry and collapsible content headers', async () => {
         renderTree([section('Root', { childrenLayout: 'navigation', children: [section('Middle', {
-            children: [section('Group', { children: [
+            children: [section('Group', { appendAction: 'append', children: [
                 section('Clean'),
                 section('First branch', { children: [
                     section('First leaf', { warning: 'First warning' }),
@@ -281,13 +344,13 @@ describe('isolated settings tree', () => {
             ] })],
         })] })]);
 
-        for (const label of ['Root', 'Middle']) {
-            expect(within(screen.getByRole('tab', { name: label })).getByRole('status', { name: 'First warning' })).toBeInTheDocument();
-        }
+        expect(within(screen.getByRole('tab', { name: 'Root' })).queryByRole('status')).not.toBeInTheDocument();
+        expect(within(screen.getByRole('tab', { name: 'Middle' })).getByRole('status', { name: 'First warning' })).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('tab', { name: 'Middle' }));
         const groupHeader = screen.getByText('Group').closest('.settings-section-header')! as HTMLElement;
         const groupWarning = within(groupHeader).getByRole('status', { name: 'First warning' });
+        expect(groupWarning.nextElementSibling).toBe(within(groupHeader).getByRole('button', { name: 'Add to Group' }));
         expect(groupWarning.textContent).toBe('');
         fireEvent.mouseEnter(groupWarning);
         expect(await screen.findByRole('tooltip')).toHaveTextContent(/^First warning$/);
@@ -305,6 +368,31 @@ describe('isolated settings tree', () => {
 });
 
 describe('isolated settings fields', () => {
+    it.each(['hover', 'focus'])('shows the TCP port diagnostic only in the warning icon tooltip on %s', async trigger => {
+        const warning = 'Choose a port from 1 to 65535 unique among RTT listeners.';
+        renderEditableField({ id: 'port', label: 'TCP port', type: 'number', value: '', disabled: false, warning });
+        const field = screen.getByRole('spinbutton', { name: 'TCP port' }).closest('.settings-field')!;
+        const icon = screen.getByRole('status', { name: warning });
+        expect(field).not.toHaveTextContent(warning);
+        expect(field).not.toHaveAttribute('title', warning);
+        expect(icon.closest('.settings-field-label')).toHaveTextContent('TCP port');
+        expect(icon).toHaveAttribute('tabindex', '0');
+        if (trigger === 'focus') {
+            fireEvent.focus(icon);
+        } else {
+            fireEvent.mouseEnter(icon);
+        }
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(warning);
+    });
+
+    it('shows a single warning icon for enum fields', () => {
+        const { container } = renderEditableField({
+            id: 'mode', label: 'Mode', type: 'enum', choices: [], value: 'other', disabled: false, warning: 'Unknown mode',
+        });
+        expect(screen.getByRole('status', { name: 'Unknown mode' })).toBeInTheDocument();
+        expect(container.querySelector('.compact-dropdown-warn')).toBeNull();
+    });
+
     it.each(['15', '-1', 'invalid', '', '0x000f'])('commits the raw numeric draft %j on the first blur', value => {
         const { onAction } = renderEditableField({
             id: 'number', type: 'number', label: 'Rate', value: 1, min: 0, max: 10, disabled: false, editAction: 'edit',

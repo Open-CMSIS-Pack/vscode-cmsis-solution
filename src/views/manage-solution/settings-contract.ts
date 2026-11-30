@@ -44,6 +44,7 @@ export type SettingsSection = {
     selected?: boolean;
     toggleAction?: SettingsActionId;
     removeAction?: SettingsActionId;
+    appendAction?: SettingsActionId;
     addActions: { label: string; action: SettingsActionId }[];
     childCount?: number;
     childrenLayout: 'navigation' | 'content';
