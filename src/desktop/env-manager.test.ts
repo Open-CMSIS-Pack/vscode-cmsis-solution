@@ -15,8 +15,9 @@
  */
 
 import * as vscode from 'vscode';
-import { Environment, EnvironmentManager } from './env-manager';
+import { Environment, EnvironmentManager, TOOL_ACTIVATION_TIMEOUT_MS } from './env-manager';
 import { configurationProviderFactory, MockConfigurationProvider } from '../vscode-api/configuration-provider.factories';
+import { vcpkgManagerFactory } from '../vcpkg/vcpkg-manager.factories';
 import path from 'path';
 import { CMSIS_TOOLBOX_FOLDER, CONFIG_ENVIRONMENT_VARIABLES } from '../manifest';
 import { waitTimeout } from '../__test__/test-waits';
@@ -818,6 +819,41 @@ describe('EnvironmentManager', () => {
 
             expect(env.vars.Path).toBe('c:/new/path;c:/windows');
             expect(env.vars.PATH).toBeUndefined();
+        });
+    });
+
+    describe('resolveEnvironment', () => {
+        it('awaits bounded tool activation before returning the augmented environment', async () => {
+            const vcpkgManager = vcpkgManagerFactory();
+            environmentManager = new EnvironmentManager(configurationProviderMock, vcpkgManager);
+
+            const resolved = await environmentManager.resolveEnvironment({ MY_VAR: 'value' });
+
+            expect(vcpkgManager.awaitActivation).toHaveBeenCalledWith(TOOL_ACTIVATION_TIMEOUT_MS);
+            expect(resolved.vars).toEqual(environmentManager.augmentEnv(new Environment({ MY_VAR: 'value' })).vars);
+        });
+
+        it('proceeds with a warning when activation fails or times out', async () => {
+            const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                const vcpkgManager = vcpkgManagerFactory();
+                vcpkgManager.awaitActivation.mockRejectedValue(new Error('activation timed out'));
+                environmentManager = new EnvironmentManager(configurationProviderMock, vcpkgManager);
+
+                const resolved = await environmentManager.resolveEnvironment({ MY_VAR: 'value' });
+
+                expect(resolved.vars.MY_VAR).toBe('value');
+                expect(warn).toHaveBeenCalledWith(
+                    'Proceeding without completed tool activation:', 'activation timed out');
+            } finally {
+                warn.mockRestore();
+            }
+        });
+
+        it('resolves without an injected tool manager', async () => {
+            const resolved = await environmentManager.resolveEnvironment({ MY_VAR: 'value' });
+
+            expect(resolved.vars.MY_VAR).toBe('value');
         });
     });
 });

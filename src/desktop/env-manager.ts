@@ -24,6 +24,7 @@ import process from 'process';
 import { PythonEnvironment, PythonEnvironmentApi } from '../vscode-api/ms-python.vscode-python-envs.api';
 import { extendEnvWithCmsisSettings } from '../util';
 import { getCmsisToolboxRoot, setPackRootEnvironment } from '../utils/path-utils';
+import type { VcpkgManager } from '../vcpkg/vcpkg-manager';
 
 const DEFAULT_PATH_VAR = (process.platform === 'win32') ? 'Path' : 'PATH';
 const ENV_VAR_NAME_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -31,9 +32,19 @@ const ENV_VAR_SETTINGS_NAME = `${PACKAGE_NAME}.${CONFIG_ENVIRONMENT_VARIABLES}`;
 const OPEN_SETTINGS_ACTION = 'Open Environment Variables Settings';
 const CMSIS_DEBUGGER_EXTENSION_ID = 'arm.vscode-cmsis-debugger';
 
+/** Bound for waiting on workspace tool activation before proceeding with a best-effort environment. */
+export const TOOL_ACTIVATION_TIMEOUT_MS = 60_000;
+
 export interface EnvironmentManager {
     activate(context: vscode.ExtensionContext): Promise<void>;
     augmentEnv(env: Environment | undefined): Environment;
+    /**
+     * Waits (bounded) for workspace tool activation, then returns the augmented
+     * environment snapshot for process spawns. Proceeds with a warning when
+     * activation fails, times out, or is unavailable.
+     * @param baseEnv Base environment of the caller; defaults to the standard base.
+     */
+    resolveEnvironment(baseEnv?: NodeJS.ProcessEnv): Promise<Environment>;
     getEnvironmentVariables(): NodeJS.ProcessEnv;
     getConfiguredEnvironmentVariables(): NodeJS.ProcessEnv;
 
@@ -194,6 +205,7 @@ class EnvironmentManagerImpl implements EnvironmentManager {
 
     constructor(
         private readonly configurationProvider: ConfigurationProvider,
+        private readonly vcpkgManager?: VcpkgManager,
     ) {
     }
 
@@ -226,6 +238,15 @@ class EnvironmentManagerImpl implements EnvironmentManager {
         });
 
         return env;
+    }
+
+    public async resolveEnvironment(baseEnv?: NodeJS.ProcessEnv): Promise<Environment> {
+        try {
+            await this.vcpkgManager?.awaitActivation(TOOL_ACTIVATION_TIMEOUT_MS);
+        } catch (error) {
+            console.warn('Proceeding without completed tool activation:', this.getErrorMessage(error));
+        }
+        return this.augmentEnv(new EnvironmentImpl(baseEnv));
     }
 
     public getEnvironmentVariables(): NodeJS.ProcessEnv {

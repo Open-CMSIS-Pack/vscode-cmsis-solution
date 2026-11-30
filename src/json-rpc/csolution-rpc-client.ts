@@ -14,7 +14,6 @@ import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
 import { Optional } from '@open-cmsis-pack/cmsis-common/type-helper';
 import { debounce } from 'lodash';
 import { getCmsisPackRoot, getCmsisToolboxRoot } from '../utils/path-utils';
-import { VcpkgManager } from '../vcpkg/vcpkg-manager';
 import { Environment, EnvironmentManager } from '../desktop/env-manager';
 import { Mutex } from 'async-mutex';
 import { CommandsProvider } from '../vscode-api/commands-provider';
@@ -133,14 +132,15 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
     }
 
     private async initializePacks() {
+        // Cache the version first: this launches the daemon after tool activation has
+        // settled, so the pack index watchers below bind to the activated pack root.
+        await this.getVersion();
         if (this.idxWatcher === undefined) {
             this.watchPackIdxFile();
         }
         if (this.localRepositoryIdxWatcher === undefined) {
             this.watchLocalRepositoryPidxFile();
         }
-        // ensure version is cached
-        await this.getVersion();
         return super.loadPacks();
     }
 
@@ -227,9 +227,11 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
 
     private async transceive<TResponse>(method: string, params?: unknown, ..._rest: unknown[]):
         Promise<TResponse | undefined> {
+        // Resolve outside the mutex: a pending tool activation must not block queued requests.
+        const augmentedEnv = (await this.environmentManager.resolveEnvironment(process.env)).vars;
         const release = await this.mutex.acquire();
         try {
-            if (!(this.child?.pid) && !(await this.launch())) {
+            if (!(this.child?.pid) && !(await this.launch(augmentedEnv))) {
                 return undefined;
             }
             console.log('csolution rpc request:', method, params ? JSON.stringify(params) : '{ }');
@@ -262,18 +264,7 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
         this.packsFailed = false;
     }
 
-    private async launch(): Promise<boolean> {
-        try {
-            await VcpkgManager.instance.awaitActivation();
-            console.log('VcpkgManager activation completed');
-        } catch {
-            console.warn('VcpkgManager activation failed or timed out');
-        }
-
-        // Augment environment
-        const augmentedEnv = this.environmentManager
-            .augmentEnv(new Environment(process.env)).vars;
-
+    private async launch(augmentedEnv: NodeJS.ProcessEnv): Promise<boolean> {
         const executable = `csolution${process.platform === 'win32' ? '.exe' : ''}`;
         this.csolutionBin = path.resolve(getCmsisToolboxRoot(augmentedEnv), 'bin', executable);
 
@@ -287,50 +278,57 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
         if (!this.child) {
             // append extra args from env.CSOLUTION_ARGS only if it is defined and not empty
             const args = augmentedEnv.CSOLUTION_ARGS?.split(',').map(s => s.trim()).filter(s => s) ?? [];
-            this.child = spawn(this.csolutionBin, ['rpc', '--content-length', ...args],
+            const child = spawn(this.csolutionBin, ['rpc', '--content-length', ...args],
                 {
                     cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? './',
                     env: augmentedEnv,
                 }
             );
-            this.exitPromise = new Promise((resolve, reject) => {
-                this.child?.on('exit', (code) => {
-                    console.warn(`csolution rpc child process exited (${code})`);
+            this.child = child;
+            // Only the current child may clear shared state: a replaced child's late
+            // events must not tear down its successor.
+            const terminateIfCurrent = () => {
+                if (this.child === child) {
                     this.onTerminate();
+                }
+            };
+            this.exitPromise = new Promise((resolve, reject) => {
+                child.on('exit', (code) => {
+                    console.warn(`csolution rpc child process exited (${code})`);
+                    terminateIfCurrent();
                     resolve();
                 });
-                this.child?.on('error', (error) => {
+                child.on('error', (error) => {
                     console.error('csolution rpc child process error:', error);
-                    this.onTerminate();
+                    terminateIfCurrent();
                     reject();
                 });
-                this.child?.on('disconnect', () => {
+                child.on('disconnect', () => {
                     console.warn('csolution rpc child process disconnected');
-                    this.onTerminate();
+                    terminateIfCurrent();
                     reject();
                 });
             });
-            this.child.stderr?.on('data', (data) => {
+            child.stderr?.on('data', (data) => {
                 console.error('csolution rpc child process stderr:', data.toString());
             });
 
-            if (!this.child?.pid || !this.child.stdout || !this.child.stdin) {
+            if (!child.pid || !child.stdout || !child.stdin) {
                 console.error('csolution rpc launch failed');
                 throw new Error('csolution rpc launch failed');
             }
-            console.warn('csolution rpc started pid:', this.child.pid);
+            console.warn('csolution rpc started pid:', child.pid);
 
             // Use stdin and stdout for communication
             this.connection = createMessageConnection(
-                new StreamMessageReader(this.child.stdout),
-                new StreamMessageWriter(this.child.stdin)
+                new StreamMessageReader(child.stdout),
+                new StreamMessageWriter(child.stdin)
             );
 
             // Listen for child process close event
-            this.child.on('close', (code) => {
+            child.on('close', (code) => {
                 console.warn(`csolution rpc child process closed (${code})`);
-                this.onTerminate();
-                throw new Error(`csolution rpc child process closed (${code})`);
+                terminateIfCurrent();
             });
 
             // Listen for rpc connection errors

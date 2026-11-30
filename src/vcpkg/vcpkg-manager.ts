@@ -27,27 +27,24 @@ export const DEFAULT_VCPKG_FILENAME = 'vcpkg-configuration.json';
 
 export interface VcpkgManager {
     acquireDefaultToolsetMdk(): Promise<void>;
-    awaitActivation(): Promise<void>;
+    /**
+     * Waits for workspace tool activation to settle.
+     * @param timeoutMs Optional bound for this wait; the underlying activation
+     * continues and later calls can still observe its completion.
+     */
+    awaitActivation(timeoutMs?: number): Promise<void>;
 }
 
 class VcpkgManagerImpl implements VcpkgManager {
 
-    static _instance: VcpkgManager | null = null;
     private activationComplete = false;
     private activationError: Error | undefined;
     private activationPromise: Promise<void> | undefined;
-
-    static get instance(): VcpkgManager {
-        if (VcpkgManagerImpl._instance === null) {
-            return new VcpkgManagerImpl();
-        }
-        return VcpkgManagerImpl._instance;
-    }
+    private deactivationSubscribed = false;
 
     constructor(
         private vcpkgApi?: VcpkgManagerExtension,
     ) {
-        VcpkgManagerImpl._instance = this;
     }
 
     private async getApi(): Promise<VcpkgManagerExtension> {
@@ -60,9 +57,22 @@ class VcpkgManagerImpl implements VcpkgManager {
             }
         }
         if (this.vcpkgApi !== undefined) {
+            this.subscribeDeactivation(this.vcpkgApi);
             return this.vcpkgApi;
         }
         return Promise.reject('Arm Environment Manager extension not available');
+    }
+
+    private subscribeDeactivation(api: VcpkgManagerExtension): void {
+        if (this.deactivationSubscribed) {
+            return;
+        }
+        this.deactivationSubscribed = true;
+        api.onDidDeactivate(() => {
+            // A deactivated environment must be awaited again before tools are used.
+            this.activationComplete = false;
+            this.activationError = undefined;
+        });
     }
 
     public async acquireDefaultToolsetMdk() {
@@ -80,7 +90,7 @@ class VcpkgManagerImpl implements VcpkgManager {
         return configFiles.at(0);
     }
 
-    public awaitActivation(): Promise<void> {
+    public awaitActivation(timeoutMs?: number): Promise<void> {
         if (this.activationComplete) {
             return Promise.resolve();
         }
@@ -91,7 +101,28 @@ class VcpkgManagerImpl implements VcpkgManager {
             .finally(() => {
                 this.activationPromise = undefined;
             });
-        return this.activationPromise;
+        return timeoutMs === undefined
+            ? this.activationPromise
+            : VcpkgManagerImpl.withTimeout(this.activationPromise, timeoutMs);
+    }
+
+    private static withTimeout(activation: Promise<void>, timeoutMs: number): Promise<void> {
+        return new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(
+                () => reject(new Error(`Tool activation did not complete within ${timeoutMs}ms`)),
+                timeoutMs,
+            );
+            activation.then(
+                () => {
+                    clearTimeout(timer);
+                    resolve();
+                },
+                error => {
+                    clearTimeout(timer);
+                    reject(error);
+                },
+            );
+        });
     }
 
     private async waitForActivation(): Promise<void> {
@@ -138,7 +169,6 @@ class VcpkgManagerImpl implements VcpkgManager {
 
 interface VcpkgManagerConstructor {
     new (vcpkgApi?: VcpkgManagerExtension): VcpkgManager;
-    readonly instance: VcpkgManager;
 }
 
 export const VcpkgManager: VcpkgManagerConstructor = VcpkgManagerImpl;

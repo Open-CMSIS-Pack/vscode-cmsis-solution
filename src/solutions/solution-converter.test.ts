@@ -25,8 +25,7 @@ import { MockProcessManager, processManagerFactory } from '../vscode-api/runner/
 import { MockSolutionManager, solutionManagerFactory } from './solution-manager.factories';
 import { CmsisToolboxManager, CmsisToolboxManagerImpl } from './cmsis-toolbox';
 import { HandleBuildEnoent } from '../tasks/build/handle-enoent';
-import { VcpkgManager } from '../vcpkg/vcpkg-manager';
-import { vcpkgManagerFactory } from './../vcpkg/vcpkg-manager.factories';
+import { environmentManagerFactory } from '../desktop/env-manager.factories';
 import { initUtils } from './../util';
 import { CSolution } from './csolution';
 import { csolutionServiceFactory } from '../json-rpc/csolution-rpc-client.factory';
@@ -94,8 +93,6 @@ describe('SolutionConverter', () => {
     };
 
     beforeEach(async () => {
-        (VcpkgManager as unknown as { _instance: VcpkgManager | null })._instance = vcpkgManagerFactory();
-
         mockConfigurationProvider = configurationProviderFactory();
 
         // Use real EventHub instance
@@ -123,6 +120,7 @@ describe('SolutionConverter', () => {
             processManager,
             mockHandleBuildEnoent,
             mockCsolutionService,
+            environmentManagerFactory(),
         );
 
         mockCSolution = jest.mocked<CSolution>(new CSolution());

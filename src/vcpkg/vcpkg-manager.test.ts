@@ -34,16 +34,6 @@ function workspaceConfigurationMockFactory() {
 
 describe('VcpkgManager', () => {
 
-    describe('instance', () => {
-        it('caches latest instance', () => {
-            const vcpkgManagerA = new VcpkgManager(vcpkgApiFactory());
-            const vcpkgManagerB = new VcpkgManager(vcpkgApiFactory());
-
-            expect(VcpkgManager.instance).not.toEqual(vcpkgManagerA);
-            expect(VcpkgManager.instance).toStrictEqual(vcpkgManagerB);
-        });
-    });
-
     describe('acquireDefaultToolsetMdk', () => {
 
         it('skip installation if environment manager extension not available', async () => {
@@ -167,6 +157,66 @@ describe('VcpkgManager', () => {
             await vcpkgManager.awaitActivation();
 
             expect(apiMock.onDidActivate).not.toHaveBeenCalled();
+        });
+
+        it('rejects a bounded wait on timeout while the activation continues', async () => {
+            jest.useFakeTimers();
+            try {
+                findFilesMock.mockResolvedValue([vscode.Uri.file('/workspace/vcpkg-configuration.json')]);
+                const apiMock = vcpkgApiFactory();
+                apiMock.getActiveTools.mockReturnValue([]);
+                apiMock.isActivating.mockReturnValue(true);
+                let activationListener: ((results: VcpkgResults) => void) | undefined;
+                apiMock.onDidActivate.mockImplementation(listener => {
+                    activationListener = listener;
+                    return { dispose: jest.fn() };
+                });
+                apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
+                const vcpkgManager = new VcpkgManager(apiMock);
+
+                const outcome = jest.fn();
+                vcpkgManager.awaitActivation(1000).catch(outcome);
+                await jest.advanceTimersByTimeAsync(999);
+                expect(outcome).not.toHaveBeenCalled();
+                await jest.advanceTimersByTimeAsync(1);
+                expect(outcome).toHaveBeenCalledWith(
+                    expect.objectContaining({ message: expect.stringContaining('did not complete within 1000ms') }));
+
+                // the underlying activation continues and completes later waits
+                const unbounded = vcpkgManager.awaitActivation();
+                activationListener?.({} as VcpkgResults);
+                await expect(unbounded).resolves.toBeUndefined();
+                await expect(vcpkgManager.awaitActivation(1)).resolves.toBeUndefined();
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        it('requires a new activation wait after the environment deactivates', async () => {
+            findFilesMock.mockResolvedValue([vscode.Uri.file('/workspace/vcpkg-configuration.json')]);
+            const apiMock = vcpkgApiFactory();
+            let deactivationListener: (() => void) | undefined;
+            apiMock.onDidDeactivate.mockImplementation(listener => {
+                deactivationListener = listener;
+                return { dispose: jest.fn() };
+            });
+            apiMock.getActiveTools.mockReturnValue([{} as ActiveTool]);
+            const vcpkgManager = new VcpkgManager(apiMock);
+
+            await vcpkgManager.awaitActivation();
+            expect(deactivationListener).toBeDefined();
+
+            deactivationListener?.();
+            // the next wait must observe activation again instead of the stale completed state
+            apiMock.getActiveTools.mockReturnValue([]);
+            apiMock.onDidActivate.mockImplementation(listener => {
+                queueMicrotask(() => listener({} as VcpkgResults));
+                return { dispose: jest.fn() };
+            });
+            apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
+
+            await expect(vcpkgManager.awaitActivation()).resolves.toBeUndefined();
+            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(1);
         });
 
         it.each([false, true])('settles after an activation failure while preserving automatic retry (success: %s)', async retrySucceeds => {
