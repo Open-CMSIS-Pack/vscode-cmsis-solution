@@ -23,7 +23,7 @@ import yaml from 'yaml';
 import { ITextFileSystem, TextFile, YamlFile } from '@open-cmsis-pack/cmsis-common';
 import { ActiveTool, VcpkgResults } from '@arm-software/vscode-environment-manager';
 import { TestDataHandler } from '../__test__/test-data';
-import { EnvironmentManager } from '../desktop/env-manager';
+import { EnvironmentManager, TOOL_ACTIVATION_TIMEOUT_MS } from '../desktop/env-manager';
 import { CMSIS_TOOLBOX_FOLDER } from '../manifest';
 import { extensionApiProviderFactory } from '../vscode-api/extension-api-provider.factories';
 import { ToolsEnvironment } from './tools-environment';
@@ -79,10 +79,12 @@ describe('ToolsEnvironment', () => {
         };
         const environmentManager = {
             getEnvironmentVariables: jest.fn(() => variables),
-        } as unknown as EnvironmentManager;
-        const owner = new ToolsEnvironment(environmentManager, extensionApiProviderFactory(), {
-            version: 1, variables: { gcc_TOOLCHAIN_14_3_1: '/new/gcc/bin' }, paths: { PATH: [] }, tools: {},
-        });
+            waitForToolActivation: jest.fn(async () => undefined),
+            vcpkgResults: {
+                version: 1, variables: { gcc_TOOLCHAIN_14_3_1: '/new/gcc/bin' }, paths: { PATH: [] }, tools: {},
+            } as VcpkgResults | undefined,
+        };
+        const owner = new ToolsEnvironment(environmentManager as unknown as EnvironmentManager, extensionApiProviderFactory());
         const expected = [
             { name: 'AC6', version: '6.24.0', path: 'C:\\Arm Compiler\\bin', registrationVariable: 'AC6_TOOLCHAIN_6_24_0' },
             { name: 'gcc', version: '14.3.1', path: '/new/gcc/bin', registrationVariable: 'gcc_TOOLCHAIN_14_3_1' },
@@ -93,7 +95,7 @@ describe('ToolsEnvironment', () => {
         result[0].path = 'changed';
         await expect(owner.getToolchains()).resolves.toEqual(expected);
         delete variables.AC6_TOOLCHAIN_6_24_0;
-        owner.updateVcpkgResults({ version: 1, variables: {}, paths: { PATH: [] }, tools: {} });
+        environmentManager.vcpkgResults = { version: 1, variables: {}, paths: { PATH: [] }, tools: {} };
         await expect(owner.getToolchains()).resolves.toEqual([
             { name: 'GCC', version: '14.3.1', path: '/old/gcc/bin', registrationVariable: 'GCC_TOOLCHAIN_14_3_1' },
             expected[2],
@@ -101,44 +103,38 @@ describe('ToolsEnvironment', () => {
     });
 
     it('waits for activation before listing contributed toolchains and returns empty when unregistered', async () => {
-        const onDidActivate = new vscode.EventEmitter<VcpkgResults>();
-        const onDidFailActivation = new vscode.EventEmitter<vscode.Uri>();
-        let subscribed!: () => void;
-        const subscriptionReady = new Promise<void>(resolve => { subscribed = resolve; });
-        let isActivating = true;
-        const environmentManager = { getEnvironmentVariables: jest.fn().mockReturnValue({}) } as unknown as EnvironmentManager;
-        const owner = new ToolsEnvironment(environmentManager, extensionApiProviderFactory({
-            getActiveTools: jest.fn(),
-            isActivating: () => isActivating,
-            onDidActivate: listener => {
-                const subscription = onDidActivate.event(listener);
-                subscribed();
-                return subscription;
-            },
-            onDidFailActivation: onDidFailActivation.event,
-        }));
-        try {
-            const pending = owner.getToolchains();
-            await subscriptionReady;
-            expect(environmentManager.getEnvironmentVariables).not.toHaveBeenCalled();
-            isActivating = false;
-            onDidActivate.fire({ version: 1, variables: { AC6_TOOLCHAIN_6_24_0: '/arm/bin' }, paths: { PATH: [] }, tools: {} });
-            await expect(pending).resolves.toEqual([
-                { name: 'AC6', version: '6.24.0', path: '/arm/bin', registrationVariable: 'AC6_TOOLCHAIN_6_24_0' },
-            ]);
-            owner.updateVcpkgResults({ version: 1, variables: {}, paths: { PATH: [] }, tools: {} });
-            await expect(owner.getToolchains()).resolves.toEqual([]);
-        } finally {
-            onDidActivate.dispose();
-            onDidFailActivation.dispose();
-        }
+        let releaseActivation!: () => void;
+        const waitForToolActivation: jest.Mock = jest.fn(async () => undefined);
+        waitForToolActivation.mockImplementationOnce(() =>
+            new Promise<void>(resolve => { releaseActivation = resolve; }));
+        const environmentManager = {
+            getEnvironmentVariables: jest.fn().mockReturnValue({}),
+            waitForToolActivation,
+            vcpkgResults: undefined as VcpkgResults | undefined,
+        };
+        const owner = new ToolsEnvironment(environmentManager as unknown as EnvironmentManager,
+            extensionApiProviderFactory({ getActiveTools: jest.fn() }));
+
+        const pending = owner.getToolchains();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(environmentManager.getEnvironmentVariables).not.toHaveBeenCalled();
+        expect(waitForToolActivation).toHaveBeenCalledWith(TOOL_ACTIVATION_TIMEOUT_MS);
+
+        environmentManager.vcpkgResults = {
+            version: 1, variables: { AC6_TOOLCHAIN_6_24_0: '/arm/bin' }, paths: { PATH: [] }, tools: {},
+        };
+        releaseActivation();
+        await expect(pending).resolves.toEqual([
+            { name: 'AC6', version: '6.24.0', path: '/arm/bin', registrationVariable: 'AC6_TOOLCHAIN_6_24_0' },
+        ]);
+        environmentManager.vcpkgResults = { version: 1, variables: {}, paths: { PATH: [] }, tools: {} };
+        await expect(owner.getToolchains()).resolves.toEqual([]);
     });
 
     it('renders a solution-free snapshot without global activation state', () => {
         const toolsEnvironment = new ToolsEnvironment(
             {} as EnvironmentManager,
             extensionApiProviderFactory({ getActiveTools: jest.fn() }),
-            { version: 1, variables: { OTHER_FOLDER: 'secret' }, paths: { PATH: [] }, tools: {} },
         );
         const content = toolsEnvironment.render({
             folder: tempDir,
@@ -158,6 +154,7 @@ describe('ToolsEnvironment', () => {
         const environmentManager = {
             getEnvironmentVariables: jest.fn().mockReturnValue({ WINDOW_VALUE: 'current' }),
             getConfiguredEnvironmentVariables: jest.fn().mockReturnValue({ WINDOW_VALUE: 'current' }),
+            waitForToolActivation: jest.fn(async () => undefined),
         } as unknown as EnvironmentManager;
         const owner = new ToolsEnvironment(environmentManager, extensionApiProviderFactory());
         const content = await owner.getToolsEnvironment();
@@ -177,6 +174,7 @@ describe('ToolsEnvironment', () => {
                 UNRELATED_VALUE: 'private',
             }),
             getConfiguredEnvironmentVariables: jest.fn().mockReturnValue({}),
+            waitForToolActivation: jest.fn(async () => undefined),
         } as unknown as EnvironmentManager;
         const owner = new ToolsEnvironment(environmentManager, extensionApiProviderFactory({
             isActivating: jest.fn().mockReturnValue(false),
@@ -242,7 +240,9 @@ describe('ToolsEnvironment', () => {
             getConfiguredEnvironmentVariables: jest.fn().mockReturnValue({
                 ARM_CONFIGURED_VAR: 'configured',
             }),
-        } as unknown as EnvironmentManager;
+            waitForToolActivation: jest.fn(async () => undefined),
+            vcpkgResults: undefined as VcpkgResults | undefined,
+        };
         const installedTools: ActiveTool[] = [
             {
                 name: 'tools.open.cmsis.pack.cmsis.toolbox',
@@ -281,10 +281,10 @@ describe('ToolsEnvironment', () => {
         const environmentManagerApiProvider = extensionApiProviderFactory({
             getActiveTools: jest.fn().mockReturnValue(installedTools),
         });
+        environmentManager.vcpkgResults = vcpkgResults;
         const toolsEnvironment = new ToolsEnvironment(
-            environmentManager,
+            environmentManager as unknown as EnvironmentManager,
             environmentManagerApiProvider,
-            vcpkgResults,
         );
         const solutionPath = path.join('/workspace', 'project.csolution.yml');
 
@@ -426,63 +426,25 @@ describe('ToolsEnvironment', () => {
     });
 
     it('waits for Environment Manager activation before capturing content', async () => {
+        let releaseActivation!: () => void;
+        const waitForToolActivation = jest.fn(() =>
+            new Promise<void>(resolve => { releaseActivation = resolve; }));
         const environmentManager = {
             getEnvironmentVariables: jest.fn().mockReturnValue({}),
             getConfiguredEnvironmentVariables: jest.fn().mockReturnValue({}),
+            waitForToolActivation,
         } as unknown as EnvironmentManager;
-        const activateEmitter = new vscode.EventEmitter<VcpkgResults>();
-        const failEmitter = new vscode.EventEmitter<vscode.Uri>();
-        let isActivating = true;
         const toolsEnvironment = new ToolsEnvironment(
             environmentManager,
-            extensionApiProviderFactory({
-                getActiveTools: jest.fn().mockReturnValue([]),
-                isActivating: jest.fn(() => isActivating),
-                onDidActivate: activateEmitter.event,
-                onDidFailActivation: failEmitter.event,
-            }),
+            extensionApiProviderFactory({ getActiveTools: jest.fn().mockReturnValue([]) }),
         );
 
         const scheduling = toolsEnvironment.captureAndQueueWrite(path.join('/workspace', 'project.csolution.yml'));
-        await Promise.resolve();
+        await new Promise(resolve => setTimeout(resolve, 0));
         expect(environmentManager.getEnvironmentVariables).not.toHaveBeenCalled();
 
-        isActivating = false;
-        activateEmitter.fire({ version: 1, variables: {}, paths: { PATH: [] }, tools: {} });
+        releaseActivation();
         await scheduling;
-
-        expect(environmentManager.getEnvironmentVariables).toHaveBeenCalledTimes(1);
-    });
-
-    it('captures after Environment Manager activation fails', async () => {
-        const environmentManager = {
-            getEnvironmentVariables: jest.fn().mockReturnValue({}),
-            getConfiguredEnvironmentVariables: jest.fn().mockReturnValue({}),
-        } as unknown as EnvironmentManager;
-        const activateEmitter = new vscode.EventEmitter<VcpkgResults>();
-        const failEmitter = new vscode.EventEmitter<vscode.Uri>();
-        let isActivating = true;
-        let markWriteFinished!: () => void;
-        const writeFinished = new Promise<void>(resolve => { markWriteFinished = resolve; });
-        fileSystem.write.mockImplementation(() => { markWriteFinished(); });
-        const toolsEnvironment = new ToolsEnvironment(
-            environmentManager,
-            extensionApiProviderFactory({
-                getActiveTools: jest.fn().mockReturnValue([]),
-                isActivating: jest.fn(() => isActivating),
-                onDidActivate: activateEmitter.event,
-                onDidFailActivation: failEmitter.event,
-            }),
-        );
-
-        const scheduling = toolsEnvironment.captureAndQueueWrite(path.join('/workspace', 'project.csolution.yml'));
-        await Promise.resolve();
-        expect(environmentManager.getEnvironmentVariables).not.toHaveBeenCalled();
-
-        isActivating = false;
-        failEmitter.fire(vscode.Uri.file('/workspace'));
-        await scheduling;
-        await writeFinished;
 
         expect(environmentManager.getEnvironmentVariables).toHaveBeenCalledTimes(1);
     });
@@ -491,20 +453,14 @@ describe('ToolsEnvironment', () => {
         const environmentManager = {
             getEnvironmentVariables: jest.fn().mockReturnValue({}),
             getConfiguredEnvironmentVariables: jest.fn().mockReturnValue({}),
+            waitForToolActivation: jest.fn(async () => undefined),
         } as unknown as EnvironmentManager;
-        const activateEmitter = new vscode.EventEmitter<VcpkgResults>();
-        const failEmitter = new vscode.EventEmitter<vscode.Uri>();
         let markWriteFinished!: () => void;
         const writeFinished = new Promise<void>(resolve => { markWriteFinished = resolve; });
         fileSystem.write.mockImplementation(() => { markWriteFinished(); });
         const toolsEnvironment = new ToolsEnvironment(
             environmentManager,
-            extensionApiProviderFactory({
-                getActiveTools: jest.fn().mockReturnValue([]),
-                isActivating: jest.fn(() => false),
-                onDidActivate: activateEmitter.event,
-                onDidFailActivation: failEmitter.event,
-            }),
+            extensionApiProviderFactory({ getActiveTools: jest.fn().mockReturnValue([]) }),
         );
 
         await toolsEnvironment.captureAndQueueWrite(path.join('/workspace', 'project.csolution.yml'));
@@ -518,6 +474,7 @@ describe('ToolsEnvironment', () => {
         const environmentManager = {
             getEnvironmentVariables: jest.fn(() => ({ CONFIGURED_VALUE: configuredValue })),
             getConfiguredEnvironmentVariables: jest.fn(() => ({ CONFIGURED_VALUE: configuredValue })),
+            waitForToolActivation: jest.fn(async () => undefined),
         } as unknown as EnvironmentManager;
         let finishFirstWrite!: () => void;
         let markFirstWriteStarted!: () => void;
@@ -559,6 +516,7 @@ describe('ToolsEnvironment', () => {
         const environmentManager = {
             getEnvironmentVariables: jest.fn(() => ({ CONFIGURED_VALUE: configuredValue })),
             getConfiguredEnvironmentVariables: jest.fn(() => ({ CONFIGURED_VALUE: configuredValue })),
+            waitForToolActivation: jest.fn(async () => undefined),
         } as unknown as EnvironmentManager;
         const writeError = new Error('write failed');
         const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -604,22 +562,22 @@ describe('ToolsEnvironment', () => {
 
     it('preserves resolved PATH precedence when vcpkg variables contain mixed-case Path', async () => {
         const builtInToolboxBin = path.join(CMSIS_TOOLBOX_FOLDER, 'bin');
+        const vcpkgPath = path.join('/vcpkg', 'tool', 'bin');
         const environmentManager = {
             getEnvironmentVariables: jest.fn().mockReturnValue({
                 PATH: [builtInToolboxBin, '/stale/bin'].join(path.delimiter),
             }),
             getConfiguredEnvironmentVariables: jest.fn().mockReturnValue({}),
-        } as unknown as EnvironmentManager;
-        const vcpkgPath = path.join('/vcpkg', 'tool', 'bin');
-        const toolsEnvironment = new ToolsEnvironment(
-            environmentManager,
-            extensionApiProviderFactory(),
-            {
+            vcpkgResults: {
                 version: 1,
                 variables: { Path: vcpkgPath },
                 paths: { PATH: [vcpkgPath] },
                 tools: {},
             },
+        } as unknown as EnvironmentManager;
+        const toolsEnvironment = new ToolsEnvironment(
+            environmentManager,
+            extensionApiProviderFactory(),
         );
 
         await toolsEnvironment.write(path.join('/workspace', 'project.csolution.yml'));

@@ -156,7 +156,8 @@ describe('VcpkgManager', () => {
 
             await vcpkgManager.awaitActivation();
 
-            expect(apiMock.onDidActivate).not.toHaveBeenCalled();
+            // the results relay subscribes once; no additional wait subscription is needed
+            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(1);
         });
 
         it('rejects a bounded wait on timeout while the activation continues', async () => {
@@ -216,7 +217,32 @@ describe('VcpkgManager', () => {
             apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
 
             await expect(vcpkgManager.awaitActivation()).resolves.toBeUndefined();
-            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(1);
+            // results relay plus the renewed activation wait
+            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(2);
+        });
+
+        it('relays activation results and clears them on deactivation', async () => {
+            findFilesMock.mockResolvedValue([vscode.Uri.file('/workspace/vcpkg-configuration.json')]);
+            const apiMock = vcpkgApiFactory();
+            const activateEmitter = new vscode.EventEmitter<VcpkgResults>();
+            const deactivateEmitter = new vscode.EventEmitter<void>();
+            apiMock.onDidActivate.mockImplementation(activateEmitter.event);
+            apiMock.onDidDeactivate.mockImplementation(deactivateEmitter.event);
+            apiMock.getActiveTools.mockReturnValue([{} as ActiveTool]);
+            const vcpkgManager = new VcpkgManager(apiMock);
+            const changes: (VcpkgResults | undefined)[] = [];
+            vcpkgManager.onDidChangeResults(results => changes.push(results));
+
+            expect(vcpkgManager.results).toBeUndefined();
+            await vcpkgManager.awaitActivation();
+
+            const results: VcpkgResults = { version: 1, variables: {}, paths: { PATH: [] }, tools: {} };
+            activateEmitter.fire(results);
+            expect(vcpkgManager.results).toBe(results);
+
+            deactivateEmitter.fire();
+            expect(vcpkgManager.results).toBeUndefined();
+            expect(changes).toEqual([results, undefined]);
         });
 
         it.each([false, true])('settles after an activation failure while preserving automatic retry (success: %s)', async retrySucceeds => {
@@ -330,14 +356,17 @@ describe('VcpkgManager', () => {
             const apiMock = vcpkgApiFactory();
             apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
             apiMock.getActiveTools.mockReturnValue([]);
-            let activateListener: (() => void) | undefined;
             let listenerRegistered: () => void;
             const listenerRegistration = new Promise<void>((resolve) => {
                 listenerRegistered = resolve;
             });
+            const listeners: Array<() => void> = [];
             apiMock.onDidActivate.mockImplementation((listener) => {
-                activateListener = () => listener({} as VcpkgResults);
-                listenerRegistered();
+                listeners.push(() => listener({} as VcpkgResults));
+                if (listeners.length === 2) {
+                    // results relay plus the single shared wait subscription
+                    listenerRegistered();
+                }
                 return { dispose: jest.fn() };
             });
             const vcpkgManager = new VcpkgManager(apiMock);
@@ -345,11 +374,11 @@ describe('VcpkgManager', () => {
             const firstActivation = vcpkgManager.awaitActivation();
             const secondActivation = vcpkgManager.awaitActivation();
             await listenerRegistration;
-            activateListener?.();
+            listeners.forEach(fire => fire());
 
             await expect(Promise.all([firstActivation, secondActivation])).resolves.toBeDefined();
             expect(firstActivation).toBe(secondActivation);
-            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(1);
+            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(2);
         });
     });
 

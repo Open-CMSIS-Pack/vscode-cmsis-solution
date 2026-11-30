@@ -33,6 +33,8 @@ import { DocManager } from '../doc-manager/doc-manager';
 
 const solutionDirtyContextKey = `${manifest.PACKAGE_NAME}.solutionDirty`;
 const refreshDirtyCommandId = `${manifest.PACKAGE_NAME}.refreshDirty`;
+/** Ceiling for deferring the initial convert until tool activation settles (covers cold toolchain downloads). */
+const TOOL_ACTIVATION_SETTLE_CEILING_MS = 600_000;
 
 export interface SolutionLoadState {
     solutionPath?: string;
@@ -111,7 +113,7 @@ export class SolutionManagerImpl implements SolutionManager {
         private readonly eventHub: SolutionEventHub,
         private readonly rpcData: SolutionRpcData,
         private readonly commandsProvider: CommandsProvider,
-        private readonly environmentManagerApiProvider: ExtensionApiProvider<Pick<EnvironmentManagerApiV1,
+        environmentManagerApiProvider: ExtensionApiProvider<Pick<EnvironmentManagerApiV1,
             'onDidActivate' | 'onDidFailActivation' | 'getActiveTools' | 'isActivating'>>,
         private readonly environmentManager: EnvironmentManager,
         private readonly docManager: DocManager,
@@ -129,12 +131,6 @@ export class SolutionManagerImpl implements SolutionManager {
             this.commandsProvider.registerCommand(manifest.REFRESH_COMMAND_ID, this.refresh, this),
             this.commandsProvider.registerCommand(manifest.REFRESH_SOLUTION_COMMAND_ID, this.refresh, this),
             this.commandsProvider.registerCommand(refreshDirtyCommandId, this.refresh, this),
-            this.environmentManagerApiProvider.onActivate(environmentManagerApi => {
-                environmentManagerApi.onDidActivate(results => {
-                    this.toolsEnvironment.updateVcpkgResults(results);
-                    this.debouncedHandleEnvironmentChange();
-                }, undefined, context.subscriptions);
-            }),
             this.environmentManager.onDidChangeEnvVars(() => {
                 this.debouncedHandleEnvironmentChange();
             }, undefined, context.subscriptions),
@@ -170,11 +166,17 @@ export class SolutionManagerImpl implements SolutionManager {
     }
 
     private handleEnvironmentChange(): void {
-        if (!this.isSolutionActivated()) {
+        if (!this.loadState.solutionPath) {
             return;
         }
         this.restartRpcOnConvert = true;
-        this.markDirty();
+        if (this.isSolutionActivated()) {
+            // An environment change is not a file change: re-convert regardless of
+            // the auto-refresh-on-file-change setting.
+            void this.refresh();
+        }
+        // Before the first conversion completes, the pending activation-sequenced
+        // convert consumes restartRpcOnConvert instead.
     }
 
 
@@ -240,20 +242,29 @@ export class SolutionManagerImpl implements SolutionManager {
         if (!this.csolution || !this.csolution.solutionPath) {
             return;
         }
+        const solutionPath = this.csolution.solutionPath;
+
+        // Emit so subscribers (e.g. webviews) can show a 'Converting solution...' busy
+        // state, covering the activation wait below as well.
+        this.setLoadState({ ...this.loadState, converted: false }, true);
+
+        // First cbuild runs after activation: defer the conversion until workspace tool
+        // activation settles, so toolchain registration variables are available.
+        console.log('Waiting for Arm Tools activation before converting:', solutionPath);
+        await this.environmentManager.waitForToolActivation(TOOL_ACTIVATION_SETTLE_CEILING_MS);
+        // Consume a pending environment change now so this convert restarts the RPC
+        // daemon when it was launched before activation settled.
+        this.debouncedHandleEnvironmentChange.flush();
+        if (this.loadState.solutionPath !== solutionPath || this.csolution?.solutionPath !== solutionPath) {
+            // superseded by a solution switch during the wait
+            return;
+        }
 
         // check if updateRte is forced
         updateRte = await this.hasForceUpdateRte() || updateRte;
         restartRpc = restartRpc || this.restartRpcOnConvert;
         this.restartRpcOnConvert = false;
 
-        const newState: SolutionLoadState = {
-            ...this.loadState,
-            converted: false,
-        };
-        // Emit so subscribers (e.g. webviews) can show a 'Converting solution...' busy state
-        this.setLoadState(newState, true);
-
-        const solutionPath = this.csolution.solutionPath;
         void this.toolsEnvironment.captureAndQueueWrite(solutionPath).catch(error => {
             console.error(`Failed to queue tools environment write for '${solutionPath}'`, error);
         });
@@ -281,16 +292,18 @@ export class SolutionManagerImpl implements SolutionManager {
             this.csolution = new CSolution();
             await this.csolution.load(this.loadState.solutionPath);
 
-            // update RPC data if requested
-            if (updateRpcData) {
-                await this.updateRpcData();
-            }
-            // Create new state object with loaded flag
+            // Publish the disk-loaded state first: views render cached build files
+            // while the RPC enrichment below may still wait for tool activation.
             const newState: SolutionLoadState = {
                 ...this.loadState,
                 loaded: true
             };
             this.setLoadState(newState, true);
+
+            // update RPC data if requested
+            if (updateRpcData) {
+                await this.updateRpcData();
+            }
             return true;
         } catch (error) {
             console.error(`Failed to load ${this.loadState.solutionPath}`, error);

@@ -18,6 +18,7 @@ import * as vscode from 'vscode';
 import { Environment, EnvironmentManager, TOOL_ACTIVATION_TIMEOUT_MS } from './env-manager';
 import { configurationProviderFactory, MockConfigurationProvider } from '../vscode-api/configuration-provider.factories';
 import { vcpkgManagerFactory } from '../vcpkg/vcpkg-manager.factories';
+import { VcpkgResults } from '@arm-software/vscode-environment-manager';
 import path from 'path';
 import { CMSIS_TOOLBOX_FOLDER, CONFIG_ENVIRONMENT_VARIABLES } from '../manifest';
 import { waitTimeout } from '../__test__/test-waits';
@@ -854,6 +855,40 @@ describe('EnvironmentManager', () => {
             const resolved = await environmentManager.resolveEnvironment({ MY_VAR: 'value' });
 
             expect(resolved.vars.MY_VAR).toBe('value');
+        });
+    });
+
+    describe('vcpkg contributions', () => {
+        it('merges activation variables and deduplicated path entries into snapshots and fires change', async () => {
+            const resultsEmitter = new vscode.EventEmitter<VcpkgResults | undefined>();
+            const vcpkgManager = { ...vcpkgManagerFactory(), onDidChangeResults: resultsEmitter.event };
+            environmentManager = new EnvironmentManager(configurationProviderMock, vcpkgManager);
+            await environmentManager.activate(mockContext);
+            mockEnvironmentVariableCollection.forEach.mockImplementation(() => undefined);
+            const changed = jest.fn();
+            environmentManager.onDidChangeEnvVars(changed);
+
+            resultsEmitter.fire({
+                version: 1,
+                variables: { AC6_TOOLCHAIN_6_24_0: '/arm/ac6/bin', Path: '/ignored' },
+                paths: { PATH: ['/vcpkg/cmake/bin', '/already/bin'] },
+                tools: {},
+            });
+
+            expect(changed).toHaveBeenCalledTimes(1);
+            expect(environmentManager.vcpkgResults?.variables.AC6_TOOLCHAIN_6_24_0).toBe('/arm/ac6/bin');
+            const env = environmentManager.augmentEnv(
+                new Environment({ PATH: ['/already/bin', '/base/bin'].join(path.delimiter) }));
+            expect(env.vars.AC6_TOOLCHAIN_6_24_0).toBe('/arm/ac6/bin');
+            expect(env.vars.PATH).toBe(['/vcpkg/cmake/bin', '/already/bin', '/base/bin'].join(path.delimiter));
+            expect(env.vars.Path).toBeUndefined();
+
+            // deactivation clears the contributions again
+            resultsEmitter.fire(undefined);
+            expect(changed).toHaveBeenCalledTimes(2);
+            const cleared = environmentManager.augmentEnv(new Environment({ PATH: '/base/bin' }));
+            expect(cleared.vars.AC6_TOOLCHAIN_6_24_0).toBeUndefined();
+            expect(cleared.vars.PATH).toBe('/base/bin');
         });
     });
 });

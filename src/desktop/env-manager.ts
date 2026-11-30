@@ -25,6 +25,7 @@ import { PythonEnvironment, PythonEnvironmentApi } from '../vscode-api/ms-python
 import { extendEnvWithCmsisSettings } from '../util';
 import { getCmsisToolboxRoot, setPackRootEnvironment } from '../utils/path-utils';
 import type { VcpkgManager } from '../vcpkg/vcpkg-manager';
+import type { VcpkgResults } from '@arm-software/vscode-environment-manager';
 
 const DEFAULT_PATH_VAR = (process.platform === 'win32') ? 'Path' : 'PATH';
 const ENV_VAR_NAME_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -45,6 +46,13 @@ export interface EnvironmentManager {
      * @param baseEnv Base environment of the caller; defaults to the standard base.
      */
     resolveEnvironment(baseEnv?: NodeJS.ProcessEnv): Promise<Environment>;
+    /**
+     * Waits for workspace tool activation to settle (complete or definitively
+     * fail), bounded by ceilingMs; proceeds with a warning instead of rejecting.
+     */
+    waitForToolActivation(ceilingMs?: number): Promise<void>;
+    /** Latest workspace tool activation results; undefined before activation. */
+    readonly vcpkgResults: VcpkgResults | undefined;
     getEnvironmentVariables(): NodeJS.ProcessEnv;
     getConfiguredEnvironmentVariables(): NodeJS.ProcessEnv;
 
@@ -199,6 +207,7 @@ class EnvironmentManagerImpl implements EnvironmentManager {
 
     private pyEnvWrapper: Optional<PythonEnvironmentExtensionWrapper> = undefined;
     private context: vscode.ExtensionContext | undefined = undefined;
+    private _vcpkgResults: VcpkgResults | undefined;
 
     private readonly envVarsChangeEmitter = new vscode.EventEmitter<void>();
     public readonly onDidChangeEnvVars = this.envVarsChangeEmitter.event;
@@ -209,11 +218,24 @@ class EnvironmentManagerImpl implements EnvironmentManager {
     ) {
     }
 
+    public get vcpkgResults(): VcpkgResults | undefined {
+        return this._vcpkgResults;
+    }
+
     public async activate(context: vscode.ExtensionContext): Promise<void> {
         this.context = context;
 
         this.pyEnvWrapper = new PythonEnvironmentExtensionWrapper();
         await this.pyEnvWrapper.activate(context);
+
+        this._vcpkgResults = this.vcpkgManager?.results;
+        const resultsSubscription = this.vcpkgManager?.onDidChangeResults(results => {
+            this._vcpkgResults = results;
+            this.envVarsChangeEmitter.fire();
+        });
+        if (resultsSubscription) {
+            context.subscriptions.push(resultsSubscription);
+        }
 
         context.subscriptions.push(
             vscode.extensions.onDidChange(() => this.updateEnvironmentSafe(context)),
@@ -232,6 +254,8 @@ class EnvironmentManagerImpl implements EnvironmentManager {
     public augmentEnv(env: Environment | undefined): Environment {
         env = env ?? new EnvironmentImpl();
 
+        // Activated tool contributions first: Python and collection mutations stay ahead of them.
+        this.applyVcpkgContributions(env);
         this.pyEnvWrapper?.augmentEnv(env);
         this.context?.environmentVariableCollection.forEach((variable, mutator) => {
             env = env!.applyMutator(variable, mutator);
@@ -240,13 +264,54 @@ class EnvironmentManagerImpl implements EnvironmentManager {
         return env;
     }
 
+    private applyVcpkgContributions(env: Environment): void {
+        const results = this._vcpkgResults;
+        if (!results) {
+            return;
+        }
+        for (const [name, value] of Object.entries(results.variables)) {
+            if (name.toLowerCase() === 'path') {
+                continue;
+            }
+            env.applyMutator(name, {
+                type: vscode.EnvironmentVariableMutatorType.Replace,
+                value,
+                options: { applyAtProcessCreation: true },
+            });
+        }
+        // Prepend only the activated path entries that are not already present:
+        // the Environment Manager extension may also propagate them implicitly.
+        const vars = env.vars;
+        const pathKey = Object.keys(vars).find(key => key.toLowerCase() === 'path') ?? DEFAULT_PATH_VAR;
+        const present = new Set((vars[pathKey] ?? '').split(path.delimiter).filter(Boolean)
+            .map(entry => EnvironmentManagerImpl.normalizePathEntry(entry)));
+        const missing = (results.paths.PATH ?? [])
+            .filter(entry => !present.has(EnvironmentManagerImpl.normalizePathEntry(entry)));
+        if (missing.length) {
+            env.applyMutator(pathKey, {
+                type: vscode.EnvironmentVariableMutatorType.Prepend,
+                value: missing.join(path.delimiter) + path.delimiter,
+                options: { applyAtProcessCreation: true },
+            });
+        }
+    }
+
+    private static normalizePathEntry(entry: string): string {
+        const normalized = path.normalize(entry.trim());
+        return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+    }
+
     public async resolveEnvironment(baseEnv?: NodeJS.ProcessEnv): Promise<Environment> {
+        await this.waitForToolActivation(TOOL_ACTIVATION_TIMEOUT_MS);
+        return this.augmentEnv(new EnvironmentImpl(baseEnv));
+    }
+
+    public async waitForToolActivation(ceilingMs?: number): Promise<void> {
         try {
-            await this.vcpkgManager?.awaitActivation(TOOL_ACTIVATION_TIMEOUT_MS);
+            await this.vcpkgManager?.awaitActivation(ceilingMs);
         } catch (error) {
             console.warn('Proceeding without completed tool activation:', this.getErrorMessage(error));
         }
-        return this.augmentEnv(new EnvironmentImpl(baseEnv));
     }
 
     public getEnvironmentVariables(): NodeJS.ProcessEnv {

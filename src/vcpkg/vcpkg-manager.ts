@@ -15,7 +15,7 @@
  */
 
 import * as vscode from 'vscode';
-import { VcpkgManager as VcpkgManagerExtension, EnvironmentManagerExtension } from '@arm-software/vscode-environment-manager';
+import { VcpkgManager as VcpkgManagerExtension, EnvironmentManagerExtension, VcpkgResults } from '@arm-software/vscode-environment-manager';
 import * as dependencies from './default-tools-dependencies';
 
 const EXTENSION_PACKAGE_NAME = 'environment-manager';
@@ -33,6 +33,10 @@ export interface VcpkgManager {
      * continues and later calls can still observe its completion.
      */
     awaitActivation(timeoutMs?: number): Promise<void>;
+    /** Latest activation results; undefined before activation and after deactivation. */
+    readonly results: VcpkgResults | undefined;
+    /** Fires with new activation results, and with undefined on deactivation. */
+    readonly onDidChangeResults: vscode.Event<VcpkgResults | undefined>;
 }
 
 class VcpkgManagerImpl implements VcpkgManager {
@@ -40,11 +44,18 @@ class VcpkgManagerImpl implements VcpkgManager {
     private activationComplete = false;
     private activationError: Error | undefined;
     private activationPromise: Promise<void> | undefined;
-    private deactivationSubscribed = false;
+    private apiEventsSubscribed = false;
+    private latestResults: VcpkgResults | undefined;
+    private readonly resultsEmitter = new vscode.EventEmitter<VcpkgResults | undefined>();
+    public readonly onDidChangeResults = this.resultsEmitter.event;
 
     constructor(
         private vcpkgApi?: VcpkgManagerExtension,
     ) {
+    }
+
+    public get results(): VcpkgResults | undefined {
+        return this.latestResults;
     }
 
     private async getApi(): Promise<VcpkgManagerExtension> {
@@ -57,21 +68,27 @@ class VcpkgManagerImpl implements VcpkgManager {
             }
         }
         if (this.vcpkgApi !== undefined) {
-            this.subscribeDeactivation(this.vcpkgApi);
+            this.subscribeApiEvents(this.vcpkgApi);
             return this.vcpkgApi;
         }
         return Promise.reject('Arm Environment Manager extension not available');
     }
 
-    private subscribeDeactivation(api: VcpkgManagerExtension): void {
-        if (this.deactivationSubscribed) {
+    private subscribeApiEvents(api: VcpkgManagerExtension): void {
+        if (this.apiEventsSubscribed) {
             return;
         }
-        this.deactivationSubscribed = true;
+        this.apiEventsSubscribed = true;
+        api.onDidActivate(results => {
+            this.latestResults = results;
+            this.resultsEmitter.fire(results);
+        });
         api.onDidDeactivate(() => {
             // A deactivated environment must be awaited again before tools are used.
             this.activationComplete = false;
             this.activationError = undefined;
+            this.latestResults = undefined;
+            this.resultsEmitter.fire(undefined);
         });
     }
 

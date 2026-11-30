@@ -24,6 +24,8 @@ export function environmentManagerFactory(vars: NodeJS.ProcessEnv = {}): MockEnv
         activate: jest.fn(async () => undefined),
         augmentEnv: jest.fn(() => new Environment({ ...vars })),
         resolveEnvironment: jest.fn(async () => new Environment({ ...vars })),
+        waitForToolActivation: jest.fn(async () => undefined),
+        vcpkgResults: undefined,
         getEnvironmentVariables: jest.fn(() => ({ ...vars })),
         getConfiguredEnvironmentVariables: jest.fn(() => ({ ...vars })),
         onDidChangeEnvVars: jest.fn(),
