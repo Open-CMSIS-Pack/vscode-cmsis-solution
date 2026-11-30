@@ -400,12 +400,15 @@ async function runTargetSelection(): Promise<void> {
         assert.equal(clangdContext.context, 'Components.Debug+CM3');
         assert.equal(clangdContext.compileCommandsDir.toLowerCase(),
             path.join(folder.fsPath, 'out', 'Components', 'CM3', 'Debug').toLowerCase());
-        assert.deepEqual(JSON.parse(JSON.stringify(clangdContext)), clangdContext);
+        assert.ok((await fs.stat(path.join(folder.fsPath, '.clangd'))).isFile());
         await assert.rejects(api.setClangdContext('Missing.cproject.yml'), /Unknown project file/);
-        await vscode.workspace.getConfiguration('cmsis-csolution').update('generateClangSetup', false, vscode.ConfigurationTarget.Workspace);
-        assert.equal(await api.getClangdContext(), undefined);
-        await assert.rejects(api.setClangdContext(project.fsPath), /disabled/);
-        await vscode.workspace.getConfiguration('cmsis-csolution').update('generateClangSetup', undefined, vscode.ConfigurationTarget.Workspace);
+        try {
+            await vscode.workspace.getConfiguration('cmsis-csolution').update('generateClangSetup', false, vscode.ConfigurationTarget.Workspace);
+            assert.equal(await api.getClangdContext(), undefined);
+            await assert.rejects(api.setClangdContext(project.fsPath), /disabled/);
+        } finally {
+            await vscode.workspace.getConfiguration('cmsis-csolution').update('generateClangSetup', undefined, vscode.ConfigurationTarget.Workspace);
+        }
         assert.deepEqual(await Promise.all([solution, project].map(uri => vscode.workspace.fs.readFile(uri))), originals,
             'Getters and selection must not rewrite solution/project inputs.');
         assert.equal(await api.getSolutionFile(), solution.fsPath);
@@ -566,7 +569,13 @@ async function runBuildResults(): Promise<void> {
         assert.deepEqual(JSON.parse(JSON.stringify(success.result)), success.result);
         await api.setClangdContext('Components.cproject.yml');
         assert.ok((await fs.stat(path.join(folder.fsPath, '.clangd'))).isFile(), 'setClangdContext after build must write .clangd.');
-        assert.equal((await api.getClangdContext())?.context, 'Components.Debug+CM3');
+        const clangdContext = await api.getClangdContext();
+        assert.ok(clangdContext);
+        assert.equal(clangdContext.projectFile.toLowerCase(), vscode.Uri.joinPath(folder, 'Components.cproject.yml').fsPath.toLowerCase());
+        assert.equal(clangdContext.context, 'Components.Debug+CM3');
+        assert.equal(clangdContext.compileCommandsDir.toLowerCase(),
+            path.join(folder.fsPath, 'out', 'Components', 'CM3', 'Debug').toLowerCase());
+        assert.deepEqual(JSON.parse(JSON.stringify(clangdContext)), clangdContext);
 
         await vscode.workspace.fs.writeFile(source, Buffer.from('#error API_V3_BUILD_ERROR\n'));
         const failure = await build(false);

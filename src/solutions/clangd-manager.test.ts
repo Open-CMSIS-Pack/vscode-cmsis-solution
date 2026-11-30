@@ -26,7 +26,7 @@ import { CONFIG_CLANGD_ARGUMENTS, CONFIG_CLANGD_EXTNAME, CONFIG_CLANGD_GENERATE_
 import { MockCommandsProvider, commandsProviderFactory } from '../vscode-api/commands-provider.factories';
 import { MockSolutionManager, solutionManagerFactory } from './solution-manager.factories';
 import { CompileCommandsParser } from './intellisense/compile-commands-parser';
-import { ExtensionContext, Memento, WorkspaceFolder, workspace } from 'vscode';
+import { commands, ExtensionContext, Memento, WorkspaceFolder, workspace } from 'vscode';
 import { URI } from 'vscode-uri';
 import { mementoFactory } from '../vscode-api/memento.factories';
 import { faker } from '@faker-js/faker';
@@ -412,7 +412,7 @@ describe('ClangdManager', () => {
                 events.push(`write:${path.basename(path.dirname(filePath))}`);
             });
             let finishRestart!: () => void;
-            mockCommandsProvider.executeCommandIfRegistered.mockImplementation(() => new Promise<undefined>(resolve => {
+            mockCommandsProvider.executeCommandIfRegistered.mockImplementationOnce(() => new Promise<undefined>(resolve => {
                 events.push('restart');
                 finishRestart = () => resolve(undefined);
             }));
@@ -462,6 +462,65 @@ describe('ClangdManager', () => {
             expect(mockFs.writeUtf8File).not.toHaveBeenCalled();
             expect(mockConfigurationProvider.setConfigVariable).not.toHaveBeenCalled();
             expect(mockCommandsProvider.executeCommandIfRegistered).not.toHaveBeenCalled();
+        });
+
+        it('propagates .clangd/flag failures and settings failures without persisting the failed selection', async () => {
+            for (const cbuild of mockSolutionManager.getCsolution()!.cbuildIdxFile.cbuildFiles.values()) {
+                cbuild.ensureTopItem('build').setValue('compiler', 'AC6');
+            }
+            mockFs.exists.mockImplementation(async filePath => filePath.endsWith('compile_commands.json'));
+            mockFs.writeUtf8File.mockResolvedValue(undefined);
+            mockCommandsProvider.executeCommandIfRegistered.mockResolvedValue(undefined);
+            mockConfigurationProvider.getConfigVariable.mockReturnValue(true);
+            mockConfigurationProvider.setConfigVariable.mockResolvedValue();
+            await clangdManager.setClangdContext(activeContexts[0].projectPath!);
+            jest.clearAllMocks();
+            mockConfigurationProvider.getConfigVariable.mockReturnValue(true);
+            const setContextSpy = jest.spyOn(commands, 'executeCommand');
+
+            const expectedInitial = {
+                projectFile: path.resolve(activeContexts[0].projectPath!),
+                context: activeContexts[0].displayName,
+                compileCommandsDir: path.resolve(path.dirname(activeContexts[0].projectPath!), 'out'),
+            };
+
+            mockArmclangDefineGetter.getClangdDefineFlags.mockImplementationOnce(async () => [])
+                .mockRejectedValueOnce(new Error('define query failed'));
+            await expect(clangdManager.setClangdContext(activeContexts[1].projectPath!))
+                .rejects.toThrow('define query failed');
+            expect(mockConfigurationProvider.setConfigVariable).not.toHaveBeenCalled();
+            expect(mockCommandsProvider.executeCommandIfRegistered).not.toHaveBeenCalled();
+            expect(setContextSpy).not.toHaveBeenCalled();
+            await expect(clangdManager.getClangdContext()).resolves.toEqual(expectedInitial);
+            expect(stubWorkspaceState.get<Record<string, string>>(clangDActiveContextKey)?.[solutionPath])
+                .toEqual(activeContexts[0].projectPath);
+
+            mockFs.writeUtf8File.mockImplementation(async filePath => {
+                if (filePath.includes('Project2')) {
+                    throw new Error('disk full');
+                }
+            });
+            await expect(clangdManager.setClangdContext(activeContexts[1].projectPath!))
+                .rejects.toThrow('disk full');
+            mockFs.writeUtf8File.mockResolvedValue(undefined);
+            expect(mockConfigurationProvider.setConfigVariable).not.toHaveBeenCalled();
+            expect(mockCommandsProvider.executeCommandIfRegistered).not.toHaveBeenCalled();
+            expect(setContextSpy).not.toHaveBeenCalled();
+            await expect(clangdManager.getClangdContext()).resolves.toEqual(expectedInitial);
+
+            mockConfigurationProvider.setConfigVariable.mockRejectedValueOnce(new Error('settings read-only'));
+            await expect(clangdManager.setClangdContext(activeContexts[1].projectPath!))
+                .rejects.toThrow('settings read-only');
+            expect(mockCommandsProvider.executeCommandIfRegistered).not.toHaveBeenCalled();
+            expect(setContextSpy).not.toHaveBeenCalled();
+            await expect(clangdManager.getClangdContext()).resolves.toEqual(expectedInitial);
+            expect(stubWorkspaceState.get<Record<string, string>>(clangDActiveContextKey)?.[solutionPath])
+                .toEqual(activeContexts[0].projectPath);
+
+            // Sibling Project1 failure does not block selecting valid Project2.
+            mockArmclangDefineGetter.getClangdDefineFlags.mockRejectedValueOnce(new Error('sibling failed'));
+            await expect(clangdManager.setClangdContext(activeContexts[1].projectPath!)).resolves.toBeUndefined();
+            await expect(clangdManager.getClangdContext()).resolves.toMatchObject({ context: activeContexts[1].displayName });
         });
     });
 
