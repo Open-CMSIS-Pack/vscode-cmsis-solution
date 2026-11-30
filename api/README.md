@@ -192,6 +192,28 @@ conversion itself can finish after this method resolves. If refresh fails, the
 selection remains persisted. Settings-file failures may also be reported by the
 extension's standard file-error reporter.
 
+### Clangd Context
+
+```typescript
+const current = await api.getClangdContext();
+// { projectFile: 'C:\\workspace\\App\\App.cproject.yml',
+//   context: 'App.Debug+Board',
+//   compileCommandsDir: 'C:\\workspace\\out\\App\\Board\\Debug' }
+await api.setClangdContext('C:\\workspace\\Other\\Other.cproject.yml');
+```
+
+`getClangdContext(): Promise<CsolutionApiV3.ClangdContext | undefined>` returns the
+loaded solution's active clangd context (`projectFile`, `context`, and absolute
+`compileCommandsDir`), or `undefined` when no solution is loaded, no clangd context
+is set, or `cmsis-csolution.generateClangSetup` is `false`.
+
+`setClangdContext(projectFile: string): Promise<void>` activates clangd information
+for the matching project file (`*.cproject.yml`, absolute or relative to the solution
+directory) in the loaded solution, writes the clangd configuration, and runs
+`clangd.restart` when registered. The promise does not wait for the language client
+or for the index. It rejects when `projectFile` is empty or does not match an active
+context, when no solution is loaded, or when `generateClangSetup` is `false`.
+
 ### Convert the Loaded Solution
 
 ```typescript

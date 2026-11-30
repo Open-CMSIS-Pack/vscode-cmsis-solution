@@ -385,4 +385,84 @@ describe('ClangdManager', () => {
         expect(infoPath).toEqual('');
     });
 
+    describe('getClangdContext and setClangdContext', () => {
+        it('returns undefined when no context is set or generateClangSetup is off', async () => {
+            await expect(clangdManager.getClangdContext()).resolves.toBeUndefined();
+
+            mockConfigurationProvider.getConfigVariable.mockReturnValue(true);
+            mockConfigurationProvider.setConfigVariable.mockResolvedValue();
+            mockSolutionManager.onUpdatedCompileCommandsEmitter.fire();
+            await waitTimeout();
+
+            await expect(clangdManager.getClangdContext()).resolves.toEqual({
+                projectFile: path.resolve(activeContexts[0].projectPath!),
+                context: activeContexts[0].displayName,
+                compileCommandsDir: path.resolve(path.dirname(activeContexts[0].projectPath!), 'out'),
+            });
+
+            mockConfigurationProvider.getConfigVariable.mockReturnValue(false);
+            await expect(clangdManager.getClangdContext()).resolves.toBeUndefined();
+        });
+
+        it('sets clangd context by project file, writes setup first, and awaits clangd.restart', async () => {
+            mockConfigurationProvider.getConfigVariable.mockReturnValue(true);
+            const events: string[] = [];
+            mockConfigurationProvider.setConfigVariable.mockImplementation(async () => { events.push('config'); });
+            mockFs.writeUtf8File.mockImplementation(async filePath => {
+                events.push(`write:${path.basename(path.dirname(filePath))}`);
+            });
+            let finishRestart!: () => void;
+            mockCommandsProvider.executeCommandIfRegistered.mockImplementation(() => new Promise<undefined>(resolve => {
+                events.push('restart');
+                finishRestart = () => resolve(undefined);
+            }));
+
+            let resolved = false;
+            const pending = clangdManager.setClangdContext(path.relative(rootPath, activeContexts[1].projectPath!))
+                .then(() => { resolved = true; });
+            await waitTimeout();
+
+            expect(events).toEqual(expect.arrayContaining(['config', 'write:Project1', 'write:Project2', 'restart']));
+            expect(events.indexOf('restart')).toBe(events.length - 1);
+            expect(resolved).toBe(false);
+            expect(mockConfigurationProvider.setConfigVariable).toHaveBeenCalledTimes(1);
+            expect(mockConfigurationProvider.setConfigVariable).toHaveBeenCalledWith(
+                CONFIG_CLANGD_ARGUMENTS,
+                [expect.lowercaseEquals(compileCommandsDirFlag(activeContexts[1].projectPath))],
+                CONFIG_CLANGD_EXTNAME,
+                true,
+            );
+
+            finishRestart();
+            await pending;
+            expect(resolved).toBe(true);
+            await waitTimeout(TEST_DEBOUNCE_MILLIS * 5);
+            expect(mockCommandsProvider.executeCommandIfRegistered).toHaveBeenCalledTimes(1);
+            expect(mockCommandsProvider.executeCommandIfRegistered).toHaveBeenCalledWith('clangd.restart');
+            await expect(clangdManager.getClangdContext()).resolves.toEqual({
+                projectFile: path.resolve(activeContexts[1].projectPath!),
+                context: activeContexts[1].displayName,
+                compileCommandsDir: path.resolve(path.dirname(activeContexts[1].projectPath!), 'out'),
+            });
+        });
+
+        it('rejects unknown project files, missing output directories, and disabled generateClangSetup', async () => {
+            mockConfigurationProvider.getConfigVariable.mockReturnValue(true);
+            await expect(clangdManager.setClangdContext('Missing.cproject.yml')).rejects.toThrow('Unknown project file');
+
+            mockConfigurationProvider.getConfigVariable.mockReturnValue(false);
+            await expect(clangdManager.setClangdContext(activeContexts[0].projectPath!))
+                .rejects.toThrow('Clangd setup generation is disabled');
+
+            mockConfigurationProvider.getConfigVariable.mockReturnValue(true);
+            mockSolutionManager.getCsolution()!.cbuildIdxFile.cbuildFiles.clear();
+            await expect(clangdManager.setClangdContext(activeContexts[0].projectPath!))
+                .rejects.toThrow('Unknown project file');
+
+            expect(mockFs.writeUtf8File).not.toHaveBeenCalled();
+            expect(mockConfigurationProvider.setConfigVariable).not.toHaveBeenCalled();
+            expect(mockCommandsProvider.executeCommandIfRegistered).not.toHaveBeenCalled();
+        });
+    });
+
 });

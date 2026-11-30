@@ -18,6 +18,7 @@ import * as path from 'path';
 import * as manifest from '../manifest';
 import * as vscode from 'vscode';
 import { ExtensionContext, FileSystemError } from 'vscode';
+import { Mutex } from 'async-mutex';
 import { CONFIG_CLANGD_EXTNAME, CONFIG_CLANGD_GENERATE_SETUP, CONFIG_CLANGD_ARGUMENTS } from '../manifest';
 import { ConfigurationProvider } from '../vscode-api/configuration-provider';
 import { URI } from 'vscode-uri';
@@ -31,6 +32,8 @@ import { CommandsProvider } from '../vscode-api/commands-provider';
 import { COutlineItem } from '../views/solution-outline/tree-structure/solution-outline-item';
 import { CompileFlags } from '@eclipse-cdt-cloud/clangd-contexts';
 import { ContextDescriptor } from './descriptors/descriptors';
+import type { CsolutionApiV3 } from '../../api/csolution-api-v3';
+import { pathsEqual } from '../utils/path-utils';
 
 export interface CompileFlags2 extends CompileFlags {
     Compiler?: string;
@@ -64,6 +67,7 @@ export class ClangdManager {
 
     private readonly debouncedUpdateClangdConfig;
     private readonly restartClangd;
+    private readonly configMutex = new Mutex();
     private _globalContext: ContextDescriptor | undefined;
     private context: ExtensionContext | undefined;
 
@@ -101,12 +105,53 @@ export class ClangdManager {
         const projectContext = this.solutionManager.getCsolution()?.getContextDescriptor(projectPath);
 
         if (projectContext && this._globalContext?.displayName !== projectContext.displayName) {
-            projectContext.projectPath = projectPath; // ensure it is defined
             vscode.commands.executeCommand('setContext', clangDActiveContextKey, [`projectFile:${projectPath}`]);
             this.updateWorkspaceState(projectPath);
             this.debouncedUpdateClangdConfig();
-            this._globalContext = projectContext;
+            this._globalContext = { ...projectContext, projectPath };
         }
+    }
+
+    public async getClangdContext(): Promise<CsolutionApiV3.ClangdContext | undefined> {
+        if (!this.isAutoGenerateEnabled()) {
+            return undefined;
+        }
+        const csolution = this.solutionManager.getCsolution();
+        const projectFile = this.globalContext;
+        const context = projectFile ? csolution?.getContextDescriptors()?.find(c => pathsEqual(c.projectPath, projectFile)) : undefined;
+        const outDir = context ? csolution?.cbuildIdxFile?.cbuildFiles?.get(context.displayName)?.outDir : undefined;
+        if (!context?.projectPath || !outDir) {
+            return undefined;
+        }
+        return {
+            projectFile: path.resolve(context.projectPath),
+            context: context.displayName,
+            compileCommandsDir: path.resolve(outDir),
+        };
+    }
+
+    public async setClangdContext(projectFile: string): Promise<void> {
+        await this.configMutex.runExclusive(async () => {
+            if (!this.isAutoGenerateEnabled()) {
+                throw new Error('Clangd setup generation is disabled');
+            }
+            const csolution = this.solutionManager.getCsolution();
+            const resolved = csolution?.solutionPath && !path.isAbsolute(projectFile)
+                ? path.resolve(csolution.solutionDir || path.dirname(csolution.solutionPath), projectFile)
+                : projectFile;
+            const projectContext = csolution?.getContextDescriptors()?.find(c => pathsEqual(c.projectPath, resolved));
+            const outDir = projectContext ? csolution?.cbuildIdxFile?.cbuildFiles?.get(projectContext.displayName)?.outDir : undefined;
+            if (!projectContext?.projectPath || !outDir) {
+                throw new Error(`Unknown project file: ${projectFile}`);
+            }
+            vscode.commands.executeCommand('setContext', clangDActiveContextKey, [`projectFile:${projectContext.projectPath}`]);
+            this.updateWorkspaceState(projectContext.projectPath);
+            this._globalContext = { ...projectContext };
+            this.debouncedUpdateClangdConfig.cancel();
+            await this.writeClangdConfig();
+            this.restartClangd.cancel();
+            await this.commandsProvider.executeCommandIfRegistered('clangd.restart');
+        });
     }
 
     private setGlobalContext(treeNode: COutlineItem | undefined) {
@@ -140,8 +185,13 @@ export class ClangdManager {
 
     private async updateWorkspaceClangdConfig(compileCommands: URI | undefined) {
         const clangd_arguments = this.getCompileCommandsDirArguments(compileCommands);
-        await this.configurationProvider.setConfigVariable(CONFIG_CLANGD_ARGUMENTS, clangd_arguments, CONFIG_CLANGD_EXTNAME, true);
-        await this.restartClangd();
+        try {
+            await this.configurationProvider.setConfigVariable(CONFIG_CLANGD_ARGUMENTS, clangd_arguments, CONFIG_CLANGD_EXTNAME, true);
+        } catch (err) {
+            if (!(err instanceof Error) || !err.message.includes('not a registered configuration')) {
+                throw err;
+            }
+        }
     }
 
     private getCompileCommandsDirArguments(compileCommands: URI | undefined): string[] {
@@ -229,7 +279,7 @@ export class ClangdManager {
         const clangdFilePath = context.projectPath ? `${path.dirname(context.projectPath)}/.clangd` : undefined;
 
         const compileCommandsFileDirectory = cbuild?.outDir;
-        if (compileCommandsFileDirectory && (this.globalContext === context.projectPath)) {
+        if (compileCommandsFileDirectory && pathsEqual(this.globalContext, context.projectPath)) {
             updatePromises.push(
                 this.updateWorkspaceClangdConfig(this.compileCommandsFileURI(compileCommandsFileDirectory))
             );
@@ -274,18 +324,26 @@ export class ClangdManager {
         await Promise.all(updatePromises);
     };
 
-    private async updateClangdConfig(): Promise<void> {
-        this.updateWorkspaceClangdConfig(undefined);
-        if (this.isAutoGenerateEnabled()) {
-            const csolution = this.solutionManager.getCsolution();
-            const solutionPath = csolution?.solutionPath;
-            if (!solutionPath) {
-                return;
+    private async writeClangdConfig(): Promise<void> {
+        const csolution = this.isAutoGenerateEnabled() ? this.solutionManager.getCsolution() : undefined;
+        if (csolution?.solutionPath) {
+            const contexts = csolution.getContextDescriptors() ?? [];
+            const active = contexts.find(c => pathsEqual(this.globalContext, c.projectPath));
+            const activeOutDir = active ? csolution.cbuildIdxFile?.cbuildFiles?.get(active.displayName)?.outDir : undefined;
+            if (!activeOutDir) {
+                await this.updateWorkspaceClangdConfig(undefined);
             }
-            await Promise.all(
-                csolution?.getContextDescriptors()?.map(context => this.updateClangdConfigForContext(context))
-            );
+            await Promise.all(contexts.map(context => this.updateClangdConfigForContext(context)));
+        } else {
+            await this.updateWorkspaceClangdConfig(undefined);
         }
+    }
+
+    private async updateClangdConfig(): Promise<void> {
+        await this.configMutex.runExclusive(async () => {
+            await this.writeClangdConfig();
+            await this.restartClangd();
+        });
     }
 
     /**
