@@ -333,7 +333,7 @@ export function expandAdapterSections(
     // Rebuild from explicit values so a provisional default can change as dependencies resolve.
     let initialOptions = 0;
     for (let pass = 0; ; pass++) {
-        const bindings = expandSections(sections, effectiveContext, debuggerWrap, true, overrides, processorNames);
+        const bindings = expandSections(sections, effectiveContext, context.config, debuggerWrap, true, overrides, processorNames);
         const config = configWithDefaults(effectiveDebugConfiguration(bindings, context.config), registryDefaults);
         if (isEqual(effectiveContext.config, config)) {
             break;
@@ -349,7 +349,7 @@ export function expandAdapterSections(
         }
         effectiveContext.config = config;
     }
-    return expandSections(sections, effectiveContext, debuggerWrap, false, overrides, processorNames);
+    return expandSections(sections, effectiveContext, context.config, debuggerWrap, false, overrides, processorNames);
 }
 
 /** Counts concrete dependencies to bound evaluation of mutually dependent defaults. */
@@ -357,9 +357,22 @@ function countDefaults(sections: UISection[]): number {
     return sections.reduce((count, section) => count + section.options.length + countDefaults(section.subsections ?? []), 0);
 }
 
+/** Identifies a declared options-only sequence whose entries share one set of fields. */
+function hasRepeatableOptions(section: UISection, binding: UISection['yml-node']): boolean {
+    if (typeof binding !== 'object' || binding.kind !== 'sequence') {
+        return false;
+    }
+    if ('value' in binding || binding.select) {
+        return false;
+    }
+    const hasChildLayout = section.subsections?.length || section['pname-options'] !== undefined;
+    return !hasChildLayout && (section.options?.length ?? 0) > 0;
+}
+
 /** Expands storage bindings alone or complete UI sections, retaining configured selectors absent from capabilities. */
 function expandSections(
-    sections: RegistryValue<UISection[]>, context: AdapterTemplateContext, debuggerWrap: DebuggerWrap | undefined, bindingsOnly: boolean,
+    sections: RegistryValue<UISection[]>, context: AdapterTemplateContext, storedConfig: Record<string, unknown>,
+    debuggerWrap: DebuggerWrap | undefined, bindingsOnly: boolean,
     overrides?: Record<string, DebugAdapterOptionValue>, processorNames?: readonly string[],
 ): UISection[] {
     /** Expands one sibling group and suppresses conflicting templated identities and selectors. */
@@ -422,10 +435,18 @@ function expandSections(
 
     /** Resolves storage defaults or complete options in the current projected record. */
     function expandOptions(
-        source: unknown, scope: Map<object, unknown>, literal: boolean, prefix: string[], label: string | null,
-        perProcessor: boolean,
+        source: unknown, scope: Map<object, unknown>, literal: boolean, branch: UISection[],
     ): UISectionChildren[] {
-        const optionList = literal ? source : render(source, context, scope);
+        const section = branch[branch.length - 1];
+        const prefix = sectionYamlPath(branch);
+        let optionContext: AdapterTemplateContext & { siblings?: unknown[] } = context;
+        if (!section.readOnly && hasRepeatableOptions(section, section['yml-node'])) {
+            // Use explicit rows so a missing field never feeds its own computed default back into the next pass.
+            const nodes = branch.reduce<unknown[]>((parents, part, depth) => containers(parents, part, depth), [storedConfig]);
+            const siblings = nodes.flat().filter(row => row !== null && typeof row === 'object' && !Array.isArray(row));
+            optionContext = { ...context, siblings };
+        }
+        const optionList = literal ? source : render(source, optionContext, scope);
         if (!Array.isArray(optionList)) {
             throw new Error('Section options must resolve to a list');
         }
@@ -438,9 +459,9 @@ function expandSections(
                     if (bindingsOnly && typeof entry === 'object' && entry !== null) {
                         const { type, pname, default: fallback, scale, format } = entry;
                         const storageFields = { type, pname, default: fallback, scale, format, 'yml-node': entry['yml-node'] };
-                        option = renderFields(storageFields, context, scope) as UISectionChildren;
+                        option = renderFields(storageFields, optionContext, scope) as UISectionChildren;
                     } else {
-                        option = renderFields(entry, context, scope, () => {
+                        option = renderFields(entry, optionContext, scope, () => {
                             throw new Error('Option expression failed');
                         }) as UISectionChildren;
                     }
@@ -465,12 +486,12 @@ function expandSections(
                 return [normalizeOption(option)];
             } catch (error) {
                 if (!bindingsOnly) {
-                    console.error(`Invalid option in adapter section ${label}:`, error);
+                    console.error(`Invalid option in adapter section ${section.section}:`, error);
                 }
                 return [];
             }
         });
-        if (perProcessor && processorNames !== undefined) {
+        if (section['pname-options'] !== undefined && processorNames !== undefined) {
             const names = processorNames.length ? processorNames : [''];
             return names.flatMap(pname => options.map(option => ({ ...option, pname })));
         }
@@ -591,8 +612,7 @@ function expandSections(
                 ...(readOnly ? { readOnly: true, usage: undefined } : {}),
             };
             storage['pname-options'] = perProcessor === null ? true : field(perProcessor) as boolean | undefined;
-            storage.options = expandOptions(options, itemScope, literal, sectionYamlPath([...parents, storage]),
-                definition.section, storage['pname-options'] !== undefined);
+            storage.options = expandOptions(options, itemScope, literal, [...parents, storage]);
             if (bindingsOnly) {
                 if (subsections !== undefined) {
                     storage.subsections = expand(subsections, [...parents, storage], itemScope, inherited, literal);
@@ -660,6 +680,7 @@ function expandSections(
             if (subsections !== undefined) {
                 ui.subsections = expand(subsections, [...parents, ui], itemScope, allowed, literal);
             }
+            ui.repeatableOptions = hasRepeatableOptions(ui, resolvedBinding);
             return ui;
         });
     }

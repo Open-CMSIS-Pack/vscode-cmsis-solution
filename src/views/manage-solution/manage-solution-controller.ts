@@ -20,6 +20,7 @@ import { DebugAdapter, type DebugAdapterOptionValue, DebugAdaptersYamlFile, load
 import { sectionYamlNodeName } from '../../debug/section-yaml-binding';
 import { storedOptionDefault } from '../../debug/debug-adapter-options';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
+import type { CTreeItem, ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { DebuggerWrap, ImageWrap, ProjectRefWrap, TargetSetWrap, TargetTypeWrap } from '../../solutions/files/csolution-wrap';
 import { CSolutionYamlFile } from '../../solutions/files/csolution-yaml-file';
 import { solutionConfigurationSave } from '../../solutions/edit/project-file-updater';
@@ -572,7 +573,15 @@ export class ManageSolutionController {
         const model = this.sectionModel();
         switch (action.kind) {
             case 'edit':
-                model.setParameter(action.root, action.path, action.option!['yml-node'], action.value!, action.option?.pname);
+                model.setParameter(action.root, action.path, action.option!['yml-node'], action.value!, action.option?.pname, action.entry);
+                break;
+            case 'appendEntry':
+                model.appendEntry(action.root, action.path);
+                break;
+            case 'removeEntry':
+                if (action.entry) {
+                    model.removeEntry(action.root, action.path, action.entry);
+                }
                 break;
             case 'toggle': model.setEnabled(action.root, action.path, action.value as boolean); break;
             case 'add': model.add(action.root, action.path); break;
@@ -606,18 +615,25 @@ export class ManageSolutionController {
         this.applySelection(selectedContextState, true);
     }
 
+    /** Restores an in-memory undo or redo while retaining debugger YAML comments and formatting. */
+    public restoreSolutionSnapshot(state: SolutionData, debuggerTree: ITreeItem<CTreeItem>): void {
+        this.applySelection(state, true, debuggerTree);
+    }
+
     /** Table messages edit project/image selection; debugger state is restored only by host undo/redo snapshots. */
     public applyDialogSelection(selectedContextState: SolutionData): void {
         this.applySelection(selectedContextState, false);
     }
 
-    private applySelection(selectedContextState: SolutionData, restoreDebugger: boolean): void {
+    private applySelection(selectedContextState: SolutionData, restoreDebugger: boolean, debuggerTree?: ITreeItem<CTreeItem>): void {
 
         this.setActiveTargetSet(selectedContextState.selectedTarget?.name ?? '', selectedContextState.selectedTarget?.selectedSet);
         const activeTargetSetWrap = this.activeTargetSetWrap;
         this.updateSelectedProjects(activeTargetSetWrap, selectedContextState.projects);
         this.updateSelectedImages(activeTargetSetWrap, selectedContextState.images ?? []);
-        if (restoreDebugger) this.updateDebuggerFromSnapshot(selectedContextState);
+        if (restoreDebugger) {
+            this.updateDebuggerFromSnapshot(selectedContextState, debuggerTree);
+        }
         this.activeTargetSetWrap.purgeImages();
     }
 
@@ -735,21 +751,29 @@ export class ManageSolutionController {
         };
     }
 
-    private updateDebuggerFromSnapshot(selectedContextState: SolutionData): void {
+    /** Restores the debugger from its YAML node when available, or from persisted snapshot data. */
+    private updateDebuggerFromSnapshot(selectedContextState: SolutionData, debuggerTree?: ITreeItem<CTreeItem>): void {
+        const targetSetWrap = this.activeTargetSetWrap;
+        const targetSetItem = targetSetWrap.item;
+        const existingDebugger = targetSetWrap.debugger?.item;
+        if (debuggerTree && targetSetItem) {
+            const index = targetSetItem.indexOfChild(existingDebugger);
+            targetSetItem.removeChild(existingDebugger);
+            targetSetItem.addChild(debuggerTree.clone(targetSetItem), false, index);
+            return;
+        }
+
         const targetName = selectedContextState.selectedTarget?.name;
         const targetModel = selectedContextState.targets.find(t => t.name === targetName);
         const selectedSetName = targetModel?.selectedSet ?? selectedContextState.selectedTarget?.selectedSet;
         const targetSetModel = targetModel?.targetSets?.find(ts => ts.name === selectedSetName);
         const debuggerData = targetSetModel?.debugger;
 
-        const targetSetWrap = this.activeTargetSetWrap;
-        const existingDebugger = targetSetWrap.debugger;
-
         if (debuggerData) {
             const dbgWrap = targetSetWrap.ensureDebugger();
             dbgWrap.object = debuggerData;
-        } else if (existingDebugger?.item && targetSetWrap.item) {
-            targetSetWrap.item.removeChild(existingDebugger.item);
+        } else if (existingDebugger) {
+            targetSetItem?.removeChild(existingDebugger);
         }
     }
 

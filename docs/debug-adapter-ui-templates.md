@@ -180,7 +180,22 @@ exist, `stdio` takes precedence. Disabling the section removes both keys.
 section. Setting it to `false` renders a static header followed by visible
 options and child sections. Parent collapse and enablement still apply; child
 sections retain their own collapse policy. Sections without content have no
-collapse control.
+collapse control. In an options-only sequence, `collapsible` applies to each
+entry and the sequence header stays visible.
+
+An option default in a repeatable section can use `siblings` to read the stored
+entries in that section. For example, each processor's first RTT channel starts
+at 0. Adding a channel after numbers 0 and 4 assigns 5, even if 4 was entered
+as `0x04`. The calculation uses the current entries each time the user adds a
+channel. Existing channel numbers keep their values and formats.
+
+```yaml
+- name: Number
+  yml-node: number
+  type: number
+  default: >-
+    ${{ Math.max(-1, ...siblings.map(ch => Number(ch.number ?? -1)).filter(Number.isSafeInteger)) + 1 }}
+```
 
 Labeled non-collapsible subsections share a header column when each sibling
 is a leaf with one to three visible options. A nested section, repeatable group,

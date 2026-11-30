@@ -27,12 +27,18 @@ export type SettingsSectionProps = SettingsCallbacks & {
     expanded: Record<string, boolean>;
     onExpand: (id: string) => void;
     embedded?: boolean;
+    compact?: boolean;
 };
 
 /** Displays a section's fields and nested content containers, using the supplied expansion state. */
-export const SettingsSection = ({ section, drafts, expanded, embedded = false, onExpand, ...callbacks }: SettingsSectionProps) => {
+export const SettingsSection = ({ section, drafts, expanded, embedded = false, compact = false, onExpand, ...callbacks }: SettingsSectionProps) => {
     const children = embedded || section.childrenLayout === 'content'
         ? section.children : section.children.filter(child => !child.label);
+    const compactChildren = children.every(child => {
+        const isLeaf = child.children.length === 0 && child.childCount === undefined && !child.appendAction;
+        const hasCompactFields = child.fields.length > 0 && child.fields.length <= 3;
+        return isLeaf && hasCompactFields;
+    });
     const inline = section.collapsible === false || !section.label;
     const collapsible = !inline && (section.fields.length > 0 || children.length > 0);
     const open = !embedded || inline || !!expanded[section.id];
@@ -41,7 +47,7 @@ export const SettingsSection = ({ section, drafts, expanded, embedded = false, o
         className = inline ? 'settings-inline-section' : 'settings-container';
         if (!section.label) {
             className += ' settings-unlabeled-section';
-        } else if (section.collapsible === false) {
+        } else if (compact && section.collapsible === false) {
             className += ' settings-inline-row';
         }
     }
@@ -91,6 +97,7 @@ export const SettingsSection = ({ section, drafts, expanded, embedded = false, o
                             expanded={expanded}
                             onExpand={onExpand}
                             embedded
+                            compact={compactChildren}
                             {...callbacks}
                         />
                     ))}
