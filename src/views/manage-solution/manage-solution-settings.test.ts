@@ -83,6 +83,24 @@ describe('registry-driven settings actions', () => {
         jest.mocked(vscode.window.showOpenDialog).mockReset();
     });
 
+    it('applies only visible top-level option defaults when selecting a debugger', async () => {
+        const { main } = await setup();
+        const registry = main.controller['debugAdaptersYmlFile']!;
+        registry.rootItem = new CTreeItem('');
+        registry.rootItem.fromObject({ 'debug-adapters': [{ name: 'Channels', template: 'unused.adapter.json', 'user-interface': [{
+            section: 'General', options: [
+                { name: 'Port', type: 'number', 'yml-node': 'port', default: 3333, condition: '${{ entry.mode === "server" }}' },
+                { name: 'Mode', type: 'string', 'yml-node': 'mode', default: 'stdio' },
+            ],
+        }] }] });
+
+        main.controller.setSelectedDebugger('Channels');
+        expect(main.controller.activeDebugger?.object).toEqual({ name: 'Channels', mode: 'stdio' });
+        main.controller.customDebugAdapterDefaults = { Channels: { mode: 'server' } };
+        main.controller.setSelectedDebugger('Channels');
+        expect(main.controller.activeDebugger?.object).toEqual({ name: 'Channels', mode: 'server', port: 3333 });
+    });
+
     it('routes anonymous root and nested groups by declaration index while sharing parent storage', async () => {
         const { main, send, latest, perform } = await setup();
         const registry = main.controller['debugAdaptersYmlFile']!;
@@ -107,6 +125,38 @@ describe('registry-driven settings actions', () => {
         expect(main.controller.activeDebugger?.object).toEqual({
             name: 'Layout', first: 'one', second: 'updated', 'section[0]': { fourth: 'nested' },
         });
+    });
+
+    it('checks a selected entry against the other maps in its own sequence', async () => {
+        const { main, send, latest, perform } = await setup();
+        const registry = main.controller['debugAdaptersYmlFile']!;
+        registry.rootItem = new CTreeItem('');
+        registry.rootItem.fromObject({ 'debug-adapters': [{
+            name: 'Ports', template: 'unused.json', 'user-interface': [{
+                section: 'Ports', 'yml-node': { name: 'ports', kind: 'sequence' }, subsections: [{
+                    section: 'Port', 'yml-node': { name: 'id', value: ['a', 'b'] }, options: [{
+                        name: 'Number', type: 'number', 'yml-node': 'port',
+                        validation: '${{ siblings.filter(s => s.port === value).length === 1 }}',
+                    }, {
+                        name: 'Peer', type: 'string', 'yml-node': 'peer', default: '${{ siblings.length.toString() }}',
+                        condition: '${{ siblings.some(s => s !== entry && s.port === entry.port) }}',
+                    }],
+                }],
+            }],
+        }] });
+        main.controller.setSelectedDebugger('Ports');
+        main.controller.activeDebugger!.object = { name: 'Ports', ports: [{ id: 'a', port: 3 }, { id: 'b', port: '0x03' }] };
+        await send({ type: 'GET_ADAPTER_SETTINGS' });
+        for (const child of latest().sections[0].children) {
+            expect(child.fields.map(field => field.label)).toEqual(['Number', 'Peer']);
+            expect(child.fields[0].warning).toBe('Invalid value.');
+            expect(child.fields[1].value).toBe('2');
+        }
+        await perform(latest().sections[0].children[1].fields[0].editAction!, 4);
+        for (const child of latest().sections[0].children) {
+            expect(child.fields.map(field => field.label)).toEqual(['Number']);
+            expect(child.fields[0].warning).toBeUndefined();
+        }
     });
 
     it('expands once per validation, mutation and updated snapshot for a file edit', async () => {
@@ -413,7 +463,14 @@ describe('registry-driven settings actions', () => {
         await perform(channel('CM4').appendAction!);
         const [legacy, second, third] = channel('CM4').children;
         expect([legacy, second, third].map(entry => entry.fields[0].value)).toEqual(['0x04', 5, 4]);
+        expect(second.fields.some(field => field.label === 'TCP port')).toBe(false);
+        await perform(second.fields[1].editAction!, 'systemview-server');
+        const port = channel('CM4').children[1].fields.find(field => field.label === 'TCP port')!;
+        expect(port.warning).toBe('Enter a TCP port between 1 and 65535.');
+        await perform(port.editAction!, 4444);
+        expect(channel('CM4').children[1].fields.find(field => field.label === 'TCP port')?.warning).toBeUndefined();
         await perform(second.fields[1].editAction!, 'file');
+        expect(channel('CM4').children[1].fields.some(field => field.label === 'TCP port')).toBe(false);
         await perform(third.fields[0].editAction!, '0x07');
         const channelNode = controller.activeDebugger?.getSection(['rtt', { name: 'pname', value: 'CM4' }, 'channel'])?.item;
         channelNode?.childAtIndex(1)?.getChild('mode')?.setProperty('comments', { comment: ' Removed entry comment' });

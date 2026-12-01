@@ -75,6 +75,71 @@ export function templateProcessors(device?: DeviceWithTrace, names?: readonly st
 /** Associates projected leaves with their originating array records. */
 type Projection = { value: unknown; scope: Map<object, unknown>; available: boolean };
 
+/** Holds the host-only evaluator bound to the option's projected template context. */
+const optionRules = Symbol('optionRules');
+
+/** Runtime inputs for a single option in its concrete YAML map. */
+type OptionRow = { entry: Record<string, unknown>; siblings: unknown[]; value: unknown; config?: Record<string, unknown> };
+
+/** Visibility and diagnostic sent to the field presenter. */
+type OptionState = { visible: boolean; warning?: string };
+
+/** Evaluates registry rules against stored fields, independently for each sequence entry. */
+export function resolveOptionState(option: UISectionChildren, row: OptionRow, validate = true): OptionState {
+    const compiled = option as UISectionChildren & { [optionRules]?: (row: OptionRow, validate: boolean) => OptionState };
+    return compiled[optionRules]?.(row, validate) ?? { visible: option.condition !== false };
+}
+
+/** Computes the missing defaults to write for each row, evaluating conditions against the same sibling snapshot. */
+export function visibleOptionDefaults(
+    rows: { stored: Record<string, unknown>; options: UISectionChildren[]; initialize?: boolean }[],
+    config?: Record<string, unknown>,
+): Record<string, DebugAdapterOptionValue>[] {
+    const conditional: { index: number; option: UISectionChildren; value: DebugAdapterOptionValue }[] = [];
+    const unconditional = rows.map(({ stored, options, initialize = true }, index) => {
+        const defaults: Record<string, DebugAdapterOptionValue> = {};
+        if (initialize) {
+            for (const option of options) {
+                const key = option['yml-node'];
+                const value = storedOptionDefault(option);
+                if (Object.prototype.hasOwnProperty.call(stored, key) || value === undefined) {
+                    continue;
+                }
+                if (typeof option.condition === 'string') {
+                    conditional.push({ index, option, value });
+                } else if (option.condition !== false) {
+                    defaults[key] ??= value;
+                }
+            }
+        }
+        return defaults;
+    });
+
+    // A condition may depend on a later default or a sibling. Only commit a stable set of visible values.
+    let proposed = unconditional;
+    for (let pass = 0; conditional.length && pass <= conditional.length; pass++) {
+        const siblings = rows.map(({ stored, options }, index) => {
+            const row = { ...stored, ...proposed[index] };
+            options.forEach(option => resolveNumericField(row, option));
+            return row;
+        });
+        const next = unconditional.map(values => ({ ...values }));
+        for (const { index, option, value } of conditional) {
+            const key = option['yml-node'];
+            const entry = siblings[index];
+            const row = { entry, siblings, value: entry[key], ...(config && { config }) };
+            if (resolveOptionState(option, row, false).visible) {
+                next[index][key] ??= value;
+            }
+        }
+        if (isEqual(next, proposed)) {
+            return next;
+        }
+        proposed = next;
+    }
+    return unconditional;
+}
+
 /** Runs registry expressions without converting their results to strings or reparsing JSON. */
 const expressions = new Eta({ useWith: true, autoEscape: false });
 
@@ -103,17 +168,21 @@ function evaluate(expression: string, context: AdapterTemplateContext, scope: Ma
 }
 
 /** Preserves full arrays while resolving projected properties against their associated record. */
-function view(value: unknown, scope: Map<object, unknown>): unknown {
+function view(value: unknown, scope: Map<object, unknown>, proxies = new WeakMap<object, object>()): unknown {
     if (value === null || typeof value !== 'object') {
         return value;
     }
-    return new Proxy(value, {
+    const existing = proxies.get(value);
+    if (existing) {
+        return existing;
+    }
+    const proxy = new Proxy(value, {
         get(target, property) {
             if (Array.isArray(target) && !Reflect.has(target, property) && scope.has(target)) {
                 const record = scope.get(target);
-                return view(record && typeof record === 'object' ? Reflect.get(record, property) : undefined, scope);
+                return view(record && typeof record === 'object' ? Reflect.get(record, property) : undefined, scope, proxies);
             }
-            return view(Reflect.get(target, property), scope);
+            return view(Reflect.get(target, property), scope, proxies);
         },
         set() {
             throw new Error('Template context is read-only');
@@ -125,6 +194,8 @@ function view(value: unknown, scope: Map<object, unknown>): unknown {
             throw new Error('Template context is read-only');
         },
     });
+    proxies.set(value, proxy);
+    return proxy;
 }
 
 /** Resolves typed values or interpolated text, logging template failures and returning undefined. */
@@ -293,33 +364,94 @@ function containers(parents: unknown[], section: UISection, depth: number): unkn
     });
 }
 
-/** Fills missing option values in a detached copy, retaining explicit falsy values and YAML markers. */
+/** Finds the stored rows sharing the option declaration's nearest YAML container. */
+function storedOptionSiblings(branch: UISection[], stored: Record<string, unknown>): unknown[] {
+    let nodes: unknown[] = [stored];
+    let siblings = nodes;
+    for (const [depth, section] of branch.entries()) {
+        if (!sectionYamlNodeName(section) && !(depth > 0 && section.id)) {
+            continue;
+        }
+        const parents = nodes;
+        nodes = containers(parents, section, depth);
+        siblings = parents.some(Array.isArray) ? parents.flat() : nodes.flat();
+    }
+    return siblings.filter(row => row !== null && typeof row === 'object' && !Array.isArray(row));
+}
+
+/** Builds the active configuration from stored values and visible defaults without changing the debugger YAML. */
 export function effectiveDebugConfiguration(sections: UISection[], actual: unknown): Record<string, unknown> {
     const config = cloneDeep(actual && typeof actual === 'object' ? actual : {}) as Record<string, unknown>;
-    /** Applies defaults only to existing storage containers, matching processor-specific entries. */
-    function fill(definitions: UISection[], parents: unknown[], depth: number): void {
+    const bindings = new Map<Record<string, unknown>, Map<string, UISectionChildren[]>>();
+
+    const sequenceRows = new Map<Record<string, unknown>, Record<string, unknown>[]>();
+
+    /** Records every visible binding for a field so that a hidden alias cannot mask a visible one. */
+    function collectOptions(options: UISectionChildren[], node: unknown): void {
+        const sequence = Array.isArray(node);
+        const rows = (sequence ? node : [node]).filter((row): row is Record<string, unknown> =>
+            row !== null && typeof row === 'object' && !Array.isArray(row));
+        if (sequence) {
+            for (const row of rows) {
+                sequenceRows.set(row, rows);
+            }
+        }
+        if (!options.length || !rows.length) {
+            return;
+        }
+        const neighbors = sequenceRows.get(rows[0]) ?? rows;
+        const siblings = neighbors.map(row => {
+            const entry = { ...row };
+            options.forEach(option => resolveNumericField(entry, option));
+            return entry;
+        });
+        for (const [index, row] of rows.entries()) {
+            const entry = siblings[sequence ? index : neighbors.indexOf(row)];
+            const fields = bindings.get(row) ?? new Map<string, UISectionChildren[]>();
+            bindings.set(row, fields);
+            for (const option of options) {
+                if (sequence && option.pname && option.pname !== row.pname) {
+                    continue;
+                }
+                const key = option['yml-node'];
+                const active = fields.get(key) ?? [];
+                fields.set(key, active);
+                if (option.condition === undefined || resolveOptionState(option, { entry, siblings, value: entry[key] }, false).visible) {
+                    active.push(option);
+                }
+            }
+        }
+    }
+
+    /** Checks conditions against stored rows before applying any changes to shared YAML containers. */
+    function collect(definitions: UISection[], parents: unknown[], depth: number): void {
         for (const section of definitions) {
             if (section.readOnly) {
                 continue;
             }
             const nodes = containers(parents, section, depth);
             for (const node of nodes) {
-                for (const option of section.options) {
-                    const entries = Array.isArray(node)
-                        ? node.filter(entry => !option.pname || entry?.pname === option.pname) : [node];
-                    for (const entry of entries) {
-                        const fallback = storedOptionDefault(option);
-                        if (entry && typeof entry === 'object' && Reflect.get(entry, option['yml-node']) === undefined && fallback !== undefined) {
-                            Reflect.set(entry, option['yml-node'], fallback);
-                        }
-                        resolveNumericField(entry, option);
-                    }
-                }
+                collectOptions(section.options, node);
             }
-            fill(section.subsections ?? [], nodes, depth + 1);
+            collect(section.subsections ?? [], nodes, depth + 1);
         }
     }
-    fill(sections, [config], 0);
+    collect(sections, [config], 0);
+
+    for (const [row, fields] of bindings) {
+        for (const [key, active] of fields) {
+            if (!active.length) {
+                delete row[key];
+            }
+            for (const option of active) {
+                const fallback = storedOptionDefault(option);
+                if (row[key] === undefined && fallback !== undefined) {
+                    row[key] = fallback;
+                }
+                resolveNumericField(row, option);
+            }
+        }
+    }
     return config;
 }
 
@@ -439,13 +571,10 @@ function expandSections(
     ): UISectionChildren[] {
         const section = branch[branch.length - 1];
         const prefix = sectionYamlPath(branch);
-        let optionContext: AdapterTemplateContext & { siblings?: unknown[] } = context;
-        if (!section.readOnly && hasRepeatableOptions(section, section['yml-node'])) {
-            // Use explicit rows so a missing field never feeds its own computed default back into the next pass.
-            const nodes = branch.reduce<unknown[]>((parents, part, depth) => containers(parents, part, depth), [storedConfig]);
-            const siblings = nodes.flat().filter(row => row !== null && typeof row === 'object' && !Array.isArray(row));
-            optionContext = { ...context, siblings };
+        if (Array.isArray(source) && source.length === 0) {
+            return [];
         }
+        const optionContext = { ...context, siblings: section.readOnly ? [] : storedOptionSiblings(branch, storedConfig) };
         const optionList = literal ? source : render(source, optionContext, scope);
         if (!Array.isArray(optionList)) {
             throw new Error('Section options must resolve to a list');
@@ -460,10 +589,13 @@ function expandSections(
                         const { type, pname, default: fallback, scale, format } = entry;
                         const storageFields = { type, pname, default: fallback, scale, format, 'yml-node': entry['yml-node'] };
                         option = renderFields(storageFields, optionContext, scope) as UISectionChildren;
+                        option.condition = entry.condition;
                     } else {
-                        option = renderFields(entry, optionContext, scope, () => {
+                        const { condition, validation, 'validation-message': message, ...fields } = entry;
+                        option = renderFields(fields, optionContext, scope, () => {
                             throw new Error('Option expression failed');
                         }) as UISectionChildren;
+                        Object.assign(option, { condition, validation, 'validation-message': message });
                     }
                 }
                 option = { ...option };
@@ -481,9 +613,26 @@ function expandSections(
                     if (option.type === 'number' && !Number.isFinite(Number(storedOptionDefault(option)))) {
                         delete option.default;
                     }
-                    return [option];
                 }
-                return [normalizeOption(option)];
+                const normalized = bindingsOnly ? option : normalizeOption(option);
+                if (option.condition !== undefined || option.validation !== undefined) {
+                    /** Uses the projected device context and the row's stored values on each refresh. */
+                    const evaluateRules = (row: OptionRow, validate: boolean): OptionState => {
+                        const rowContext = { ...context, ...row };
+                        /** Generated declarations already contain final values. */
+                        const resolve = (field: unknown) => generated ? field : render(field, rowContext, scope);
+                        if (resolve(option.condition ?? true) !== true) {
+                            return { visible: false };
+                        }
+                        if (!validate || resolve(option.validation ?? true) === true) {
+                            return { visible: true };
+                        }
+                        const message = resolve(option['validation-message']);
+                        return { visible: true, warning: typeof message === 'string' && message ? message : 'Invalid value.' };
+                    };
+                    Object.assign(normalized, { [optionRules]: evaluateRules });
+                }
+                return [normalized];
             } catch (error) {
                 if (!bindingsOnly) {
                     console.error(`Invalid option in adapter section ${section.section}:`, error);
@@ -516,7 +665,7 @@ function expandSections(
         const hasValue = typeof raw === 'object' && 'value' in raw;
         const inheritedReadOnly = definition.readOnly === true || parents.some(parent => parent.readOnly);
         const path = !literalBinding && hasValue && typeof raw.value === 'string'
-            ? /^\$\{\{\s*((?:config|defaults|device|processors)(?:\.[A-Za-z_$][\w$]*)+)\s*\}\}$/.exec(raw.value)?.[1].split('.') : undefined;
+            ? /^\$\{\{\s*((?:config|device|processors)(?:\.[A-Za-z_$][\w$]*)+)\s*\}\}$/.exec(raw.value)?.[1].split('.') : undefined;
         let projections: Projection[] = [{ value: null, scope, available: true }];
         if (hasValue) {
             if (path) {
@@ -611,6 +760,7 @@ function expandSections(
                 ...definition, id, 'yml-node': resolvedBinding,
                 ...(readOnly ? { readOnly: true, usage: undefined } : {}),
             };
+            // Older registries use a bare YAML key to enable per-processor fields.
             storage['pname-options'] = perProcessor === null ? true : field(perProcessor) as boolean | undefined;
             storage.options = expandOptions(options, itemScope, literal, [...parents, storage]);
             if (bindingsOnly) {

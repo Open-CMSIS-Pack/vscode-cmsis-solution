@@ -136,7 +136,14 @@ debug-adapters:
                     yml-node: mode
                     type: enum
                     default: stdio
-                    values: [stdio, file]
+                    values: [stdio, file, server, systemview-server]
+                  - name: TCP port
+                    yml-node: port
+                    type: number
+                    range: [1, 65535]
+                    condition: ${{ ['server', 'systemview-server'].includes(entry.mode) }}
+                    validation: ${{ Number.isInteger(value) && value >= 1 && value <= 65535 }}
+                    validation-message: Enter a TCP port between 1 and 65535.
                   - name: Input file
                     yml-node: file-in
                     type: file

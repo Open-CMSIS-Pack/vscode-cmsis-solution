@@ -20,7 +20,7 @@ import { DebuggerWrap, type SectionPathSegment } from '../solutions/files/csolut
 import { type DebugAdapterOptionValue, RegistryValue, UISection, validateLiteralBindings } from './debug-adapters-yaml-file';
 import { enumValueInRange, isHexNumber, storedOptionDefault } from './debug-adapter-options';
 import { resolveSectionYamlBinding, sectionYamlNodeName, sectionStoragePath } from './section-yaml-binding';
-import { expandAdapterSections, templateDevice, templateProcessors, type DeviceWithTrace } from './debug-adapter-templates';
+import { configWithDefaults, effectiveDebugConfiguration, expandAdapterSections, templateDevice, templateProcessors, visibleOptionDefaults, type DeviceWithTrace } from './debug-adapter-templates';
 
 export { sectionYamlPath } from './section-yaml-binding';
 
@@ -50,6 +50,12 @@ export function optionSequenceEntries(container: ITreeItem<CTreeItem> | undefine
         return [container];
     }
     return container?.isSequence() ? container.getChildren().filter(entry => entry.isMap()) : [];
+}
+
+/** Returns the maps sharing the current sequence, or the standalone section map. */
+export function optionSiblingEntries(node: ITreeItem<CTreeItem> | undefined): ITreeItem<CTreeItem>[] {
+    const parent = node?.getParent();
+    return optionSequenceEntries(parent?.isSequence() && node?.isMap() ? parent : node);
 }
 
 /** Allows creating an absent sequence or appending to an existing collection. */
@@ -188,10 +194,10 @@ export class DebugAdapterSections {
         if (!node) {
             return;
         }
-        this.applyDefaults(branch);
         if (definition.ui.select !== undefined) {
             definition.switch?.write(node, true);
         }
+        this.applyDefaults(branch);
     }
 
     /** Removes only explicitly removable children and prunes an empty dynamic container. */
@@ -273,10 +279,10 @@ export class DebugAdapterSections {
         if (definition.switch) {
             const node = existing ?? this.ensureBranch(branch);
             if (node) {
+                definition.switch.write(node, enabled);
                 if (!existing) {
                     this.applyDefaults(branch);
                 }
-                definition.switch.write(node, enabled);
             }
         } else if (!enabled && existing) {
             this.getDebugger()?.removeSection(this.yamlPath(branch));
@@ -378,10 +384,10 @@ export class DebugAdapterSections {
         }
         const exists = !!this.node(branch);
         this.ensureBranch(branch);
+        this.ensureDebugger().setSectionParameter(this.yamlPath(branch), key, storedValue, pname);
         if (!exists) {
             this.applyDefaults(branch);
         }
-        this.ensureDebugger().setSectionParameter(this.yamlPath(branch), key, storedValue, pname);
     }
 
     /** Reads static children and instantiated dynamic types, including types currently unavailable for adding. */
@@ -495,27 +501,36 @@ export class DebugAdapterSections {
         }
         const debuggerWrap = this.ensureDebugger();
         const path = this.yamlPath(branch);
-        const container = entry ?? debuggerWrap.getSection(path)?.item;
+        const container = debuggerWrap.getSection(path)?.item;
         if (!container) {
             return;
         }
 
-        for (const option of branch.at(-1)!.ui.options) {
-            const value = storedOptionDefault(option);
-            if (value === undefined) {
-                continue;
-            }
-            const entries = container.isSequence()
-                ? container.getChildren().filter(entry => !option.pname || entry.getValue('pname') === option.pname)
-                : [container];
-            if (entries.length === 0) {
-                debuggerWrap.setSectionParameter(path, option['yml-node'], value, option.pname);
-                continue;
-            }
-            for (const target of entries) {
-                if (!target.getChild(option['yml-node'])) {
-                    target.createChild(option['yml-node']).fromObject(value);
+        const options = branch.at(-1)!.ui.options;
+        const sequence = container.isSequence();
+        const nodes = optionSiblingEntries(container);
+        const rows = nodes.map(node => (node.toObject() ?? {}) as Record<string, unknown>);
+        if (sequence && !entry) {
+            for (const option of options) {
+                if (option.default !== undefined && !rows.some(row => !option.pname || row.pname === option.pname)) {
+                    rows.push(option.pname ? { pname: option.pname } : {});
                 }
+            }
+        }
+        const config = options.some(option => typeof option.condition === 'string' && option.default !== undefined)
+            ? configWithDefaults(effectiveDebugConfiguration(this.resolvedSections(), debuggerWrap.settingsConfiguration), this.defaults) : undefined;
+        const defaults = visibleOptionDefaults(rows.map((stored, index) => ({
+            stored,
+            options: sequence ? options.filter(option => !option.pname || option.pname === stored.pname) : options,
+            initialize: sequence ? !entry || nodes[index] === entry : nodes[index] === container,
+        })), config);
+        for (const [index, values] of defaults.entries()) {
+            if (Object.keys(values).length === 0) {
+                continue;
+            }
+            const target = nodes[index] ?? container.createChild('-').fromObject(rows[index]);
+            for (const [key, value] of Object.entries(values)) {
+                target.createChild(key).fromObject(value);
             }
         }
 
@@ -527,10 +542,10 @@ export class DebugAdapterSections {
             const sharesParentStorage = this.yamlPath(childBranch).length === path.length;
             if (sharesParentStorage || !this.node(childBranch)) {
                 const node = this.ensureBranch(childBranch);
-                this.applyDefaults(childBranch);
                 if (node && child.ui.select === true) {
                     child.switch?.write(node, true);
                 }
+                this.applyDefaults(childBranch);
             }
         }
     }

@@ -18,7 +18,6 @@ import path from 'path';
 import * as fs from 'node:fs';
 import { DebugAdapter, type DebugAdapterOptionValue, DebugAdaptersYamlFile, loadDebugAdaptersYml } from '../../debug/debug-adapters-yaml-file';
 import { sectionYamlNodeName } from '../../debug/section-yaml-binding';
-import { storedOptionDefault } from '../../debug/debug-adapter-options';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import type { CTreeItem, ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { DebuggerWrap, ImageWrap, ProjectRefWrap, TargetSetWrap, TargetTypeWrap } from '../../solutions/files/csolution-wrap';
@@ -30,7 +29,7 @@ import { extractSuffix, stripTwoExtensions } from '@open-cmsis-pack/cmsis-common
 import { CmsisSettingsJsonFile } from './../../global/cmsis-settings-json-file';
 import { GenericPropertyList, getSelectedTargetSet, ImageSelection, ProjectSelection, SolutionData, TargetSet, TargetType } from './view/state/manage-solution-state';
 import { CsolutionService } from '../../json-rpc/csolution-rpc-client';
-import type { DeviceWithTrace } from '../../debug/debug-adapter-templates';
+import { visibleOptionDefaults, type DeviceWithTrace } from '../../debug/debug-adapter-templates';
 import { DebugAdapterSections } from '../../debug/debug-adapter-sections';
 import type { AdapterSettingsAction, AdapterSettingsContext } from './adapter-settings-presenter';
 
@@ -788,12 +787,8 @@ export class ManageSolutionController {
             const sections = this.sectionModel(adapter, () => undefined).resolvedSections(selectedDebugger);
             const options = sections.filter(section => !section.readOnly && section.condition !== false
                 && sectionYamlNodeName(section) === undefined).flatMap(section => section.options);
-            for (const option of options) {
-                const value = storedOptionDefault(option);
-                if (value !== undefined && selectedDebugger[option['yml-node']] === undefined) {
-                    selectedDebugger[option['yml-node']] = value;
-                }
-            }
+            const [defaults] = visibleOptionDefaults([{ stored: selectedDebugger, options }]);
+            Object.assign(selectedDebugger, defaults);
         }
 
         const debuggerWrap = this.activeTargetSetWrap.ensureDebugger(adapterName);

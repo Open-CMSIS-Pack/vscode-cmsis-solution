@@ -295,6 +295,24 @@ describe('device-aware registry templates', () => {
         expect(expandAdapterSections(sections, { config, device: templateDevice() })[1].section).toBe('second');
     });
 
+    it('keeps a shared key active if any binding is visible and evaluates conditions against stored rows', () => {
+        const sections: UISection[] = [{
+            section: 'General', options: [
+                { name: 'Hidden flag', 'yml-node': 'flag', type: 'number', condition: false },
+                { name: 'Hidden rate', 'yml-node': 'rate', type: 'number', condition: false },
+            ],
+        }, {
+            section: 'Rate', options: [
+                { name: 'Rate', 'yml-node': 'rate', type: 'number', condition: '${{ entry.flag === 1 }}' },
+                { name: 'Flag', 'yml-node': 'flag', type: 'number', condition: false },
+            ],
+        }];
+        const actual = { flag: '0x01', rate: '0x10', custom: false };
+        const resolved = expandAdapterSections(sections, { config: actual, device: templateDevice() });
+        expect(effectiveDebugConfiguration(resolved, actual)).toEqual({ rate: 16, custom: false });
+        expect(actual).toEqual({ flag: '0x01', rate: '0x10', custom: false });
+    });
+
     it('uses nested IDs for defaults while retaining root grouping and explicit YAML bindings', () => {
         const sections: UISection[] = [{
             id: 'root', section: 'Root',
