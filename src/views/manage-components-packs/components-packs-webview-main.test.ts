@@ -1213,6 +1213,8 @@ describe('ComponentsPacksWebviewMain', () => {
             jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
             const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(undefined);
             jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: "Don't Save" } as any);
+            jest.mocked(csolutionService.loadSolution).mockResolvedValue({ success: true });
+            jest.spyOn(solutionManager.getCsolution()!, 'getActiveTargetType').mockReturnValue('CM3');
 
             (componentsPacksWebviewMain as any).currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
             (componentsPacksWebviewMain as any).usedItems = { components: [], packs: [], success: true };
@@ -1221,7 +1223,27 @@ describe('ComponentsPacksWebviewMain', () => {
             await waitTimeout();
 
             expect(applySpy).not.toHaveBeenCalled();
+            expect(csolutionService.loadSolution).toHaveBeenCalledWith({
+                solution: solutionManager.getCsolution()!.solutionPath,
+                activeTarget: 'CM3',
+            });
             expect((componentsPacksWebviewMain as any).project).toBeUndefined();
+        });
+
+        it('keeps the view state when reloading the saved solution fails during discard', async () => {
+            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
+            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: "Don't Save" });
+            jest.mocked(csolutionService.loadSolution).mockResolvedValue({ success: false, message: 'Reload failed' });
+            componentsPacksWebviewMain.usedItems = usedItemsReturn as any;
+            componentsPacksWebviewMain.currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
+            const currentProject = componentsPacksWebviewMain.currentProject;
+
+            await (componentsPacksWebviewMain as any).disposeInternal();
+
+            expect(messageProvider.showErrorMessage).toHaveBeenCalledWith('Reload failed');
+            expect(webviewManager.createOrShowPanel).toHaveBeenCalledTimes(1);
+            expect(componentsPacksWebviewMain.currentProject).toBe(currentProject);
+            expect(componentsPacksWebviewMain.usedItems).toBe(usedItemsReturn);
         });
 
         it('reopens panel and keeps state when user picks Cancel on unsaved changes', async () => {
@@ -1702,16 +1724,13 @@ describe('ComponentsPacksWebviewMain', () => {
         beforeEach(() => {
             (componentsPacksWebviewMain as any).currentProject = { solutionPath: path.join('root', 'solution.csolution.yml'), project: { projectId: 'proj', projectName: 'proj' } };
             jest.spyOn(componentsPacksWebviewMain as any, 'getActiveContext').mockReturnValue('ctx');
-            jest.spyOn(componentsPacksWebviewMain as any, 'sendDirtyState').mockResolvedValue(undefined);
-            (componentsPacksWebviewMain as any).csolutionService = {
-                ...(componentsPacksWebviewMain as any).csolutionService,
-                getPacksInfo: jest.fn().mockResolvedValue({
-                    packs: [{
-                        id: 'pack.id@1.0.0',
-                        references: [{ pack: 'pack.id', origin: path.join('root', 'packs', 'pack.pdsc') }]
-                    }]
-                })
-            };
+            jest.mocked(csolutionService.getPacksInfo).mockResolvedValue({
+                success: true,
+                packs: [{
+                    id: 'pack.id@1.0.0',
+                    references: [{ pack: 'pack.id', origin: path.join('root', 'packs', 'pack.pdsc'), selected: true }]
+                }]
+            });
             webviewManager.sendMessage.mockClear();
         });
 
@@ -1781,13 +1800,85 @@ describe('ComponentsPacksWebviewMain', () => {
             expect(packsMsg.packs.map((p: { packId: string }) => p.packId)).toEqual(['Arm::CMSIS@1.2.3', 'Arm::CMSIS@2.0.0']);
         });
 
-        it('unselects a package and refreshes the pack list', async () => {
-            const unselectSpy = jest.spyOn((componentsPacksWebviewMain as any).manageComponentsActions, 'unselectPackage').mockResolvedValue(undefined);
+        it.each([false, true])('publishes the updated pack references after each removal (discard and reopen = %s)', async (reopen) => {
+            (solutionManager as { loadState: SolutionLoadState }).loadState = {
+                ...solutionManager.loadState,
+                converted: true,
+            };
+            const target = path.join('root', 'solution.csolution.yml');
+            const firstPack = 'ARM::CMSIS@6.1.0';
+            const secondPack = 'ARM::Cortex_DFP@1.1.0';
+            const packIds = [firstPack, secondPack];
+            let references = packIds.map(pack => ({ pack, origin: target, selected: true }));
+            componentsPacksWebviewMain.usedItems = { success: true, components: [], packs: references };
 
-            await (componentsPacksWebviewMain as any).unselectPackage({ type: 'UNSELECT_PACKAGE', target: 'target', packId: 'pack.id@1.0.0' });
+            jest.mocked(csolutionService.getUsedItems).mockImplementation(async () => ({
+                success: true,
+                components: [],
+                packs: references.map(ref => ({ ...ref })),
+            }));
+            jest.mocked(csolutionService.selectPack).mockImplementation(async ({ pack }) => {
+                references = references.map(ref => ref.pack === pack.pack && ref.origin === pack.origin ? pack : ref);
+                return { success: true };
+            });
+            jest.mocked(csolutionService.apply).mockImplementation(async () => {
+                references = references.filter(ref => ref.selected);
+                return { success: true };
+            });
+            jest.mocked(csolutionService.getPacksInfo).mockImplementation(async () => ({
+                success: true,
+                packs: packIds.map(id => ({ id, references: references.filter(ref => ref.pack === id) })),
+            }));
 
-            expect(unselectSpy).toHaveBeenCalledWith('ctx', 'target', 'pack.id@1.0.0');
-            expect(webviewManager.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'SET_PACKS_INFO', packs: expect.any(Array) }));
+            if (reopen) {
+                jest.mocked(csolutionService.loadSolution).mockImplementation(async () => {
+                    references = packIds.map(pack => ({ pack, origin: target, selected: true }));
+                    return { success: true };
+                });
+                jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: "Don't Save" });
+                jest.spyOn(componentsPacksWebviewMain as any, 'filterAvailablePacks').mockResolvedValue({ packs: {} });
+                jest.mocked(csolutionService.getComponentsTree).mockResolvedValue({ success: true, classes: [] });
+
+                await (componentsPacksWebviewMain as any).handleMessage({ type: 'UNSELECT_PACKAGE', target, packId: firstPack });
+                await (componentsPacksWebviewMain as any).disposeInternal();
+                expect(await componentsPacksWebviewMain.isModifiedBeforeBuild()).toBe(false);
+                await componentsPacksWebviewMain.openWebview('proj', undefined);
+
+                expect(componentsPacksWebviewMain.usedItems?.packs.map(ref => ref.pack)).toEqual(packIds);
+                expect(webviewManager.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+                    type: 'SOLUTION_LOADED',
+                    packs: [
+                        expect.objectContaining({ packId: firstPack, references: [expect.objectContaining({ selected: true })] }),
+                        expect.objectContaining({ packId: secondPack, references: [expect.objectContaining({ selected: true })] }),
+                    ],
+                }));
+                expect(webviewManager.sendMessage).toHaveBeenLastCalledWith({ type: 'IS_DIRTY', isDirty: false });
+                webviewManager.sendMessage.mockClear();
+                jest.mocked(csolutionService.apply).mockClear();
+            }
+
+            await (componentsPacksWebviewMain as any).handleMessage({ type: 'UNSELECT_PACKAGE', target, packId: firstPack });
+
+            expect(webviewManager.sendMessage).toHaveBeenCalledWith({
+                type: 'SET_PACKS_INFO',
+                packs: [
+                    expect.objectContaining({ packId: firstPack, references: [] }),
+                    expect.objectContaining({ packId: secondPack, references: [expect.objectContaining({ pack: secondPack, origin: target })] }),
+                ],
+            });
+            expect(webviewManager.sendMessage).toHaveBeenCalledWith({ type: 'IS_DIRTY', isDirty: true });
+            webviewManager.sendMessage.mockClear();
+
+            await (componentsPacksWebviewMain as any).handleMessage({ type: 'UNSELECT_PACKAGE', target, packId: secondPack });
+
+            expect(webviewManager.sendMessage).toHaveBeenCalledWith({
+                type: 'SET_PACKS_INFO',
+                packs: [
+                    expect.objectContaining({ packId: firstPack, references: [] }),
+                    expect.objectContaining({ packId: secondPack, references: [] }),
+                ],
+            });
+            expect(csolutionService.apply).toHaveBeenCalledTimes(2);
         });
     });
 
