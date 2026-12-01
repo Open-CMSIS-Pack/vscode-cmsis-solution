@@ -39,6 +39,7 @@ describe('CsolutionApiV3Impl', () => {
     const commandsProvider = { executeCommand: jest.fn() };
     const solutionConverter = { convertSolution: jest.fn() };
     const buildTaskProvider = { getBuildResult: jest.fn() };
+    const clangdManager = { getClangdContext: jest.fn(), setClangdContext: jest.fn() };
 
     beforeEach(() => {
         existingApi = {
@@ -57,8 +58,10 @@ describe('CsolutionApiV3Impl', () => {
         commandsProvider.executeCommand.mockReset();
         solutionConverter.convertSolution.mockReset();
         buildTaskProvider.getBuildResult.mockReset();
+        clangdManager.getClangdContext.mockReset();
+        clangdManager.setClangdContext.mockReset();
         jest.spyOn(window, 'showInformationMessage').mockClear();
-        api = new CsolutionApiV3Impl(existingApi, dataManagerFactory(), solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider);
+        api = new CsolutionApiV3Impl(existingApi, dataManagerFactory(), solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, clangdManager);
     });
 
     afterEach(() => jest.restoreAllMocks());
@@ -357,7 +360,7 @@ describe('CsolutionApiV3Impl', () => {
 
         it('serializes overlapping selections across API instances through refresh', async () => {
             const otherApi = new CsolutionApiV3Impl(existingApi, dataManagerFactory(), solutionManager,
-                csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider);
+                csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, clangdManager);
             commandsProvider.executeCommand.mockImplementation(async () => {
                 const refreshed = new CSolution();
                 refreshed.solutionPath = solution.solutionPath;
@@ -390,6 +393,35 @@ describe('CsolutionApiV3Impl', () => {
         });
     });
 
+    describe('clangd context', () => {
+        const currentContext: CsolutionApiV3.ClangdContext = {
+            projectFile: 'C:\\workspace\\App\\App.cproject.yml',
+            context: 'App.Debug+Board',
+            compileCommandsDir: 'C:\\workspace\\out\\App\\Board\\Debug',
+        };
+
+        it('gets and sets clangd context when a solution is loaded', async () => {
+            solutionManager.getCsolution.mockReturnValue(new CSolution());
+            clangdManager.getClangdContext.mockResolvedValueOnce(currentContext);
+            clangdManager.setClangdContext.mockResolvedValueOnce(undefined);
+
+            await expect(api.getClangdContext()).resolves.toEqual(currentContext);
+            await expect(api.setClangdContext(currentContext.projectFile)).resolves.toBeUndefined();
+            expect(clangdManager.setClangdContext).toHaveBeenCalledWith(currentContext.projectFile);
+        });
+
+        it('gates clangd context calls on a loaded solution and non-empty project file', async () => {
+            await expect(api.setClangdContext(' ')).rejects.toThrow('Project file must be a non-empty string');
+            solutionManager.loadState = {};
+            solutionManager.getCsolution.mockReturnValue(undefined);
+
+            await expect(api.getClangdContext()).resolves.toBeUndefined();
+            await expect(api.setClangdContext(currentContext.projectFile)).rejects.toThrow('requires a loaded solution');
+            expect(clangdManager.getClangdContext).not.toHaveBeenCalled();
+            expect(clangdManager.setClangdContext).not.toHaveBeenCalled();
+        });
+    });
+
     it('delegates tools export without a loaded solution', async () => {
         solutionManager.loadState = {};
         toolsEnvironment.getToolsEnvironment.mockResolvedValue('tools YAML');
@@ -417,7 +449,7 @@ describe('CsolutionApiV3Impl', () => {
         const dataManager = dataManagerFactory();
         const packs = [{ id: 'ARM::CMSIS@6.0.0', version: '6.0.0', installed: true }];
         const query = jest.spyOn(dataManager, 'getPacks').mockResolvedValue({ packs });
-        const catalogApi = new CsolutionApiV3Impl(existingApi, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider);
+        const catalogApi = new CsolutionApiV3Impl(existingApi, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, clangdManager);
         await expect(catalogApi.getPacks()).resolves.toEqual({ packs });
         await expect(catalogApi.getPacks({ scope: 'installed' })).resolves.toEqual({ packs });
         expect(query).toHaveBeenNthCalledWith(1, undefined);
@@ -589,7 +621,7 @@ describe('CsolutionApiV3Impl', () => {
         ];
         const dataManager = dataManagerFactory();
         const query = jest.spyOn(dataManager, 'getPacks').mockResolvedValue({ packs });
-        const catalogApi = new CsolutionApiV3Impl(existingApi, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider);
+        const catalogApi = new CsolutionApiV3Impl(existingApi, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, clangdManager);
         for (const [text, expected] of [
             [undefined, packs], ['', packs], ['cMsIs', packs.slice(0, 2)],
             ['[uart]', [packs[1]]], ['.*', []], [' CMSIS ', []], ['no match', []],
