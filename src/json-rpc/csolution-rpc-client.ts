@@ -227,7 +227,6 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
 
     private async transceive<TResponse>(method: string, params?: unknown, ..._rest: unknown[]):
         Promise<TResponse | undefined> {
-        // TODO: Architecture debt — environment resolution should not be an RPC client concern.
         // Resolve only when launching, not on every RPC call. The caller should own the
         // launch decision and pass a pre-resolved environment.
         const release = await this.mutex.acquire();
