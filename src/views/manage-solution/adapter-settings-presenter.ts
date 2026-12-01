@@ -15,10 +15,11 @@
  */
 
 import { type DebugAdapterOptionValue, UISection, UISectionChildren } from '../../debug/debug-adapters-yaml-file';
-import { enumValueInRange, normalizeNumberOption, readNumberOption } from '../../debug/debug-adapter-options';
+import { resolveOptionState } from '../../debug/debug-adapter-templates';
+import { enumValueInRange, normalizeNumberOption, readNumberOption, resolveNumericField } from '../../debug/debug-adapter-options';
 import { sectionYamlNodeName, sectionStoragePath } from '../../debug/section-yaml-binding';
 import type { CTreeItem, ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
-import { canAppendOptionEntry, optionSequenceEntries, sectionIdentity } from '../../debug/debug-adapter-sections';
+import { canAppendOptionEntry, optionSequenceEntries, optionSiblingEntries, sectionIdentity } from '../../debug/debug-adapter-sections';
 import { DebuggerWrap } from '../../solutions/files/csolution-wrap';
 import {
     AdapterHeader, AdapterSnapshot, SettingsActionRequest, SettingsField, SettingsFieldBase, SettingsSection, settingsIdentity,
@@ -229,12 +230,32 @@ export class AdapterSettingsPresenter {
             const childPath = child ? [...path, sectionIdentity(child)] : path;
             return action({ kind, root, path: childPath, ...(kind === 'toggle' ? { canEnable: section.condition !== false } : {}) }, [root, ...childPath]);
         };
+        const needsRules = section.options.some(option => option.condition !== undefined || option.validation !== undefined);
+        const entryRows = new Map<ITreeItem<CTreeItem>, Record<string, unknown>>();
+        if (needsRules) {
+            for (const node of optionSiblingEntries(sectionNode)) {
+                const row = node.toObject() as Record<string, unknown>;
+                for (const option of section.options) {
+                    resolveNumericField(row, option);
+                }
+                entryRows.set(node, row);
+            }
+        }
+        const siblings = Array.from(entryRows.values());
+
         /** Projects the fields for the section or one concrete entry. */
-        const prepareFields = (fieldPath: string[], entry?: ITreeItem<CTreeItem>) => section.options.map(option => {
+        const prepareFields = (fieldPath: string[], entry?: ITreeItem<CTreeItem>) => section.options.flatMap(option => {
             const fieldIdentity = [...fieldPath, option['yml-node'], option.pname ?? ''];
             let valueNode = entry ?? sectionNode;
             if (valueNode?.isSequence()) {
                 valueNode = valueNode.getChildren().find(candidate => !option.pname || candidate.getValue('pname') === option.pname);
+            }
+            const row = valueNode && entryRows.get(valueNode);
+            const state = resolveOptionState(option, {
+                entry: row ?? {}, siblings, value: row?.[option['yml-node']],
+            });
+            if (!state.visible) {
+                return [];
             }
             const processor = section['pname-options'] !== undefined && context.processors.length > 1 ? option.pname || undefined : undefined;
 
@@ -245,6 +266,7 @@ export class AdapterSettingsPresenter {
                 label: option.name,
                 description: option.description,
                 processor,
+                warning: state.warning,
                 disabled,
                 editAction: disabled ? undefined : fieldAction('edit'),
             };

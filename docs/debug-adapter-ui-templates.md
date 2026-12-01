@@ -8,10 +8,13 @@ Expressions use the existing host-side Eta JavaScript expression engine.
 
 ## Expression context
 
-`config` contains the complete effective `debugger` subtree for the active target
+`config` contains the effective `debugger` subtree for the active target
 set. Each evaluation reads the current in-memory model, including unsaved edits
-and undo/redo. Registry option defaults, including user overrides, fill missing
-values in storage units. Explicit values, including `false`, `0`, and null
+and undo/redo. A hidden option contributes neither its saved value nor its
+default to `config`.
+Its value remains in the settings model and reappears in `config`
+when the option becomes visible. Registry option defaults, including user
+overrides, fill missing visible values in storage units. Explicit values, including `false`, `0`, and null
 markers, take precedence. Cleared string and file fields become `null` in
 `config`; optional properties can also be absent. Expressions must handle both,
 for example `(config.args ?? '').length > 0` or `config.args?.trim() ?? ''`.
@@ -73,7 +76,7 @@ sequence. Their existing switch bindings and option definitions can be retained.
 - section: 'Trace Buffer${{ device.trace.tracebuffer.name ? " (" + device.trace.tracebuffer.name + ")" : "" }}'
   yml-node:
     name: trace-buffer
-    value: '${{ device.trace.tracebuffer.name }}'
+    value: '${{ device.trace.tracebuffer.name }}' # Repeat this entire subsection for each buffer.
     select:
       node: mode
       selected: [file, server]
@@ -183,7 +186,8 @@ sections retain their own collapse policy. Sections without content have no
 collapse control. In an options-only sequence, `collapsible` applies to each
 entry and the sequence header stays visible.
 
-An option default in a repeatable section can use `siblings` to read the stored
+An option default in a repeatable section or a selected sequence entry can use
+`siblings` to read the stored
 entries in that section. For example, each processor's first RTT channel starts
 at 0. Adding a channel after numbers 0 and 4 assigns 5, even if 4 was entered
 as `0x04`. The calculation uses the current entries each time the user adds a
@@ -214,6 +218,36 @@ index for UI identity and share their parent’s YAML storage. Existing
 actions and warnings remain accessible in a compact control row. Unlabeled
 navigation children render inline under their named parent; unlabeled roots
 render directly in the content pane without creating blank navigation tabs.
+
+## Option conditions and validation
+
+An option's `condition` and `validation` accept a boolean or a complete template
+expression. Both default to true. The host evaluates them for each field on every
+settings refresh. Only a true condition shows the field and exposes its actions.
+When initializing debugger YAML, the host writes a default only if the option's
+condition is true for that entry. For example, a new RTT channel in Standard I/O
+mode omits the TCP port even if the port option declares a default. Changing
+visibility preserves values the user has already stored. A visible field whose
+validation does not return true displays its `validation-message` (default: “Invalid value.”).
+The control label shows the diagnostic in a warning icon tooltip. Collapsible
+groups repeat the warning on their heading. The navigation tree marks the
+nearest tab containing the affected setting. Fields remain editable.
+
+Rules have the usual projected device, processor and effective `config` context.
+`entry` is the field's stored YAML map, `siblings` contains the maps in the same
+sequence (just the map itself for a standalone map), and `value` is the stored
+field before option defaults. A missing field supplies `undefined`. Declared
+number fields expose numeric values in storage units for both decimal and hex.
+
+```yaml
+- name: TCP port
+  yml-node: port
+  type: number
+  range: [1, 65535]
+  condition: ${{ ['server', 'systemview-server'].includes(entry.mode) }}
+  validation: ${{ Number(value) >= 1 && Number(value) <= 65535 }}
+  validation-message: Enter a TCP port between 1 and 65535.
+```
 
 ## Discrete clock choices
 
