@@ -163,6 +163,12 @@ describe('SolutionManager', () => {
         });
         jest.spyOn(environmentManager, 'getConfiguredEnvironmentVariables').mockReturnValue({});
 
+        // Mock vscode.workspace.fs.readDirectory to return vcpkg-configuration.json
+        // so that owningFolderHasVcpkgConfig() returns true for tests
+        jest.spyOn(vscode.workspace.fs, 'readDirectory').mockResolvedValue([
+            ['vcpkg-configuration.json', 1], // 1 = FileType.File
+        ] as unknown as [string, number][]);
+
         toolsEnvironment = new ToolsEnvironment(
             environmentManager,
             extensionApiProviderFactory(environmentManagerApi),

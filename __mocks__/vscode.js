@@ -215,6 +215,7 @@ const fs = {
     writeFile: jest.fn(),
     stat: jest.fn(),
     delete: jest.fn(),
+    readDirectory: jest.fn(),
 }
 const workspace = {
     fs,

@@ -225,6 +225,25 @@ export class SolutionManagerImpl implements SolutionManager {
         }
     }
 
+    /**
+     * Check if the owning folder has vcpkg configuration.
+     * Used to determine whether to wait for tool activation.
+     */
+    private async owningFolderHasVcpkgConfig(solutionPath: string): Promise<boolean> {
+        const owningFolder = SolutionManagerImpl.owningFolderOf(solutionPath);
+        if (!owningFolder) {
+            return false;
+        }
+
+        try {
+            const files = await vscode.workspace.fs.readDirectory(owningFolder);
+            return files.some(([name]) => name === 'vcpkg-configuration.json');
+        } catch {
+            // If folder doesn't exist or can't be read, assume no vcpkg config
+            return false;
+        }
+    }
+
     public markDirty(): void {
         if (!this.loadState.solutionPath || !this.loadState.loaded) {
             return;
@@ -273,8 +292,11 @@ export class SolutionManagerImpl implements SolutionManager {
 
         // First cbuild runs after activation: defer the conversion until workspace tool
         // activation settles, so toolchain registration variables are available.
-        console.log('Waiting for Arm Tools activation before converting:', solutionPath);
-        await this.environmentManager.waitForToolActivation(TOOL_ACTIVATION_SETTLE_CEILING_MS);
+        // Only wait if the owning folder has vcpkg configuration; skip for folders without it.
+        if (await this.owningFolderHasVcpkgConfig(solutionPath)) {
+            console.log('Waiting for Arm Tools activation before converting:', solutionPath);
+            await this.environmentManager.waitForToolActivation(TOOL_ACTIVATION_SETTLE_CEILING_MS);
+        }
         // Consume a pending environment change now so this convert restarts the RPC
         // daemon when it was launched before activation settled.
         this.debouncedHandleEnvironmentChange.flush();
