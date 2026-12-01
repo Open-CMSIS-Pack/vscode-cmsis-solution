@@ -93,7 +93,10 @@ export class ClangdManager {
 
     public async activate(context: ExtensionContext): Promise<void> {
         this.context = context;
-        this.solutionManager.onUpdatedCompileCommands(this.updateGlobalContext, this, context.subscriptions);
+        this.solutionManager.onUpdatedCompileCommands(() => {
+            this.updateGlobalContext();
+            this.debouncedUpdateClangdConfig();
+        }, this, context.subscriptions);
         this.configurationProvider.onChangeConfiguration(this.debouncedUpdateClangdConfig, CONFIG_CLANGD_GENERATE_SETUP);
         this.commandsProvider.registerCommand(ClangdManager.setClangdContextCommandId, this.setGlobalContext, this);
         this.commandsProvider.registerCommand(ClangdManager.unsetClangdContextCommandId, this.unsetGlobalContext, this);

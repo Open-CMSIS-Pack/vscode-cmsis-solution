@@ -395,6 +395,38 @@ describe('ClangdManager', () => {
         ]);
     });
 
+    it('regenerates Remove flags when the compiler changes without changing the context', async () => {
+        jest.useFakeTimers();
+        try {
+            const csolution = mockSolutionManager.getCsolution()!;
+            csolution.getContextDescriptors = jest.fn().mockReturnValue([activeContexts[0]]);
+            const cbuild = csolution.cbuildIdxFile.cbuildFiles.get(activeContexts[0].displayName)!;
+            cbuild.ensureTopItem('build').setValue('compiler', 'GCC');
+            mockFs.exists.mockResolvedValue(true);
+
+            mockSolutionManager.onUpdatedCompileCommandsEmitter.fire();
+            await jest.runAllTimersAsync();
+
+            expect(mockFs.writeUtf8File).toHaveBeenCalledTimes(1);
+            const [clangdPath, gccContent] = mockFs.writeUtf8File.mock.calls[0];
+            expect(clangdPath).toEqual(expect.lowercaseEquals(path.join(path.dirname(activeContexts[0].projectPath!), '.clangd')));
+            expect(yaml.parseAllDocuments(gccContent)[0].toJS().CompileFlags.Remove).toEqual([
+                '-masm-syntax-unified', '-mapcs', '-mfpu=auto',
+            ]);
+
+            cbuild.ensureTopItem('build').setValue('compiler', 'AC6');
+            mockSolutionManager.onUpdatedCompileCommandsEmitter.fire();
+            await jest.runAllTimersAsync();
+
+            expect(mockFs.writeUtf8File).toHaveBeenCalledTimes(2);
+            const [updatedPath, ac6Content] = mockFs.writeUtf8File.mock.calls[1];
+            expect(updatedPath).toBe(clangdPath);
+            expect(yaml.parseAllDocuments(ac6Content)[0].toJS().CompileFlags.Remove).toEqual(['-ffp-mode=full']);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it('adds AC6 Remove flags while preserving fallback Add defines and includes without altering compile_commands.json', async () => {
         mockConfigurationProvider.getConfigVariable.mockReturnValue(true);
         mockConfigurationProvider.setConfigVariable.mockReturnValue(Promise.resolve());
