@@ -160,6 +160,24 @@ describe('DebugAdapterSections', () => {
         ] } });
     });
 
+    it.each(['server', 'stdio'])('initializes only visible defaults on the first edit to %s', mode => {
+        const { item } = createSettings();
+        const wrapper = new DebuggerWrap(item);
+        const settings = new DebugAdapterSections([{
+            section: 'Channel', 'yml-node': 'channel', options: [
+                { name: 'File', type: 'file', 'yml-node': 'file', default: 'trace.bin', condition: false },
+                { name: 'Port', type: 'number', 'yml-node': 'port', default: 3333,
+                    condition: '${{ entry.mode === "server" && entry.enabled === 1 && config.channel.mode === "server" }}' },
+                { name: 'Enabled', type: 'number', 'yml-node': 'enabled', default: '0x01', condition: '${{ entry.mode === "server" }}' },
+                { name: 'Mode', type: 'string', 'yml-node': 'mode', default: 'server' },
+            ],
+        }], () => wrapper, () => wrapper);
+
+        settings.setParameter('channel', [], 'mode', mode);
+        const channel = mode === 'server' ? { mode, enabled: '0x01', port: 3333 } : { mode };
+        expect(item.toObject()).toEqual({ channel });
+    });
+
     it('initializes declared defaults on the first field edit and preserves existing siblings on later edits', () => {
         const item = new CTreeItem('debugger');
         item.fromObject({});
