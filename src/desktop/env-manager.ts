@@ -268,10 +268,10 @@ class EnvironmentManagerImpl implements EnvironmentManager {
         this._activeScope = folder;
         this.scopeEverSet = this.scopeEverSet || folder !== undefined;
         await this.pyEnvWrapper?.setScope(folder);
+        if (changed && this.context) {
+            this.updateEnvironmentSafe(this.context);
+        }
         if (notify) {
-            if (this.context) {
-                this.updateEnvironmentSafe(this.context);
-            }
             this.envVarsChangeEmitter.fire();
         }
     }
