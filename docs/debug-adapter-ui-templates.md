@@ -11,8 +11,8 @@ Expressions use the existing host-side Eta JavaScript expression engine.
 `config` contains the effective `debugger` subtree for the active target
 set. Each evaluation reads the current in-memory model, including unsaved edits
 and undo/redo. A hidden option contributes neither its saved value nor its
-default to `config`.
-Its value remains in the settings model and reappears in `config`
+default to `config`. The preview also omits it from generated debugger YAML.
+Its value remains in the settings model and reappears in both outputs
 when the option becomes visible. Registry option defaults, including user
 overrides, fill missing visible values in storage units. Explicit values, including `false`, `0`, and null
 markers, take precedence. Cleared string and file fields become `null` in
