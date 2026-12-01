@@ -227,12 +227,17 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
 
     private async transceive<TResponse>(method: string, params?: unknown, ..._rest: unknown[]):
         Promise<TResponse | undefined> {
-        // Resolve outside the mutex: a pending tool activation must not block queued requests.
-        const augmentedEnv = (await this.environmentManager.resolveEnvironment(process.env)).vars;
+        // TODO: Architecture debt — environment resolution should not be an RPC client concern.
+        // Resolve only when launching, not on every RPC call. The caller should own the
+        // launch decision and pass a pre-resolved environment.
         const release = await this.mutex.acquire();
         try {
-            if (!(this.child?.pid) && !(await this.launch(augmentedEnv))) {
-                return undefined;
+            if (!(this.child?.pid)) {
+                // Resolve environment only when actually launching the daemon
+                const augmentedEnv = (await this.environmentManager.resolveEnvironment(process.env)).vars;
+                if (!(await this.launch(augmentedEnv))) {
+                    return undefined;
+                }
             }
             console.log('csolution rpc request:', method, params ? JSON.stringify(params) : '{ }');
             const start = Date.now();

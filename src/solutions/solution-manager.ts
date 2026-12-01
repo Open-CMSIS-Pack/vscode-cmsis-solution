@@ -196,10 +196,19 @@ export class SolutionManagerImpl implements SolutionManager {
         this.debouncedRefreshOnFileChange.cancel();
         this.csolution = undefined; // clear data model
         this.restartRpcOnConvert = false;
-        // Rebind folder-scoped environment sources to the new owning folder. A
-        // cross-folder switch fires an environment change, which the sequenced
-        // convert consumes as an RPC restart.
-        await this.environmentManager.setActiveScope(SolutionManagerImpl.owningFolderOf(solutionPath));
+
+        // Rebind folder-scoped environment sources only when opening a solution.
+        // When closing (solutionPath = undefined), skip the scope change to avoid
+        // triggering cascading environment updates.
+        if (solutionPath) {
+            await this.environmentManager.setActiveScope(SolutionManagerImpl.owningFolderOf(solutionPath));
+
+            // Guard against stale resumption: another solution may have been selected during the await.
+            if (this.activeSolutionTracker.activeSolution !== solutionPath) {
+                return;
+            }
+        }
+
         // Create new state object
         const newState: SolutionLoadState = {
             solutionPath: solutionPath

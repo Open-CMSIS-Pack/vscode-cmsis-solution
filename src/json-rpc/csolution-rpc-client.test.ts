@@ -224,7 +224,7 @@ describe('csolution-rpc-client', () => {
             expect(release).toHaveBeenCalledTimes(1);
         });
 
-        it('resolves the environment before acquiring the mutex and passes it to launch()', async () => {
+        it('resolves the environment only when launching (after acquiring mutex)', async () => {
             const order: string[] = [];
             const environmentManager = {
                 augmentEnv: jest.fn().mockReturnValue(new Environment({})),
@@ -252,7 +252,8 @@ describe('csolution-rpc-client', () => {
 
             await service.transceive('m', { x: 1 });
 
-            expect(order).toEqual(['resolve', 'acquire', 'launch']);
+            // Acquire mutex first, then resolve env, then launch
+            expect(order).toEqual(['acquire', 'resolve', 'launch']);
             expect(launch).toHaveBeenCalledWith(expect.objectContaining({ RESOLVED: '1' }));
         });
 
@@ -281,6 +282,13 @@ describe('csolution-rpc-client', () => {
         });
 
         it('does not call launch() when child is already running, and sends request with params', async () => {
+            const resolveEnvironmentSpy = jest.fn().mockResolvedValue(new Environment({}));
+            const environmentManager = {
+                augmentEnv: jest.fn().mockReturnValue(new Environment({})),
+                resolveEnvironment: resolveEnvironmentSpy,
+            } as unknown as EnvironmentManager;
+            service = createService(environmentManager);
+
             const release = jest.fn();
             service.mutex = { acquire: jest.fn().mockResolvedValue(release) };
 
@@ -293,6 +301,8 @@ describe('csolution-rpc-client', () => {
             const result = await service.transceive('m', { x: 1 });
 
             expect(launch).not.toHaveBeenCalled();
+            // Key: resolveEnvironment should not be called when daemon already exists
+            expect(resolveEnvironmentSpy).not.toHaveBeenCalled();
             expect(sendRequest).toHaveBeenCalledTimes(1);
             expect(sendRequest).toHaveBeenCalledWith('m', { x: 1 });
             expect(result).toEqual({ ok: true });
