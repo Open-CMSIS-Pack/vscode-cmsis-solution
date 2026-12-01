@@ -283,6 +283,7 @@ describe('SolutionManager', () => {
     it('sets the idle state when there is no active solution', async () => {
         mockActiveSolutionTracker.activeSolution = undefined;
         changeActiveSolutionEmitter.fire();
+        await waitTimeout(1);
 
         const expectedLoadState: SolutionLoadState = { solutionPath: undefined };
         expect(solutionManager.loadState).toEqual(expectedLoadState);
@@ -630,6 +631,7 @@ describe('SolutionManager', () => {
 
         mockActiveSolutionTracker.activeSolution = undefined;
         changeActiveSolutionEmitter.fire();
+        await waitTimeout(1);
         expect(solutionManager.loadState.solutionPath).toBeUndefined();
         expect(commandsProvider.executeCommand).toHaveBeenLastCalledWith('setContext', 'cmsis-csolution.solutionDirty', false);
 
@@ -638,6 +640,7 @@ describe('SolutionManager', () => {
         const nextSolutionPath = path.join(tmpSolutionsDir, 'simple', 'test.csolution.yml');
         mockActiveSolutionTracker.activeSolution = nextSolutionPath;
         changeActiveSolutionEmitter.fire();
+        await waitTimeout(1);
         expect(solutionManager.loadState.solutionPath).toBe(nextSolutionPath);
         expect(commandsProvider.executeCommand).toHaveBeenLastCalledWith('setContext', 'cmsis-csolution.solutionDirty', false);
     });
@@ -991,6 +994,32 @@ describe('SolutionManager', () => {
         await waitTimeout(100);
 
         expect(convertMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('rebinds the environment scope to the owning folder when the active solution changes', async () => {
+        const setScopeSpy = jest.spyOn(environmentManager, 'setActiveScope');
+
+        await activateTestSolution();
+
+        // vscode-uri normalizes the Windows drive letter
+        const scope = setScopeSpy.mock.calls[0][0];
+        expect(scope?.fsPath.toLowerCase()).toBe(path.dirname(testSolutionPath).toLowerCase());
+    });
+
+    it('carries an RPC restart into the first convert after a cross-folder solution switch', async () => {
+        const otherSolutionPath = path.join(tmpSolutionsDir, 'simple', 'test.csolution.yml');
+        await activateTestSolution();
+        expect(convertMock).toHaveBeenLastCalledWith(expect.objectContaining({ restartRpc: false }));
+
+        convertMock.mockClear();
+        mockActiveSolutionTracker.activeSolution = otherSolutionPath;
+        changeActiveSolutionEmitter.fire();
+        await waitTimeout(800);
+
+        expect(convertMock).toHaveBeenCalledWith(expect.objectContaining({
+            solutionPath: otherSolutionPath,
+            restartRpc: true,
+        }));
     });
 
     it('consumes a pre-conversion environment change as an RPC restart for the deferred convert', async () => {

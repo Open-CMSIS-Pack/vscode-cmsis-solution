@@ -1114,6 +1114,27 @@ describe('csolution-rpc-client', () => {
             await expect((service as any).launch(new Environment({}).vars)).rejects.toThrow('csolution rpc launch failed');
         });
 
+        it('uses the active scope as cwd when one is set', async () => {
+            const scopedEnvironmentManager = {
+                augmentEnv: jest.fn().mockReturnValue(new Environment({})),
+                resolveEnvironment: jest.fn().mockResolvedValue(new Environment({})),
+                activeScope: { fsPath: '/owning/folder' },
+            } as unknown as EnvironmentManager;
+            const service = createService(scopedEnvironmentManager);
+
+            existsSyncMock.mockReturnValue(false);
+            statSyncMock.mockReturnValue({ isDirectory: () => false, isFile: () => false });
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+            createMessageConnectionMock.mockReturnValue(makeConnection());
+
+            await expect((service as any).launch(new Environment({}).vars)).resolves.toBe(true);
+
+            expect(spawnMock).toHaveBeenCalledTimes(1);
+            expect(spawnMock.mock.calls[0][2].cwd).toBe('/owning/folder');
+        });
+
         it('passes cwd from the first workspace folder (falls back to "./" if missing)', async () => {
             const prevWorkspaceFolders = (vscode.workspace as any).workspaceFolders;
             (vscode.workspace as any).workspaceFolders = undefined;

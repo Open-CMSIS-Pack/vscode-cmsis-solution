@@ -280,7 +280,8 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
             const args = augmentedEnv.CSOLUTION_ARGS?.split(',').map(s => s.trim()).filter(s => s) ?? [];
             const child = spawn(this.csolutionBin, ['rpc', '--content-length', ...args],
                 {
-                    cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? './',
+                    cwd: this.environmentManager.activeScope?.fsPath
+                        ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? './',
                     env: augmentedEnv,
                 }
             );

@@ -830,7 +830,7 @@ describe('EnvironmentManager', () => {
 
             const resolved = await environmentManager.resolveEnvironment({ MY_VAR: 'value' });
 
-            expect(vcpkgManager.awaitActivation).toHaveBeenCalledWith(TOOL_ACTIVATION_TIMEOUT_MS);
+            expect(vcpkgManager.awaitActivation).toHaveBeenCalledWith(TOOL_ACTIVATION_TIMEOUT_MS, undefined);
             expect(resolved.vars).toEqual(environmentManager.augmentEnv(new Environment({ MY_VAR: 'value' })).vars);
         });
 
@@ -889,6 +889,74 @@ describe('EnvironmentManager', () => {
             const cleared = environmentManager.augmentEnv(new Environment({ PATH: '/base/bin' }));
             expect(cleared.vars.AC6_TOOLCHAIN_6_24_0).toBeUndefined();
             expect(cleared.vars.PATH).toBe('/base/bin');
+        });
+    });
+
+    describe('active scope', () => {
+        it('reads configured variables with the active scope and passes it to activation waits', async () => {
+            const vcpkgManager = vcpkgManagerFactory();
+            environmentManager = new EnvironmentManager(configurationProviderMock, vcpkgManager);
+            const scope = vscode.Uri.file(path.join('/workspaces', 'B'));
+
+            await environmentManager.setActiveScope(scope);
+            environmentManager.getConfiguredEnvironmentVariables();
+
+            expect(environmentManager.activeScope).toBe(scope);
+            expect(configurationProviderMock.getConfigVariableOrDefault).toHaveBeenLastCalledWith(
+                CONFIG_ENVIRONMENT_VARIABLES, {}, undefined, scope);
+
+            await environmentManager.resolveEnvironment({});
+            expect(vcpkgManager.awaitActivation).toHaveBeenLastCalledWith(TOOL_ACTIVATION_TIMEOUT_MS, scope);
+        });
+
+        it('fires an environment change on cross-folder switches but not on the first assignment or same folder', async () => {
+            const changed = jest.fn();
+            environmentManager.onDidChangeEnvVars(changed);
+            const folderA = vscode.Uri.file(path.join('/workspaces', 'A'));
+            const folderB = vscode.Uri.file(path.join('/workspaces', 'B'));
+
+            await environmentManager.setActiveScope(folderA);
+            expect(changed).not.toHaveBeenCalled();
+            await environmentManager.setActiveScope(folderA);
+            expect(changed).not.toHaveBeenCalled();
+            await environmentManager.setActiveScope(folderB);
+            expect(changed).toHaveBeenCalledTimes(1);
+            await environmentManager.setActiveScope(undefined);
+            expect(changed).toHaveBeenCalledTimes(2);
+        });
+
+        it('queries the Python environment per owning folder and preserves it on same-folder updates', async () => {
+            const folderA = vscode.Uri.file(path.join('/workspaces', 'A'));
+            const folderB = vscode.Uri.file(path.join('/workspaces', 'B'));
+            const getEnvironment = jest.fn(async (uri?: vscode.Uri) => ({
+                environmentPath: vscode.Uri.file(path.join(uri?.fsPath ?? 'none', '.venv', 'python')),
+                sysPrefix: path.join(uri?.fsPath ?? 'none', '.venv'),
+            }));
+            const getEnvironmentVariables = jest.fn(async () => ({}));
+            jest.mocked(vscode.extensions.getExtension).mockReturnValue({
+                isActive: true,
+                exports: {
+                    getEnvironment,
+                    getEnvironmentVariables,
+                    onDidChangeEnvironment: jest.fn(() => ({ dispose: jest.fn() })),
+                    onDidChangeEnvironmentVariables: jest.fn(() => ({ dispose: jest.fn() })),
+                },
+            } as never);
+            await environmentManager.activate(mockContext);
+            getEnvironment.mockClear();
+
+            await environmentManager.setActiveScope(folderB);
+            expect(getEnvironment).toHaveBeenCalledTimes(1);
+            expect(getEnvironment).toHaveBeenLastCalledWith(folderB);
+
+            // same folder: cached Python values are preserved
+            await environmentManager.setActiveScope(folderB);
+            expect(getEnvironment).toHaveBeenCalledTimes(1);
+
+            // folder switch: values are refreshed for the new owner
+            await environmentManager.setActiveScope(folderA);
+            expect(getEnvironment).toHaveBeenCalledTimes(2);
+            expect(getEnvironment).toHaveBeenLastCalledWith(folderA);
         });
     });
 });

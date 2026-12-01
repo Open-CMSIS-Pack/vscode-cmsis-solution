@@ -28,6 +28,7 @@ import { debounce } from 'lodash';
 import { SolutionRpcData } from './solution-rpc-data';
 import { EnvironmentManager } from '../desktop/env-manager';
 import { pathsEqual } from '../utils/path-utils';
+import path from 'path';
 import { ToolsEnvironment } from './tools-environment';
 import { DocManager } from '../doc-manager/doc-manager';
 
@@ -165,6 +166,15 @@ export class SolutionManagerImpl implements SolutionManager {
         return !!this.loadState.solutionPath && this.loadState.activated === true;
     }
 
+    /** Owning workspace folder of a solution; its own directory outside every folder. */
+    private static owningFolderOf(solutionPath: string | undefined): vscode.Uri | undefined {
+        if (!solutionPath) {
+            return undefined;
+        }
+        return vscode.workspace.getWorkspaceFolder(vscode.Uri.file(solutionPath))?.uri
+            ?? vscode.Uri.file(path.dirname(solutionPath));
+    }
+
     private handleEnvironmentChange(): void {
         if (!this.loadState.solutionPath) {
             return;
@@ -186,6 +196,10 @@ export class SolutionManagerImpl implements SolutionManager {
         this.debouncedRefreshOnFileChange.cancel();
         this.csolution = undefined; // clear data model
         this.restartRpcOnConvert = false;
+        // Rebind folder-scoped environment sources to the new owning folder. A
+        // cross-folder switch fires an environment change, which the sequenced
+        // convert consumes as an RPC restart.
+        await this.environmentManager.setActiveScope(SolutionManagerImpl.owningFolderOf(solutionPath));
         // Create new state object
         const newState: SolutionLoadState = {
             solutionPath: solutionPath

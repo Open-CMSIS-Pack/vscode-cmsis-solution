@@ -63,6 +63,19 @@ describe('CmsisToolbox', () => {
             { nothrow: true, path: path.join('activated', 'bin') });
     });
 
+    it('runs tools in the active scope directory', async () => {
+        (mockEnvironmentManager as unknown as { activeScope?: { fsPath: string } }).activeScope =
+            { fsPath: path.join('/owning', 'B') };
+        mockProcessManager.mockOutputLines(['Finished successfully']);
+
+        await toolbox.runCmsisTool('cpackget', ['arg'], onOutput);
+
+        expect(mockProcessManager.spawn).toHaveBeenLastCalledWith(
+            expect.anything(), expect.anything(),
+            expect.objectContaining({ cwd: path.join('/owning', 'B') }),
+            expect.any(Function), undefined, undefined);
+    });
+
     it('returns cancelled and releases the queue when cancelled while waiting for activation', async () => {
         let releaseActivation!: () => void;
         mockEnvironmentManager.resolveEnvironment.mockImplementationOnce(() =>

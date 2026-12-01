@@ -251,7 +251,8 @@ export class CmsisToolboxManagerImpl implements CmsisToolboxManager {
         usePty?: boolean,
         filterOutput?: boolean,
     ) : Promise<[string, number]> {
-        const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? './';
+        const cwd = this.environmentManager.activeScope?.fsPath
+            ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? './';
         let returnCode;
         let msg = '';
         try {

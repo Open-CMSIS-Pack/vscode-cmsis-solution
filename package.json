@@ -1612,6 +1612,7 @@
         },
         "cmsis-csolution.environmentVariables": {
           "type": "object",
+          "scope": "resource",
           "additionalProperties": false,
           "patternProperties": {
             "^[a-zA-Z][a-zA-Z0-9_]*$": {
@@ -1619,7 +1620,7 @@
             }
           },
           "default": {},
-          "markdownDescription": "Specify additional environment variables to be set for build, run, and terminals."
+          "markdownDescription": "Specify additional environment variables to be set for build, run, and terminals. In multi-root workspaces, folder-level values apply to solutions in that folder."
         },
         "cmsis-csolution.buildOutputVerbosity": {
           "type": "string",

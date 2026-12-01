@@ -589,6 +589,21 @@ describe('ToolsEnvironment', () => {
         });
     });
 
+    it('writes the YAML next to a nested solution, independent of the owning workspace folder', async () => {
+        const environmentManager = {
+            getEnvironmentVariables: jest.fn().mockReturnValue({}),
+            getConfiguredEnvironmentVariables: jest.fn().mockReturnValue({}),
+        } as unknown as EnvironmentManager;
+        const toolsEnvironment = new ToolsEnvironment(environmentManager, extensionApiProviderFactory());
+        const solutionPath = path.join('/workspaces', 'B', 'examples', 'Blinky', 'Blinky.csolution.yml');
+
+        await toolsEnvironment.write(solutionPath);
+
+        expect(fileSystem.write).toHaveBeenCalledWith(
+            path.join('/workspaces', 'B', 'examples', 'Blinky', '.cmsis', 'tools-environment.yml'),
+            expect.any(String));
+    });
+
     it('writes a document conforming to the tools environment schema', async () => {
         const environmentManager = {
             getEnvironmentVariables: jest.fn().mockReturnValue({

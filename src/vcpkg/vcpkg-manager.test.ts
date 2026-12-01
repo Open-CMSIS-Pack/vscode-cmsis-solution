@@ -245,6 +245,44 @@ describe('VcpkgManager', () => {
             expect(changes).toEqual([results, undefined]);
         });
 
+        it('scopes the configuration lookup to the owning folder and settles on activation', async () => {
+            const folderB = vscode.Uri.file('/workspaces/B');
+            findFilesMock.mockResolvedValue([vscode.Uri.file('/workspaces/B/examples/Blinky/vcpkg-configuration.json')]);
+            const apiMock = vcpkgApiFactory();
+            apiMock.getActiveTools.mockReturnValue([]);
+            apiMock.isActivating.mockReturnValue(true);
+            let activationListener: ((results: VcpkgResults) => void) | undefined;
+            apiMock.onDidActivate.mockImplementation(listener => {
+                activationListener = listener;
+                return { dispose: jest.fn() };
+            });
+            apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
+            const vcpkgManager = new VcpkgManager(apiMock);
+
+            const wait = vcpkgManager.awaitActivation(undefined, folderB);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            // nested solution configurations within the folder are found
+            expect(findFilesMock.mock.calls[0][0]).toEqual(
+                expect.objectContaining({ base: folderB, pattern: '**/vcpkg-configuration.json' }));
+            // the settle is passive: no explicit re-activation is triggered
+            expect(apiMock.activate).not.toHaveBeenCalled();
+
+            activationListener?.({} as VcpkgResults);
+            await expect(wait).resolves.toBeUndefined();
+            // per-folder completion is cached
+            await expect(vcpkgManager.awaitActivation(undefined, folderB)).resolves.toBeUndefined();
+        });
+
+        it('rejects a scoped wait when the folder has no environment configuration', async () => {
+            findFilesMock.mockResolvedValue([]);
+            const apiMock = vcpkgApiFactory();
+            const vcpkgManager = new VcpkgManager(apiMock);
+
+            await expect(vcpkgManager.awaitActivation(undefined, vscode.Uri.file('/workspaces/C')))
+                .rejects.toMatch('does not contain an environment configuration');
+            expect(apiMock.activate).not.toHaveBeenCalled();
+        });
+
         it.each([false, true])('settles after an activation failure while preserving automatic retry (success: %s)', async retrySucceeds => {
             jest.useFakeTimers();
             const success = new vscode.EventEmitter<VcpkgResults>();
