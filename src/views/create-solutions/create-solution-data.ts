@@ -50,11 +50,11 @@ export class CreateSolutionData {
     }
 
     public reset() {
-        this.draftProjects = undefined;
         this.resetHardware();
     }
 
     public resetHardware() {
+        this.draftProjects = undefined;
         this.targetTreeCache.reset();
         this.deviceMap.reset();
         this.boardMap.reset();
