@@ -386,10 +386,21 @@ export class CmsisCommands {
 
     private sessionMatcher(folder: vscode.Uri, selected: string): SessionMatcher {
         const compounds = vscode.workspace.getConfiguration('launch', folder).get<DebugCompound[]>('compounds') ?? [];
-        const members = compounds.find(entry => entry.name === selected)?.configurations ?? [selected];
-        return session => members.some(member => typeof member === 'string'
-            ? session.workspaceFolder?.uri.toString() === folder.toString() && member === session.name
-            : member.folder === session.workspaceFolder?.name && member.name === session.name);
+        const compound = compounds.find(entry => entry.name === selected);
+        if (!compound?.configurations) {
+            return session => session.workspaceFolder?.uri.toString() === folder.toString() && session.name === selected;
+        }
+        const members = compound.configurations.map(member => {
+            if (typeof member !== 'string') {
+                return member;
+            }
+            const candidates = vscode.workspace.workspaceFolders?.filter(candidate =>
+                vscode.workspace.getConfiguration('launch', candidate.uri).get<{ name: string }[]>('configurations')
+                    ?.some(config => config.name === member)) ?? [];
+            const owner = candidates.length === 1 ? candidates[0] : candidates.find(candidate => candidate.uri.toString() === folder.toString());
+            return { name: member, folder: owner?.name };
+        });
+        return session => members.some(member => member.folder !== undefined && member.folder === session.workspaceFolder?.name && member.name === session.name);
     }
 
     private isCSolution(): boolean {

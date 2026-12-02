@@ -550,10 +550,14 @@ describe('CmsisCommands', () => {
     ] as const)('tracks only selected %s members through %s and restores %s', async (mode, commandId, finalState) => {
         const home = { name: 'home', uri: solutionManager.workspaceFolder } as vscode.WorkspaceFolder;
         const other = { name: 'other', uri: vscode.Uri.file('/other') } as vscode.WorkspaceFolder;
-        const compound = { name: 'Both', configurations: ['Core A', { folder: other.name, name: 'Core B' }] };
-        jest.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({
-            get: (key: string) => key === 'compounds' ? [compound] : [],
-        } as unknown as vscode.WorkspaceConfiguration);
+        const third = { name: 'third', uri: vscode.Uri.file('/third') } as vscode.WorkspaceFolder;
+        const folderDescriptor = Object.getOwnPropertyDescriptor(vscode.workspace, 'workspaceFolders');
+        Object.defineProperty(vscode.workspace, 'workspaceFolders', { configurable: true, value: [home, other, third] });
+        const compound = { name: 'Both', configurations: ['Core A', 'Unique', 'Ambiguous', { folder: other.name, name: 'Core B' }] };
+        jest.spyOn(vscode.workspace, 'getConfiguration').mockImplementation((_, scope) => ({
+            get: (key: string) => key === 'compounds' ? [compound] :
+                (scope === home.uri ? ['Core A'] : scope === other.uri ? ['Core A', 'Unique', 'Ambiguous'] : ['Ambiguous']).map(name => ({ name })),
+        }) as unknown as vscode.WorkspaceConfiguration);
         const property = mode === 'launch' ? 'activeLaunchConfiguration' : 'activeAttachConfiguration';
         jest.spyOn(debugLaunchProvider, property, 'get').mockReturnValue(compound.name);
         const lifecycle = cmsisCommands as unknown as {
@@ -570,9 +574,13 @@ describe('CmsisCommands', () => {
         const second = { id: 'second', name: 'Core B', workspaceFolder: other } as vscode.DebugSession;
         const unrelated = { ...second, id: 'unrelated', workspaceFolder: home };
         onDidStartDebugSessionHandler(unrelated);
+        onDidStartDebugSessionHandler({ ...second, name: 'Core A' });
+        onDidStartDebugSessionHandler({ ...second, name: 'Ambiguous' });
         expect(startMonitors).not.toHaveBeenCalled();
+        const unique = { ...second, id: 'unique', name: 'Unique' };
         onDidStartDebugSessionHandler(first);
         onDidStartDebugSessionHandler(second);
+        onDidStartDebugSessionHandler(unique);
         expect(startMonitors).toHaveBeenCalledTimes(1);
         const registration = commandsProvider.registerCommand.mock.calls.find(([id]) => id === commandId);
         const descriptor = Object.getOwnPropertyDescriptor(vscode.tasks, 'taskExecutions');
@@ -587,7 +595,8 @@ describe('CmsisCommands', () => {
                 Reflect.deleteProperty(vscode.tasks, 'taskExecutions');
             }
         }
-        expect(stop.mock.calls.map(([session]) => session?.id)).toEqual([first.id, second.id]);
+        expect(stop.mock.calls.map(([session]) => session?.id)).toEqual([first.id, second.id, unique.id]);
+        onDidTerminateDebugSessionHandler(unique);
         onDidTerminateDebugSessionHandler(unrelated);
         onDidTerminateDebugSessionHandler(first);
         expect(stopMonitors).not.toHaveBeenCalled();
@@ -595,6 +604,11 @@ describe('CmsisCommands', () => {
         onDidTerminateDebugSessionHandler(second);
         expect(stopMonitors).toHaveBeenCalledTimes(1);
         expect(state.mock.calls).toEqual([[finalState]]);
+        if (folderDescriptor) {
+            Object.defineProperty(vscode.workspace, 'workspaceFolders', folderDescriptor);
+        } else {
+            Reflect.deleteProperty(vscode.workspace, 'workspaceFolders');
+        }
     });
 
     it('handles session termination even after a configuration refresh clears the name', async () => {
