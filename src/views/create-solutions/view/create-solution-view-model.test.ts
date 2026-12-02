@@ -83,6 +83,49 @@ describe('CreateSolutionViewModel', () => {
         expect(messageListener).toHaveBeenCalledWith(expect.objectContaining({ type: 'DATA_GET_HARDWARE_DEFAULTS' }));
     });
 
+    const deliverTargets = () => messageHandler.postWindowMessage({
+        type: 'TARGET_DATA',
+        requestId: getLastRequest('DATA_GET_TARGETS').requestId,
+        data: { boards: [], devices: [] },
+        errors: [],
+    });
+
+    it('retries hardware defaults after packs finish loading', () => {
+        deliverTargets();
+        const initial = getLastRequest('DATA_GET_HARDWARE_DEFAULTS').requestId;
+        messageHandler.postWindowMessage({ type: 'REFRESH_HARDWARE', resetSelection: false });
+        messageHandler.postWindowMessage({ type: 'HARDWARE_DEFAULTS', requestId: initial, data: { board: boardHardwareOptionFactory() } });
+        expect(viewModel.getSnapshot().state.boardSelection.value).toBeUndefined();
+
+        deliverTargets();
+        const refreshed = getLastRequest('DATA_GET_HARDWARE_DEFAULTS').requestId;
+        const board = boardHardwareOptionFactory();
+        expect(refreshed).not.toBe(initial);
+        messageHandler.postWindowMessage({ type: 'HARDWARE_DEFAULTS', requestId: refreshed, data: { board } });
+        expect(viewModel.getSnapshot().state.boardSelection.value).toBe(board);
+        expect(viewModel.getSnapshot().state.deviceSelection.value).toBe(board.mountedDevices[0]);
+    });
+
+    it('preserves a manual choice on pack refresh and applies the active target on solution load', () => {
+        const board = boardHardwareOptionFactory();
+        viewModel.dispatch({ type: 'SET_BOARD_SELECTION', boardSelection: board });
+        messageHandler.postWindowMessage({ type: 'REFRESH_HARDWARE', resetSelection: false });
+        deliverTargets();
+        expect(getRequests('DATA_GET_HARDWARE_DEFAULTS')).toHaveLength(0);
+        expect(viewModel.getSnapshot().state.boardSelection.value).toBe(board);
+
+        messageHandler.postWindowMessage({ type: 'REFRESH_HARDWARE', resetSelection: true });
+        deliverTargets();
+        const activeDevice = deviceHardwareOptionFactory();
+        messageHandler.postWindowMessage({
+            type: 'HARDWARE_DEFAULTS',
+            requestId: getLastRequest('DATA_GET_HARDWARE_DEFAULTS').requestId,
+            data: { device: activeDevice },
+        });
+        expect(viewModel.getSnapshot().state.boardSelection.value).toBeUndefined();
+        expect(viewModel.getSnapshot().state.deviceSelection.value).toBe(activeDevice);
+    });
+
     it('keeps a recent choice when a startup default arrives late and saves the confirmed pair', () => {
         const board = boardHardwareOptionFactory();
         const device = board.mountedDevices[0];

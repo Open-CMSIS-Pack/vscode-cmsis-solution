@@ -308,6 +308,15 @@ export class CreateSolutionViewModel {
     }
 
     private readonly handleIncomingMessage = (message: IncomingMessage): void => {
+        if (message.type === 'REFRESH_HARDWARE') {
+            if (message.resetSelection) {
+                this.hasSelectedHardware = false;
+                this.latestRequestByChannel.delete('recentHardware');
+            }
+            this.latestRequestByChannel.delete('hardwareDefaults');
+            this.request({ type: 'DATA_GET_TARGETS' });
+            return;
+        }
         if (message.type === 'REQUEST_SUCCESSFUL' || message.type === 'REQUEST_FAILED') {
             const pending = this.pendingRequests.get(message.requestId);
             if (!pending || pending.requestType !== message.requestType) {
@@ -396,7 +405,7 @@ export class CreateSolutionViewModel {
             }
         }
 
-        if (!this.hasSelectedHardware && previousState.hardwareLists.type !== 'loaded' && this.state.hardwareLists.type === 'loaded') {
+        if (!this.hasSelectedHardware && action.type === 'INCOMING_MESSAGE' && action.message.type === 'TARGET_DATA') {
             this.request({ type: 'DATA_GET_HARDWARE_DEFAULTS' });
         }
         if (previousState.selectedDraftProjectId !== this.state.selectedDraftProjectId
@@ -446,7 +455,7 @@ export class CreateSolutionViewModel {
         }
     }
 
-    private getResponseChannel(type: Exclude<IncomingMessage['type'], 'REQUEST_SUCCESSFUL' | 'REQUEST_FAILED'>): ResponseChannel {
+    private getResponseChannel(type: Exclude<IncomingMessage['type'], 'REQUEST_SUCCESSFUL' | 'REQUEST_FAILED' | 'REFRESH_HARDWARE'>): ResponseChannel {
         switch (type) {
             case 'TARGET_DATA': return 'targets';
             case 'SOLUTION_LOCATION': return 'solutionLocation';

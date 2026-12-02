@@ -90,6 +90,7 @@ export type IncomingMessage
   = | { type: 'REQUEST_SUCCESSFUL'; requestType: RequestMessage['type']; requestId: RequestId }
   | { type: 'REQUEST_FAILED'; requestType: RequestMessage['type']; requestId: RequestId; errorMessage?: string; solutionConflict?: SolutionDirectoryConflict }
   | { type: 'TARGET_DATA'; requestId: RequestId; data: HardwareLists; errors: string[]; history?: HardwareHistory }
+  | { type: 'REFRESH_HARDWARE'; resetSelection: boolean }
   | { type: 'SOLUTION_LOCATION'; requestId: RequestId; data: { path: string } }
   | { type: 'HARDWARE_INFO'; requestId: RequestId; data: HardwareInfo }
   | { type: 'HARDWARE_DEFAULTS'; requestId: RequestId; data: SelectedHardware }

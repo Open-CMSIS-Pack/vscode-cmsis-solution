@@ -33,6 +33,8 @@ import { DataSet } from '../../data-manager/dataset';
 import { pathsEqual } from '../../utils/path-utils';
 import { CreateSolutionData } from './create-solution-data';
 import { CreateSolutionController } from './create-solution-controller';
+import { SolutionEventHub } from '../../solutions/solution-event-hub';
+import { SolutionLoadStateChangeEvent } from '../../solutions/solution-manager';
 import { vscodeMomentoFactory } from '../../vscode-api/memento.factories';
 
 jest.mock('fs', () => ({
@@ -67,12 +69,15 @@ describe('CreateSolutionWebviewMain', () => {
     let webviewManager: {
         onDidReceiveMessage: vscode.Event<Messages.OutgoingMessage>;
         onDidDispose: vscode.Event<void>;
+        isPanelActive: boolean;
         activate: jest.Mock;
         sendMessage: jest.Mock;
         asWebviewUri: (uri: URI) => string;
     };
 
     let receiveMessageEmitter: vscode.EventEmitter<Messages.OutgoingMessage>;
+    let solutionLoadEmitter: vscode.EventEmitter<SolutionLoadStateChangeEvent>;
+    let eventHub: SolutionEventHub;
     let webviewMain: CreateSolutionWebviewMain;
     let messageProvider: MockMessageProvider;
     let workspaceFoldersProvider: MockWorkspaceFoldersProvider;
@@ -87,10 +92,13 @@ describe('CreateSolutionWebviewMain', () => {
         (vscode.workspace as unknown as { workspaceFolders: WorkspaceFolder[] }).workspaceFolders = [{ uri: WORKSPACE_ROOT_URI } as WorkspaceFolder];
 
         receiveMessageEmitter = new vscode.EventEmitter();
+        solutionLoadEmitter = new vscode.EventEmitter();
+        eventHub = new SolutionEventHub();
 
         webviewManager = {
             onDidReceiveMessage: receiveMessageEmitter.event,
             onDidDispose: new vscode.EventEmitter<void>().event,
+            isPanelActive: true,
             activate: jest.fn(),
             sendMessage: jest.fn(),
             asWebviewUri: () => 'test-webview-uri',
@@ -122,7 +130,8 @@ describe('CreateSolutionWebviewMain', () => {
             messageProvider,
             commandsProvider,
             workspaceFoldersProvider,
-            undefined,
+            { getCsolution: () => undefined, loadState: {}, onDidChangeLoadState: solutionLoadEmitter.event },
+            eventHub,
             webviewManager as unknown as WebviewManager<Messages.IncomingMessage, Messages.OutgoingMessage>,
             controller,
             dataModel,
@@ -259,5 +268,28 @@ describe('CreateSolutionWebviewMain', () => {
             requestId,
             data: { board: expect.objectContaining({ key: board.id.key }) },
         });
+    });
+
+    it('refreshes the open panel on pack completion and when a solution becomes loaded', async () => {
+        dataManager.getAllBoards.mockResolvedValue(new DataSet([]));
+        dataManager.getAllDevices.mockResolvedValue(new DataSet([]));
+        receiveMessageEmitter.fire({ type: 'DATA_GET_TARGETS', requestId });
+        await waitTimeout();
+        expect(dataManager.getAllBoards).toHaveBeenCalledTimes(1);
+
+        eventHub.firePacksLoaded({ reason: 'load' });
+        eventHub.firePacksLoaded({ reason: 'reload' });
+        const solutionPath = 'demo.csolution.yml';
+        solutionLoadEmitter.fire({ previousState: { solutionPath }, newState: { solutionPath, loaded: true } });
+        expect(webviewManager.sendMessage.mock.calls.slice(-3)).toEqual([
+            [{ type: 'REFRESH_HARDWARE', resetSelection: false }],
+            [{ type: 'REFRESH_HARDWARE', resetSelection: false }],
+            [{ type: 'REFRESH_HARDWARE', resetSelection: true }],
+        ]);
+
+        receiveMessageEmitter.fire({ type: 'DATA_GET_TARGETS', requestId: 'refreshed' });
+        await waitTimeout();
+        expect(dataManager.getAllBoards).toHaveBeenCalledTimes(2);
+        expect(dataManager.getAllDevices).toHaveBeenCalledTimes(2);
     });
 });

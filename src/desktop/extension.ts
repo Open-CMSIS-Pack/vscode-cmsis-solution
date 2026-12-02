@@ -241,6 +241,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         commandsProvider,
         workspaceFoldersProvider,
         solutionManager,
+        eventHub,
     );
     const manageLayers = new ManageLayersWebviewMain(
         context,

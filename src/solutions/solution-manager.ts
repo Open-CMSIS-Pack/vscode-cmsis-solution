@@ -128,7 +128,11 @@ export class SolutionManagerImpl implements SolutionManager {
             this.activeSolutionTracker.onActiveSolutionFilesChanged(this.handleActiveSolutionFilesChanged, this),
             this.eventHub.onDidConvertCompleted(this.handleSolutionConvertCompleted, this),
             this.eventHub.onDidCbuildCompleted(this.handleCbuildCompleted, this),
-            this.eventHub.onDidReloadPacks(() => this.markDirty()),
+            this.eventHub.onDidLoadPacks(({ reason }) => {
+                if (reason === 'reload') {
+                    this.markDirty();
+                }
+            }),
             this.commandsProvider.registerCommand(manifest.REFRESH_COMMAND_ID, this.refresh, this),
             this.commandsProvider.registerCommand(manifest.REFRESH_SOLUTION_COMMAND_ID, this.refresh, this),
             this.commandsProvider.registerCommand(refreshDirtyCommandId, this.refresh, this),

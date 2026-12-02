@@ -185,9 +185,14 @@ export const incomingMessageReducer = (state: CreateSolutionState, message: Mess
         case 'HARDWARE_DEFAULTS': {
             const { board, device } = message.data;
             if (board) {
-                return selectBoard(state, board, device?.key);
+                const selected = selectBoard(state, board, device?.key);
+                return state.boardSelection.value?.key === board.key
+                    && state.deviceSelection.value?.key === selected.deviceSelection.value?.key ? state : selected;
             }
-            return device ? selectDevice(state, device) : state;
+            if (device && state.boardSelection.value) {
+                return selectDevice(selectBoard(state, undefined), device);
+            }
+            return device && device.key !== state.deviceSelection.value?.key ? selectDevice(state, device) : state;
         }
         case 'PLATFORM':
             return {
