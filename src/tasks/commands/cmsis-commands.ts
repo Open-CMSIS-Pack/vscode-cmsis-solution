@@ -29,6 +29,7 @@ import { PYOCD_TASK_TYPE, PyocdTaskProvider } from '../../debug/pyocd-task-provi
 
 type executionState = 'idle' | 'running' | 'debugging' | 'loading' | 'erasing' | 'unconfigured';
 type DebugMode = 'launch' | 'attach';
+type SessionMatcher = (session: vscode.DebugSession) => boolean;
 type DebugCompound = { name: string; configurations: (string | { name: string; folder: string })[] };
 const trackedTasks = ['CMSIS Load+Run', 'CMSIS Load', 'CMSIS Run', 'CMSIS Erase'];
 
@@ -63,6 +64,7 @@ export class CmsisCommands {
 
     private readonly eventEmitter = new EventEmitter<void>();
     private readonly taskLifecycles = new Map<string, TaskLifecycle>();
+    private readonly pendingStarts = new Map<SessionMatcher, DebugMode>();
     private readonly debugSessions = new Map<string, { session: vscode.DebugSession; mode: DebugMode; stopRequested?: boolean }>();
 
     constructor(
@@ -366,24 +368,28 @@ export class CmsisCommands {
     }
 
     private getDebugSessionMode(session: vscode.DebugSession): DebugMode | undefined {
+        for (const [matches, mode] of this.pendingStarts) {
+            if (matches(session)) {
+                return mode;
+            }
+        }
         const folder = this.solutionManager.workspaceFolder;
         if (!folder) {
             return undefined;
         }
-        const inSolution = session.workspaceFolder?.uri.toString() === folder.toString();
-        const compounds = vscode.workspace.getConfiguration('launch', folder).get<DebugCompound[]>('compounds') ?? [];
         const selections = { launch: this.debugLaunchProvider.activeLaunchConfiguration, attach: this.debugLaunchProvider.activeAttachConfiguration };
         return (['launch', 'attach'] as const).find(mode => {
             const selected = selections[mode];
-            if (!selected) {
-                return false;
-            }
-            const compound = compounds.find(entry => entry.name === selected);
-            return compound ? compound.configurations?.some(member => typeof member === 'string'
-                ? inSolution && member === session.name
-                : member.folder === session.workspaceFolder?.name && member.name === session.name)
-                : inSolution && selected === session.name;
+            return selected && this.sessionMatcher(folder, selected)(session);
         });
+    }
+
+    private sessionMatcher(folder: vscode.Uri, selected: string): SessionMatcher {
+        const compounds = vscode.workspace.getConfiguration('launch', folder).get<DebugCompound[]>('compounds') ?? [];
+        const members = compounds.find(entry => entry.name === selected)?.configurations ?? [selected];
+        return session => members.some(member => typeof member === 'string'
+            ? session.workspaceFolder?.uri.toString() === folder.toString() && member === session.name
+            : member.folder === session.workspaceFolder?.name && member.name === session.name);
     }
 
     private isCSolution(): boolean {
@@ -488,7 +494,7 @@ export class CmsisCommands {
         return this.validateAndStartDebugging(
             this.debugLaunchProvider.activeLaunchConfiguration,
             this.reportDebugConfigError.bind(this),
-            'loading'
+            'launch'
         );
     }
 
@@ -497,14 +503,14 @@ export class CmsisCommands {
         return this.validateAndStartDebugging(
             this.debugLaunchProvider.activeAttachConfiguration,
             this.reportAttachConfigError.bind(this),
-            'debugging'
+            'attach'
         );
     }
 
     private async validateAndStartDebugging(
         configName: string | undefined,
         errorReporter: (configName: string | undefined, workspaceFolder: vscode.Uri | undefined, solutionPath: string, activeTarget: string) => void,
-        state: executionState
+        mode: DebugMode
     ): Promise<boolean> {
         const folderUri = this.solutionManager.workspaceFolder;
         const workspaceFolder = folderUri && vscode.workspace.getWorkspaceFolder(folderUri);
@@ -518,10 +524,12 @@ export class CmsisCommands {
             return false;
         }
 
+        const matches = this.sessionMatcher(workspaceFolder.uri, configName);
+        this.pendingStarts.set(matches, mode);
         try {
             const started = await this.startDebugging(configName, workspaceFolder);
             if (started) {
-                this.setExecutionState(state);
+                this.setExecutionState(mode === 'launch' ? 'loading' : 'debugging');
             } else {
                 this.stopPendingTasks();
             }
@@ -530,6 +538,8 @@ export class CmsisCommands {
             vscode.window.showErrorMessage(`Unexpected error while starting debugger: ${error}`);
             this.stopPendingTasks();
             return false;
+        } finally {
+            this.pendingStarts.delete(matches);
         }
     }
 

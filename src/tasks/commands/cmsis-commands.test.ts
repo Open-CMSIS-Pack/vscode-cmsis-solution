@@ -366,6 +366,21 @@ describe('CmsisCommands', () => {
             expect(vscode.debug.startDebugging).not.toHaveBeenCalled();
         });
 
+        it('recognizes a pending startup after configuration refresh clears the selection', async () => {
+            const selection = jest.spyOn(debugLaunchProvider, configProperty, 'get').mockReturnValue(configName);
+            (vscode.workspace.getWorkspaceFolder as jest.Mock).mockReturnValue(folder);
+            await cmsisCommands.activate(extensionContextFactory());
+            const session = { id: 'pending', name: configName, workspaceFolder: folder } as vscode.DebugSession;
+            jest.mocked(vscode.debug.startDebugging).mockImplementationOnce(async () => {
+                selection.mockReturnValue(undefined);
+                onDidStartDebugSessionHandler(session);
+                return true;
+            });
+            await expect(getApi()[action]()).resolves.toBe(true);
+            onDidTerminateDebugSessionHandler(session);
+            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(`Debug session ended: ${configName}`);
+        });
+
         it('keeps the registered command result undefined', async () => {
             const start = jest.spyOn(cmsisCommands, action).mockResolvedValue(true);
             const commandId = action === 'loadAndDebug' ? CmsisCommands.loadAndDebugCommandId : CmsisCommands.attachDebuggerCommandId;
