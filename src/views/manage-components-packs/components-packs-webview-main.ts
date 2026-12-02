@@ -152,7 +152,7 @@ export class ComponentsPacksWebviewMain {
             this.currentProject = undefined;
             this.componentTree = { success: false, classes: [] };
             this.validations = { success: false, result: 'UNDEFINED', validation: [] };
-            this.usedItems = { components: [], packs: [], success: false };
+            this.usedItems = undefined;
             this.cachedTargetSetData = undefined;
             this.availablePacksCache = {};
             this.availablePacksCacheLoaded = false;
@@ -188,9 +188,22 @@ export class ComponentsPacksWebviewMain {
                     this.webviewManager.createOrShowPanel();
                     break;
                 case 'Don\'t Save':
-                default:
+                default: {
+                    const csolution = this.solutionManager.getCsolution();
+                    if (csolution) {
+                        const result = await this.csolutionService.loadSolution({
+                            solution: csolution.solutionPath,
+                            activeTarget: csolution.getActiveTargetType() ?? '',
+                        });
+                        if (!result.success) {
+                            this.webviewManager.createOrShowPanel();
+                            await this.messageProvider.showErrorMessage(result.message ?? 'Failed to discard Software Components changes.');
+                            return;
+                        }
+                    }
                     discardView();
                     break;
+                }
             }
         } else {
             discardView();
@@ -822,13 +835,14 @@ export class ComponentsPacksWebviewMain {
             await this.webviewManager.sendMessage({ type: 'SET_SOLUTION_STATE', stateMessage });
             const actx = this.getActiveContext();
             await action(actx, target, packId);
+            await this.csolutionService.apply({ context: actx });
             const requestAll = this.scope === ComponentScope.All;
             const packs = await this.csolutionService.getPacksInfo({ context: actx, all: requestAll });
             await this.webviewManager.sendMessage({
                 type: 'SET_PACKS_INFO',
                 packs: packsRowsFromInfo(packs, this.project?.solutionPath ?? '')
             });
-            await this.sendDirtyState();
+            await this.sendDirtyState({ skipApply: true });
         } finally {
             await this.webviewManager.sendMessage({ type: 'SET_SOLUTION_STATE', stateMessage: undefined });
         }
