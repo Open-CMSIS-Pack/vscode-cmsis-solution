@@ -219,8 +219,37 @@ export class DebugLaunchProviderImpl implements DebugLaunchProvider {
         );
 
         if (this.configurationProvider.getConfigVariableOrDefault<boolean>(CONFIG_AUTO_DEBUG_LAUNCH, true)) {
-            await launchJson.save();
+            if (await launchJson.save() === ETextFileResult.Success) {
+                await this.waitForLaunchNames(vscode.Uri.file(workspaceFolder));
+            }
         }
+    }
+
+    private async waitForLaunchNames(folder: vscode.Uri): Promise<void> {
+        const names = [this.activeLaunchConfiguration, this.activeAttachConfiguration].filter(name => !!name);
+        if (!names.length) {
+            return;
+        }
+        const visible = () => {
+            const configs = vscode.workspace.getConfiguration('launch', folder).get<{ name: string }[]>('configurations') ?? [];
+            return names.every(name => configs.some(config => config.name === name));
+        };
+        if (visible()) {
+            return;
+        }
+        await new Promise<void>(resolve => {
+            const finish = () => {
+                clearTimeout(timeout);
+                listener.dispose();
+                resolve();
+            };
+            const listener = vscode.workspace.onDidChangeConfiguration(event => {
+                if (event.affectsConfiguration('launch', folder) && visible()) {
+                    finish();
+                }
+            });
+            const timeout = setTimeout(finish, 2000);
+        });
     }
 
     protected relativePosixPath(from: string, to: string) {

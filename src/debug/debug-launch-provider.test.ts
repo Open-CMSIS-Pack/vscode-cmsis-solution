@@ -28,7 +28,7 @@ import { DebugAdapter, DebugAdaptersYamlFile, UISection } from './debug-adapters
 import path from 'path';
 import { configurationProviderFactory } from '../vscode-api/configuration-provider.factories';
 import { DEBUG_ADAPTERS_YAML_FILE_PATH, DEBUG_TEMPLATES_FOLDER, PACKAGE_NAME } from '../manifest';
-import { Uri } from 'vscode';
+import { ConfigurationChangeEvent, EventEmitter, Uri, workspace, WorkspaceConfiguration } from 'vscode';
 import { TestDataHandler } from '../__test__/test-data';
 import { waitForPromises } from '../__test__/test-waits';
 import yaml from 'yaml';
@@ -105,6 +105,12 @@ describe('DebugLaunchProvider', () => {
     const launchJsonFile = path.join(workspaceFolder, '.vscode', 'launch.json');
     const solutionFolder = path.join(workspaceFolder, 'solution');
     const solutionVscodeDir = path.join(solutionFolder, '.vscode.d');
+
+    beforeEach(() => {
+        jest.spyOn(workspace, 'getConfiguration').mockReturnValue({
+            get: () => JSON.parse(fs.readFileSync(launchJsonFile, 'utf8')).configurations,
+        } as unknown as WorkspaceConfiguration);
+    });
 
     afterAll(async () => {
         testDataHandler.dispose();
@@ -865,7 +871,23 @@ describe('DebugLaunchProvider', () => {
             expect(ready).not.toHaveBeenCalled();
             expect(completed).not.toHaveBeenCalled();
 
+            const changes = new EventEmitter<ConfigurationChangeEvent>();
+            jest.mocked(workspace.getConfiguration).mockReturnValue({ get: () => [] } as unknown as WorkspaceConfiguration);
+            let subscribed!: () => void;
+            const waiting = new Promise<void>(resolve => { subscribed = resolve; });
+            jest.spyOn(workspace, 'onDidChangeConfiguration').mockImplementation(handler => {
+                subscribed();
+                return changes.event(handler);
+            });
+            provider.configurationProviderMock.getConfigVariableOrDefault.mockReturnValue(true);
             finishLoading();
+            await waiting;
+            expect(ready).not.toHaveBeenCalled();
+            expect(completed).not.toHaveBeenCalled();
+            jest.mocked(workspace.getConfiguration).mockReturnValue({
+                get: () => [provider.activeLaunchConfiguration, provider.activeAttachConfiguration].map(name => ({ name })),
+            } as unknown as WorkspaceConfiguration);
+            changes.fire({ affectsConfiguration: () => true });
             await update;
             expect(provider.activeLaunchConfiguration).toBe('STLink@pyOCD (launch)');
             await readiness;
