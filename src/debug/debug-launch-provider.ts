@@ -31,9 +31,11 @@ import { CbuildRunYaml, DebugTopology } from '../solutions/files/cbuild-run-yaml
 import { DebugAdapter } from './debug-adapters-yaml-file';
 import { ConfigurationProvider } from '../vscode-api/configuration-provider';
 import { backToForwardSlashes } from '../utils/path-utils';
+import { Mutex } from 'async-mutex';
 
 export interface DebugLaunchProvider {
     activate(context: vscode.ExtensionContext): Promise<void>;
+    waitForConfiguration(): Promise<void>;
 
     readonly activeLaunchConfiguration: string | undefined;
     readonly activeAttachConfiguration: string | undefined;
@@ -46,6 +48,7 @@ export class DebugLaunchProviderImpl implements DebugLaunchProvider {
     protected _activeLaunchConfiguration: string | undefined = undefined;
     protected _activeAttachConfiguration: string | undefined = undefined;
     private currentDebuggerName: string | undefined = undefined;
+    private readonly configurationUpdate = new Mutex();
 
     constructor(
         private readonly commandsProvider: CommandsProvider,
@@ -278,7 +281,17 @@ export class DebugLaunchProviderImpl implements DebugLaunchProvider {
         ]);
     }
 
-    protected async handleUpdateDebugTasks() {
+    public waitForConfiguration(): Promise<void> {
+        return this.configurationUpdate.waitForUnlock();
+    }
+
+    protected handleUpdateDebugTasks(): Promise<void> {
+        return this.configurationUpdate.runExclusive(() => this.prepareDebugTasks());
+    }
+
+    private async prepareDebugTasks() {
+        this._activeLaunchConfiguration = undefined;
+        this._activeAttachConfiguration = undefined;
         const workspaceFolder = this.solutionManager.workspaceFolder?.fsPath;
         const [cbuildRunYml, debugAdaptersYml] = await this.loadFiles();
         if (!cbuildRunYml || !debugAdaptersYml || !workspaceFolder) {

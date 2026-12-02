@@ -22,7 +22,7 @@ import { CbuildRunYaml, CbuildRunYamlFile, DebugTopology } from '../solutions/fi
 import { solutionManagerFactory } from '../solutions/solution-manager.factories';
 import { commandsProviderFactory } from '../vscode-api/commands-provider.factories';
 import { AdapterJson, AdapterJsonFile } from './adapter-json-file';
-import { DebugLaunchProviderImpl } from './debug-launch-provider';
+import { DebugLaunchProviderImpl, UPDATE_DEBUG_TASKS_COMMAND_ID } from './debug-launch-provider';
 import { Configuration, LaunchJsonFile } from './launch-json-file';
 import { DebugAdapter, DebugAdaptersYamlFile, UISection } from './debug-adapters-yaml-file';
 import path from 'path';
@@ -30,6 +30,7 @@ import { configurationProviderFactory } from '../vscode-api/configuration-provid
 import { DEBUG_ADAPTERS_YAML_FILE_PATH, DEBUG_TEMPLATES_FOLDER, PACKAGE_NAME } from '../manifest';
 import { Uri } from 'vscode';
 import { TestDataHandler } from '../__test__/test-data';
+import { waitForPromises } from '../__test__/test-waits';
 import yaml from 'yaml';
 import { csolutionFactory } from '../solutions/csolution.factory';
 import { TasksJsonFile } from './tasks-json-file';
@@ -841,6 +842,34 @@ describe('DebugLaunchProvider', () => {
 
         beforeEach(() => {
             jest.clearAllMocks();
+        });
+
+        it('keeps the registered update and readiness pending until the launch configuration is prepared', async () => {
+            const provider = new DebugLaunchProviderTest();
+            provider.solutionManagerMock.workspaceFolder = workspaceFolderUri;
+            provider.etaMock.renderObject.mockImplementation(EtaExt.prototype.renderObject);
+            let finishLoading!: () => void;
+            const fileLoad = new Promise<CbuildRunYamlFile>(resolve => { finishLoading = () => resolve(cbuildRunYml); });
+            const load = jest.spyOn(provider, 'loadCbuildRunYml').mockReturnValue(fileLoad);
+            jest.spyOn(debugAdaptersYml, 'getAdapterByName').mockReturnValueOnce({ ...debugAdapter, template: 'STLink-pyOCD.adapter.json' });
+            jest.spyOn(provider, 'loadDebugAdaptersYml').mockResolvedValue(debugAdaptersYml);
+
+            await provider.activate({ subscriptions: [], extensionPath: '' });
+            const completed = jest.fn();
+            const update = provider.commandsProviderMock.mockRunRegistered(UPDATE_DEBUG_TASKS_COMMAND_ID).then(completed);
+            await waitForPromises();
+            expect(load).toHaveBeenCalledTimes(1);
+            const ready = jest.fn();
+            const readiness = provider.waitForConfiguration().then(ready);
+            await waitForPromises();
+            expect(ready).not.toHaveBeenCalled();
+            expect(completed).not.toHaveBeenCalled();
+
+            finishLoading();
+            await update;
+            expect(provider.activeLaunchConfiguration).toBe('STLink@pyOCD (launch)');
+            await readiness;
+            expect(ready).toHaveBeenCalledTimes(1);
         });
 
         it('should update debug tasks and set hideSlowPreLaunchWarning', async () => {

@@ -28,9 +28,9 @@ import { PYOCD_TASK_TYPE, PyocdTaskProvider } from '../../debug/pyocd-task-provi
 
 
 type executionState = 'idle' | 'running' | 'debugging' | 'loading' | 'erasing' | 'unconfigured';
+type DebugMode = 'launch' | 'attach';
+type DebugCompound = { name: string; configurations: (string | { name: string; folder: string })[] };
 const trackedTasks = ['CMSIS Load+Run', 'CMSIS Load', 'CMSIS Run', 'CMSIS Erase'];
-let isDebugging = false;
-let isAttachedDebugger = false;
 
 interface DebugContext {
     configName: string | undefined;
@@ -63,6 +63,7 @@ export class CmsisCommands {
 
     private readonly eventEmitter = new EventEmitter<void>();
     private readonly taskLifecycles = new Map<string, TaskLifecycle>();
+    private readonly debugSessions = new Map<string, { session: vscode.DebugSession; mode: DebugMode }>();
 
     constructor(
         private readonly configProvider: ConfigurationProvider,
@@ -191,25 +192,25 @@ export class CmsisCommands {
 
             // track debug sessions and update execution states
             vscode.debug.onDidStartDebugSession(session => {
-                if (session.name === this.debugLaunchProvider.activeLaunchConfiguration) {
-                    vscode.window.showInformationMessage('Debug session started: Launch mode');
-                    isDebugging = true;
-                } else if (session.name === this.debugLaunchProvider.activeAttachConfiguration) {
-                    isAttachedDebugger = true;
-                    vscode.window.showInformationMessage('Debug session started: Attach mode');
+                const mode = this.getDebugSessionMode(session);
+                if (mode) {
+                    this.debugSessions.set(session.id, { session, mode });
+                    if (this.debugSessions.size === 1) {
+                        this.startSerialMonitors();
+                    }
+                    vscode.window.showInformationMessage(`Debug session started: ${mode === 'launch' ? 'Launch' : 'Attach'} mode`);
                 }
-                this.startSerialMonitors();
             }),
 
             vscode.debug.onDidTerminateDebugSession(session => {
-                if (this.isTrackedDebugSession(session)) {
-                    this.stopSerialMonitors();
-                    if (isAttachedDebugger) {
-                        this.setExecutionState('running');
-                    } else {
-                        this.setExecutionState('idle');
+                const tracked = this.debugSessions.get(session.id);
+                if (tracked) {
+                    this.debugSessions.delete(session.id);
+                    if (this.debugSessions.size === 0) {
+                        this.stopSerialMonitors();
+                        this.setExecutionState(tracked.mode === 'attach' ? 'running' : 'idle');
                     }
-                    this.handleDebugSessionEnded(session);
+                    vscode.window.showInformationMessage(`Debug session ended: ${session.name}`);
                 }
             }),
 
@@ -232,15 +233,15 @@ export class CmsisCommands {
             }),
 
             this.commandsProvider.registerCommand(CmsisCommands.loadAndDebugCommandId, () => {
-                this.runLoadAndDebug('loading');
+                void this.loadAndDebug();
             }),
 
             this.commandsProvider.registerCommand(CmsisCommands.attachDebuggerCommandId, () => {
-                this.attachDebug('debugging');
+                void this.attachDebugger();
             }),
 
             this.commandsProvider.registerCommand(CmsisCommands.detachDebugger, () => {
-                this.detachDebugger();
+                void this.stopDebugSession();
             }),
 
             this.commandsProvider.registerCommand(CmsisCommands.eraseCommandId, () => {
@@ -333,22 +334,10 @@ export class CmsisCommands {
 
         const workspaceTasks = await this.getTasksFromWorkspace();
 
-        interface DebugConfiguration {
-            name: string;
-            type?: string;
-            request?: string;
-            [key: string]: unknown;
-        }
-
-        const debugConfigs = vscode.workspace
-            .getConfiguration('launch', workspaceFolder)
-            .get<DebugConfiguration[]>('configurations') ?? [];
+        const debugConfigs = this.getDebugConfigurationNames(workspaceFolder);
 
         const hasTask = (name: string): boolean =>
             workspaceTasks.some(task => task.name === name);
-
-        const hasDebugConfig = (name: string): boolean =>
-            debugConfigs.some(cfg => cfg.name === name);
 
         vscode.commands.executeCommand('setContext', 'hasLoadRunTask', hasTask('CMSIS Load+Run'));
         vscode.commands.executeCommand('setContext', 'hasEraseTask', hasTask('CMSIS Erase'));
@@ -359,15 +348,42 @@ export class CmsisCommands {
         vscode.commands.executeCommand(
             'setContext',
             'hasDebugConfig',
-            launchConfigName ? hasDebugConfig(launchConfigName) : false
+            launchConfigName ? debugConfigs.has(launchConfigName) : false
         );
 
         const attachConfigName = this.debugLaunchProvider.activeAttachConfiguration;
         vscode.commands.executeCommand(
             'setContext',
             'hasAttachConfig',
-            attachConfigName ? hasDebugConfig(attachConfigName) : false
+            attachConfigName ? debugConfigs.has(attachConfigName) : false
         );
+    }
+
+    private getDebugConfigurationNames(folder: vscode.Uri): Set<string> {
+        const launch = vscode.workspace.getConfiguration('launch', folder);
+        return new Set(['configurations', 'compounds'].flatMap(key =>
+            (launch.get<{ name: string }[]>(key) ?? []).map(entry => entry.name)));
+    }
+
+    private getDebugSessionMode(session: vscode.DebugSession): DebugMode | undefined {
+        const folder = this.solutionManager.workspaceFolder;
+        if (!folder) {
+            return undefined;
+        }
+        const inSolution = session.workspaceFolder?.uri.toString() === folder.toString();
+        const compounds = vscode.workspace.getConfiguration('launch', folder).get<DebugCompound[]>('compounds') ?? [];
+        const selections = { launch: this.debugLaunchProvider.activeLaunchConfiguration, attach: this.debugLaunchProvider.activeAttachConfiguration };
+        return (['launch', 'attach'] as const).find(mode => {
+            const selected = selections[mode];
+            if (!selected) {
+                return false;
+            }
+            const compound = compounds.find(entry => entry.name === selected);
+            return compound ? compound.configurations?.some(member => typeof member === 'string'
+                ? inSolution && member === session.name
+                : member.folder === session.workspaceFolder?.name && member.name === session.name)
+                : inSolution && selected === session.name;
+        });
     }
 
     private isCSolution(): boolean {
@@ -436,11 +452,11 @@ export class CmsisCommands {
                 }
             }
         }
-        if ((isDebugging || isAttachedDebugger) && vscode.debug.activeDebugSession) {
+        if (this.debugSessions.size) {
             await this.stopDebugSession();
+        } else {
+            this.resetExecutionState();
         }
-
-        this.resetExecutionState();
     }
 
     private async stopPendingTasks(): Promise<void> {
@@ -460,47 +476,25 @@ export class CmsisCommands {
         this.eventEmitter.fire();
     }
 
-    private async detachDebugger(): Promise<void> {
-        this.stopDebugSession();
-        // allows to attach debugger again
-        this.setExecutionState('running');
-    }
-
     private async stopDebugSession(): Promise<void> {
-        const session = vscode.debug.activeDebugSession;
-
-        if (session && this.isTrackedDebugSession(session)) {
-            await vscode.debug.stopDebugging(session);
-            this.handleDebugSessionEnded(session);
-        }
+        await Promise.all(Array.from(this.debugSessions.values(), ({ session }) => vscode.debug.stopDebugging(session)));
     }
 
-    private isTrackedDebugSession(session: vscode.DebugSession): boolean {
-        return (
-            session.name === this.debugLaunchProvider.activeLaunchConfiguration ||
-            session.name === this.debugLaunchProvider.activeAttachConfiguration
-        );
-    }
-
-    private handleDebugSessionEnded(session: vscode.DebugSession): void {
-        vscode.window.showInformationMessage(`Debug session ended: ${session.name}`);
-        isDebugging = false;
-        isAttachedDebugger = false;
-    }
-
-    private async runLoadAndDebug(state: executionState): Promise<void> {
-        await this.validateAndStartDebugging(
+    public async loadAndDebug(): Promise<boolean> {
+        await this.debugLaunchProvider.waitForConfiguration();
+        return this.validateAndStartDebugging(
             this.debugLaunchProvider.activeLaunchConfiguration,
             this.reportDebugConfigError.bind(this),
-            state
+            'loading'
         );
     }
 
-    private async attachDebug(state: executionState): Promise<void> {
-        await this.validateAndStartDebugging(
+    public async attachDebugger(): Promise<boolean> {
+        await this.debugLaunchProvider.waitForConfiguration();
+        return this.validateAndStartDebugging(
             this.debugLaunchProvider.activeAttachConfiguration,
             this.reportAttachConfigError.bind(this),
-            state
+            'debugging'
         );
     }
 
@@ -508,15 +502,17 @@ export class CmsisCommands {
         configName: string | undefined,
         errorReporter: (configName: string | undefined, workspaceFolder: vscode.Uri | undefined, solutionPath: string, activeTarget: string) => void,
         state: executionState
-    ): Promise<void> {
-        const workspaceFolder = this.solutionManager.workspaceFolder;
+    ): Promise<boolean> {
+        const folderUri = this.solutionManager.workspaceFolder;
+        const workspaceFolder = folderUri && vscode.workspace.getWorkspaceFolder(folderUri);
         const solution = this.solutionManager.getCsolution();
         const solPath = solution?.solutionPath ?? '<unknown solution>';
         const activeTarget = solution?.getActiveTargetType() ?? '<unknown target>';
 
-        if (!configName || !workspaceFolder) {
-            errorReporter(configName, workspaceFolder, solPath, activeTarget);
-            return;
+        const missingConfig = !configName || (workspaceFolder && !this.getDebugConfigurationNames(workspaceFolder.uri).has(configName));
+        if (missingConfig || !workspaceFolder || !configName) {
+            errorReporter(missingConfig ? undefined : configName, workspaceFolder?.uri, solPath, activeTarget);
+            return false;
         }
 
         try {
@@ -526,15 +522,16 @@ export class CmsisCommands {
             } else {
                 this.stopPendingTasks();
             }
+            return started;
         } catch (error) {
             vscode.window.showErrorMessage(`Unexpected error while starting debugger: ${error}`);
             this.stopPendingTasks();
+            return false;
         }
     }
 
-    private async startDebugging(configName: string, workspaceFolder: vscode.Uri): Promise<boolean> {
-        const wsFolder = vscode.workspace.getWorkspaceFolder(workspaceFolder);
-        const success = await vscode.debug.startDebugging(wsFolder, configName);
+    private async startDebugging(configName: string, workspaceFolder: vscode.WorkspaceFolder): Promise<boolean> {
+        const success = await vscode.debug.startDebugging(workspaceFolder, configName);
 
         if (success) {
             vscode.commands.executeCommand('workbench.debug.action.focusRepl');

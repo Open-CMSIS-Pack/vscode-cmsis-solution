@@ -291,6 +291,13 @@ async function runEmptySolutionGetters(): Promise<void> {
         checkSolutionApi(exports, api);
         await api.deactivateSolution();
         assert.equal(await api.getSolutionFile(), undefined);
+        const v2 = exports.getApi(2);
+        for (const method of ['loadAndDebug', 'attachDebugger'] as const) {
+            assert.ok(!(method in v2), `V2 must not expose ${method}.`);
+            assert.equal(await api[method](), false, `${method} without a solution must resolve to false.`);
+            assert.equal(vscode.debug.activeDebugSession, undefined, `${method} must leave the debugger inactive.`);
+        }
+        console.log('API V3 loadAndDebug and attachDebugger: empty-window results and V2 isolation passed.');
         for (const method of solutionGetters.filter(method => method !== 'getSolutionFile' && method !== 'getPackRootPath')) {
             const expected = method === 'getDfpPath' || method === 'getBspPath' ? '<not found>' : '';
             assert.equal(await api[method](), expected, `${method} without a solution`);
