@@ -63,7 +63,7 @@ export class CmsisCommands {
 
     private readonly eventEmitter = new EventEmitter<void>();
     private readonly taskLifecycles = new Map<string, TaskLifecycle>();
-    private readonly debugSessions = new Map<string, { session: vscode.DebugSession; mode: DebugMode }>();
+    private readonly debugSessions = new Map<string, { session: vscode.DebugSession; mode: DebugMode; stopRequested?: boolean }>();
 
     constructor(
         private readonly configProvider: ConfigurationProvider,
@@ -208,7 +208,7 @@ export class CmsisCommands {
                     this.debugSessions.delete(session.id);
                     if (this.debugSessions.size === 0) {
                         this.stopSerialMonitors();
-                        this.setExecutionState(tracked.mode === 'attach' ? 'running' : 'idle');
+                        this.setExecutionState(tracked.mode === 'attach' && !tracked.stopRequested ? 'running' : 'idle');
                     }
                     vscode.window.showInformationMessage(`Debug session ended: ${session.name}`);
                 }
@@ -453,6 +453,9 @@ export class CmsisCommands {
             }
         }
         if (this.debugSessions.size) {
+            for (const tracked of this.debugSessions.values()) {
+                tracked.stopRequested = true;
+            }
             await this.stopDebugSession();
         } else {
             this.resetExecutionState();

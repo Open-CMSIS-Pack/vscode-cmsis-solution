@@ -528,7 +528,11 @@ describe('CmsisCommands', () => {
         );
     });
 
-    it.each(['launch', 'attach'] as const)('tracks only the selected compound members through %s and stop', async mode => {
+    it.each([
+        ['launch', CmsisCommands.stopRunCommandId, 'idle'],
+        ['attach', CmsisCommands.stopRunCommandId, 'idle'],
+        ['attach', CmsisCommands.detachDebugger, 'running'],
+    ] as const)('tracks only selected %s members through %s and restores %s', async (mode, commandId, finalState) => {
         const home = { name: 'home', uri: solutionManager.workspaceFolder } as vscode.WorkspaceFolder;
         const other = { name: 'other', uri: vscode.Uri.file('/other') } as vscode.WorkspaceFolder;
         const compound = { name: 'Both', configurations: ['Core A', { folder: other.name, name: 'Core B' }] };
@@ -555,7 +559,6 @@ describe('CmsisCommands', () => {
         onDidStartDebugSessionHandler(first);
         onDidStartDebugSessionHandler(second);
         expect(startMonitors).toHaveBeenCalledTimes(1);
-        const commandId = mode === 'launch' ? CmsisCommands.stopRunCommandId : CmsisCommands.detachDebugger;
         const registration = commandsProvider.registerCommand.mock.calls.find(([id]) => id === commandId);
         const descriptor = Object.getOwnPropertyDescriptor(vscode.tasks, 'taskExecutions');
         Object.defineProperty(vscode.tasks, 'taskExecutions', { configurable: true, value: [] });
@@ -576,7 +579,7 @@ describe('CmsisCommands', () => {
         expect(state).not.toHaveBeenCalled();
         onDidTerminateDebugSessionHandler(second);
         expect(stopMonitors).toHaveBeenCalledTimes(1);
-        expect(state.mock.calls).toEqual([[mode === 'launch' ? 'idle' : 'running']]);
+        expect(state.mock.calls).toEqual([[finalState]]);
     });
 
     it('handles session termination even after a configuration refresh clears the name', async () => {
