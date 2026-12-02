@@ -15,31 +15,34 @@
  */
 
 import * as vscode from 'vscode';
-import { BoardData, BoardId } from '../../data-manager/board-data';
+import { BoardData, BoardId, splitBoardId } from '../../data-manager/board-data';
 import { DataManager } from '../../data-manager/data-manager';
 import { DataSet } from '../../data-manager/dataset';
-import { DeviceData, DeviceId } from '../../data-manager/device-data';
+import { DeviceData, DeviceId, splitDeviceId } from '../../data-manager/device-data';
 import { DraftProjectData, DraftProjectFormat, DraftProjectSource, DraftProjectType } from '../../data-manager/draft-project-data';
 import { LazyPromise } from '@open-cmsis-pack/cmsis-common/lazy';
 import { TreeViewCategory, TreeViewItem } from '../common/components/tree-view';
 import { buildTreeViewCategories } from '../common/components/tree-view-builder';
-import { BoardHardwareOption, DeviceHardwareOption, HardwareInfo } from './cmsis-solution-types';
-import { DraftProjectDetails, HardwareLists } from './create-solution-dto';
+import { BoardHardwareOption, DeviceHardwareOption, HardwareInfo, rememberHardware } from './cmsis-solution-types';
+import { DraftProjectDetails, HardwareHistory, HardwareKeys, HardwareLists, SelectedHardware } from './create-solution-dto';
 import { SemVer } from 'semver';
 import { Optional } from '@open-cmsis-pack/cmsis-common/type-helper';
 
+const hardwareHistoryKey = 'createSolution.hardwareHistory';
 
 export class CreateSolutionData {
     private readonly targetTreeCache;
     private readonly deviceMap;
     private readonly boardMap;
+    private pendingHardwareSave = Promise.resolve();
     private draftProjects: DataSet<DraftProjectData> | undefined = undefined;
     private draftProjectsQueried: [Optional<BoardId>, Optional<DeviceId>] = [undefined, undefined];
 
     constructor(
-        private readonly context: vscode.ExtensionContext,
+        private readonly context: Pick<vscode.ExtensionContext, 'extensionUri' | 'globalState'>,
         private readonly asWebviewUri: (uri: vscode.Uri) => string,
         private readonly dataManager: DataManager,
+        private readonly getActiveTarget: () => { board?: string; device?: string } | undefined = () => undefined,
     ) {
         this.targetTreeCache = new LazyPromise(() => this.generateTargetTree());
         this.deviceMap = new LazyPromise(() => this.dataManager.getAllDevices());
@@ -53,8 +56,79 @@ export class CreateSolutionData {
         this.boardMap.reset();
     }
 
-    public async getTargets(): Promise<{ data: HardwareLists; errors: string[] }> {
-        return { data: await this.targetTreeCache, errors: this.dataManager.errors };
+    public async getTargets(): Promise<{ data: HardwareLists; errors: string[]; history: HardwareHistory }> {
+        return { data: await this.targetTreeCache, errors: this.dataManager.errors, history: await this.getHardwareHistory() };
+    }
+
+    private async getHardwareHistory(): Promise<HardwareHistory> {
+        await this.pendingHardwareSave;
+        return this.context.globalState.get<HardwareHistory>(hardwareHistoryKey) ?? [];
+    }
+
+    public saveHardwareSelection(selection: HardwareKeys): Promise<void> {
+        const save = this.pendingHardwareSave.then(async () => {
+            const state = this.context.globalState;
+            const previous = state.get<HardwareHistory>(hardwareHistoryKey) ?? [];
+            await state.update(hardwareHistoryKey, rememberHardware(previous, selection));
+        });
+        this.pendingHardwareSave = save.catch(() => undefined);
+        return save;
+    }
+
+    public async getHardwareDefaults(getConnectedBoard: () => Promise<string | undefined>): Promise<SelectedHardware> {
+        const target = this.getActiveTarget();
+        if (target) {
+            const boardKey = await this.findBoardKey(target.board);
+            if (boardKey) {
+                const { board } = await this.resolveHardware({ boardKey });
+                const deviceId = splitDeviceId(target.device);
+                const device = board?.mountedDevices.find(({ id }) =>
+                    deviceId && id.name === deviceId.name && (!deviceId.vendor || id.vendor === deviceId.vendor),
+                );
+                return { board, device };
+            }
+            return this.resolveHardware({ deviceKey: await this.findDeviceKey(target.device) });
+        }
+
+        for (const selection of await this.getHardwareHistory()) {
+            const hardware = await this.resolveHardware(selection);
+            if (hardware.board || hardware.device) {
+                return hardware;
+            }
+        }
+
+        return this.resolveHardware({ boardKey: await this.findBoardKey(await getConnectedBoard()) });
+    }
+
+    private async findBoardKey(reference?: string): Promise<string | undefined> {
+        const id = splitBoardId(reference);
+        if (!id) {
+            return undefined;
+        }
+        return (await this.boardMap).toArray().find(({ name, vendor, revision }) =>
+            name === id.name && (!id.vendor || vendor === id.vendor) && (!id.revision || revision === id.revision),
+        )?.id.key;
+    }
+
+    private async findDeviceKey(reference?: string): Promise<string | undefined> {
+        const id = splitDeviceId(reference);
+        if (!id) {
+            return undefined;
+        }
+        return (await this.deviceMap).toArray().find(({ name, vendor }) =>
+            name === id.name && (!id.vendor || vendor === id.vendor),
+        )?.id.key;
+    }
+
+    public async resolveHardware({ boardKey, deviceKey }: HardwareKeys): Promise<SelectedHardware> {
+        const boardData = boardKey ? (await this.boardMap).get(boardKey) : undefined;
+        if (boardData) {
+            const board = await this.createBoardOption(boardData);
+            return { board, device: board.mountedDevices.find(device => device.key === deviceKey) };
+        }
+
+        const device = deviceKey ? (await this.deviceMap).get(deviceKey) : undefined;
+        return device ? { device: await this.createDeviceOption(device) } : {};
     }
 
     private async generateTargetTree(): Promise<HardwareLists> {
@@ -91,66 +165,52 @@ export class CreateSolutionData {
         return { devices, boards };
     }
 
+    private async createDeviceOption(device: DeviceData): Promise<DeviceHardwareOption> {
+        const [pack, processors] = await Promise.all([device.pack, device.processors]);
+        return {
+            id: { name: device.name, vendor: device.vendor },
+            key: device.id.key,
+            pack: { name: pack?.name ?? '', vendor: pack?.vendor ?? '', version: pack?.version ?? '' },
+            processors: processors.map(p => ({ name: p.name, core: p.core, supportsTrustZone: p.trustzone === true })),
+        };
+    }
+
+    private async createBoardOption(board: BoardData): Promise<BoardHardwareOption> {
+        const [pack, deviceMap, devices] = await Promise.all([board.pack, this.deviceMap, board.devices]);
+        const mountedDevices = devices.map(id => deviceMap.get(id)).filter(device => device !== undefined);
+        return {
+            id: { vendor: board.vendor, name: board.name, revision: board.revision ?? '' },
+            key: board.id.key,
+            pack: { name: pack?.name ?? '', vendor: pack?.vendor ?? '', version: pack?.version ?? '' },
+            mountedDevices: await Promise.all(mountedDevices.map(device => this.createDeviceOption(device))),
+        };
+    }
+
     public async getBoardInfo(boardKey: string): Promise<HardwareInfo | undefined> {
-        const createDeviceInfo = async (device: DeviceData) : Promise<DeviceHardwareOption> => {
-            const pack = await device.pack;
-            const processors = await device.processors;
-            return {
-                id: { name: device.name, vendor: device.vendor },
-                key: device.id.key,
-                pack: { name: pack?.name ?? '', vendor: pack?.vendor ?? '', version: pack?.version ?? '' },
-                processors: processors.map(p => ({ name: p.name, core: p.core, supportsTrustZone: p.trustzone === true })),
-            };
-        };
-
-        const createBoardInfo = async (board: BoardData, mountedDevices: DeviceHardwareOption[]) : Promise<BoardHardwareOption> => {
-            const pack = await board.pack;
-            return {
-                id: { vendor: board.vendor, name: board.name, revision: board.revision ?? '' },
-                key: board.id.key,
-                pack: { name: pack?.name ?? '', vendor: pack?.vendor ?? '', version: pack?.version ?? '' },
-                mountedDevices,
-            };
-        };
-
         const boardData = (await this.boardMap).get(boardKey);
         if (boardData) {
-            const deviceMap = await this.deviceMap;
-            const devices = await boardData.devices;
-            const mountedDevices = devices.map(d => deviceMap.get(d))
-                .filter((d): d is DeviceData => !!d);
-            const memories = await mountedDevices.at(0)?.memories || [];
-            const resolvedDevices = await Promise.all(mountedDevices.map(d => createDeviceInfo(d)));
+            const boardInfo = await this.createBoardOption(boardData);
+            const firstDevice = boardInfo.mountedDevices[0];
+            const memories = (firstDevice && await (await this.deviceMap).get(firstDevice.key)?.memories) || [];
 
             return {
                 image: await this.getImage(await boardData?.image),
                 memoryInfo: Object.fromEntries(memories.map(m => [ m.name, { size: m.size, count: 1 } ])),
                 debugInterfacesList: await boardData.debugInterfaces,
-                boardInfo: await createBoardInfo(boardData, resolvedDevices),
+                boardInfo,
             };
         }
         return undefined;
     }
 
     public async getDeviceInfo(deviceKey: string): Promise<HardwareInfo | undefined> {
-        const createDeviceInfo = async (device: DeviceData) : Promise<DeviceHardwareOption> => {
-            const pack = await device.pack;
-            const processors = await device.processors;
-            return {
-                id: { name: device.name, vendor: device.vendor },
-                key: device.id.key,
-                pack: { name: pack?.name ?? '', vendor: pack?.vendor ?? '', version: pack?.version ?? '' },
-                processors: processors.map(p => ({ name: p.name, core: p.core, supportsTrustZone: p.trustzone === true })),
-            };
-        };
-
         const device = (await this.deviceMap).get(deviceKey);
         if (device) {
             return {
                 image: this.getImagePlaceholderPath(),
                 debugInterfacesList: [],
                 memoryInfo: Object.fromEntries((await device.memories).map(m => [ m.name, { size: m.size, count: 1 } ])),
-                deviceInfo: await createDeviceInfo(device),
+                deviceInfo: await this.createDeviceOption(device),
             };
         }
         return undefined;

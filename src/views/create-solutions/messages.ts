@@ -18,8 +18,11 @@ import { TreeViewCategory } from '../common/components/tree-view';
 import {
     CreateSolutionSubmission,
     DraftProjectDetails,
+    HardwareHistory,
     HardwareInfo,
+    HardwareKeys,
     HardwareLists,
+    SelectedHardware,
 } from './create-solution-dto';
 
 
@@ -54,7 +57,9 @@ export type RequestMessage
   | Request<'DATA_GET_DEFAULT_LOCATION'>
   | Request<'DATA_GET_BOARD_INFO'> & { boardKey: string }
   | Request<'DATA_GET_DEVICE_INFO'> & { deviceKey: string }
-  | Request<'DATA_GET_CONNECTED_DEVICE'>
+  | Request<'DATA_GET_HARDWARE_DEFAULTS'>
+  | Request<'DATA_SELECT_RECENT_HARDWARE'> & { selection: HardwareKeys }
+  | Request<'SAVE_HARDWARE_SELECTION'> & { selection: HardwareKeys }
   | Request<'GET_PLATFORM'>
   | Request<'DATA_GET_DATAMANAGER_APPS'> & { device?: string; board?: string; fromAllPackVersions?: boolean }
   | Request<'GET_STATE_USE_WEBSERVICES'>
@@ -84,10 +89,11 @@ export type Platform = 'ksc' | 'vscode';
 export type IncomingMessage
   = | { type: 'REQUEST_SUCCESSFUL'; requestType: RequestMessage['type']; requestId: RequestId }
   | { type: 'REQUEST_FAILED'; requestType: RequestMessage['type']; requestId: RequestId; errorMessage?: string; solutionConflict?: SolutionDirectoryConflict }
-  | { type: 'TARGET_DATA'; requestId: RequestId; data: HardwareLists; errors: string[] }
+  | { type: 'TARGET_DATA'; requestId: RequestId; data: HardwareLists; errors: string[]; history?: HardwareHistory }
   | { type: 'SOLUTION_LOCATION'; requestId: RequestId; data: { path: string } }
   | { type: 'HARDWARE_INFO'; requestId: RequestId; data: HardwareInfo }
-  | { type: 'CONNECTED_BOARD'; requestId: RequestId; data: { name: string } }
+  | { type: 'HARDWARE_DEFAULTS'; requestId: RequestId; data: SelectedHardware }
+  | { type: 'RECENT_HARDWARE'; requestId: RequestId; data: SelectedHardware }
   | { type: 'PLATFORM'; requestId: RequestId; data: { name: Platform } }
   | { type: 'DATAMANAGER_APPS_DATA'; requestId: RequestId; data: Array<TreeViewCategory<string>> }
   | { type: 'STATE_USE_WEBSERVICES'; requestId: RequestId; enabled: boolean }

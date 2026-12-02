@@ -71,7 +71,7 @@ describe('CreateSolutionViewModel', () => {
         expect(messageListener).toHaveBeenCalledWith(expect.objectContaining({ type: 'DATA_GET_DEFAULT_LOCATION' }));
     });
 
-    it('loads connected hardware after target data arrives', () => {
+    it('loads hardware defaults after target data arrives', () => {
         const targetsRequest = getLastRequest('DATA_GET_TARGETS');
         messageHandler.postWindowMessage({
             type: 'TARGET_DATA',
@@ -80,7 +80,39 @@ describe('CreateSolutionViewModel', () => {
             errors: [],
         });
 
-        expect(messageListener).toHaveBeenCalledWith(expect.objectContaining({ type: 'DATA_GET_CONNECTED_DEVICE' }));
+        expect(messageListener).toHaveBeenCalledWith(expect.objectContaining({ type: 'DATA_GET_HARDWARE_DEFAULTS' }));
+    });
+
+    it('keeps a recent choice when a startup default arrives late and saves the confirmed pair', () => {
+        const board = boardHardwareOptionFactory();
+        const device = board.mountedDevices[0];
+        messageHandler.postWindowMessage({
+            type: 'TARGET_DATA',
+            requestId: getLastRequest('DATA_GET_TARGETS').requestId,
+            data: { boards: [], devices: [] },
+            errors: [],
+            history: [{ boardKey: board.key, deviceKey: device.key }],
+        });
+        const defaults = getLastRequest('DATA_GET_HARDWARE_DEFAULTS');
+        viewModel.dispatch({ type: 'SELECT_RECENT_HARDWARE', selection: { boardKey: board.key } });
+        const recent = getLastRequest('DATA_SELECT_RECENT_HARDWARE');
+        messageHandler.postWindowMessage({ type: 'RECENT_HARDWARE', requestId: recent.requestId, data: { board } });
+        messageHandler.postWindowMessage({
+            type: 'HARDWARE_DEFAULTS',
+            requestId: defaults.requestId,
+            data: { device: deviceHardwareOptionFactory() },
+        });
+
+        expect(viewModel.getSnapshot().state.boardSelection.value).toBe(board);
+        expect(viewModel.getSnapshot().state.deviceSelection.value).toBe(device);
+        expect(getRequests('SAVE_HARDWARE_SELECTION').map(request => request.selection)).toEqual([
+            { boardKey: board.key, deviceKey: device.key },
+        ]);
+
+        viewModel.dispatch({ type: 'CLEAR_BOARD_SELECTION' });
+        expect(viewModel.getSnapshot().state.boardSelection.value).toBeUndefined();
+        expect(viewModel.getSnapshot().state.deviceSelection.value).toBeUndefined();
+        expect(getRequests('SAVE_HARDWARE_SELECTION')).toHaveLength(1);
     });
 
     it('loads compatible examples when hardware changes', () => {

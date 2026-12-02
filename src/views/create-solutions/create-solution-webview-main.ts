@@ -19,6 +19,7 @@ import * as vscode from 'vscode';
 import { DataManager } from '../../data-manager/data-manager';
 import * as manifest from '../../manifest';
 import { SolutionCreator } from '../../solutions/solution-creator';
+import { SolutionManager } from '../../solutions/solution-manager';
 import { CommandsProvider } from '../../vscode-api/commands-provider';
 import { MessageProvider } from '../../vscode-api/message-provider';
 import { WorkspaceFoldersProvider } from '../../vscode-api/workspace-folders-provider';
@@ -51,6 +52,7 @@ export class CreateSolutionWebviewMain {
         messageProvider: MessageProvider,
         commandsProvider: CommandsProvider,
         workspaceFoldersProvider: WorkspaceFoldersProvider,
+        solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState'> | undefined,
         webviewManager?: WebviewManager<Messages.IncomingMessage, Messages.OutgoingMessage>,
         controller?: CreateSolutionController,
         dataModel?: CreateSolutionData,
@@ -64,6 +66,17 @@ export class CreateSolutionWebviewMain {
             context,
             this.webviewManager.asWebviewUri.bind(this.webviewManager),
             dataManager,
+            () => {
+                if (solutionManager?.loadState.loaded) {
+                    const solution = solutionManager.getCsolution();
+                    const target = solution?.getActiveTargetTypeWrap();
+                    return {
+                        board: target?.board || solution?.getCbuildValue('board'),
+                        device: target?.device || solution?.getCbuildValue('device'),
+                    };
+                }
+                return undefined;
+            },
         );
         this.controller = controller ?? new CreateSolutionController(
             this.dataModel,

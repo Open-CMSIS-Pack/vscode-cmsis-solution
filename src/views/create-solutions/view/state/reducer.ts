@@ -16,8 +16,8 @@
 
 import { AsyncStatus } from '../../../async-status';
 import { TreeViewCategory } from '../../../common/components/tree-view';
-import { BoardHardwareOption, compareBoardId, compareDeviceId, DeviceHardwareOption, HardwareInfo, NewProject, Trustzone } from '../../cmsis-solution-types';
-import { DraftProjectDetails, DraftProjectSelection, HardwareLists } from '../../create-solution-dto';
+import { BoardHardwareOption, DeviceHardwareOption, HardwareInfo, NewProject, Trustzone } from '../../cmsis-solution-types';
+import { DraftProjectDetails, DraftProjectSelection, HardwareHistory, HardwareKeys, HardwareLists } from '../../create-solution-dto';
 import * as Messages from '../../messages';
 import { FieldAndInteraction, hadInteraction } from './field-and-interaction';
 import { createProjectsForTemplateAndHardware, CSolutionTemplate, hardwareTemplateOptions } from './templates';
@@ -48,6 +48,7 @@ export type CreateSolutionState = {
     deviceTreeViewSearch: string;
     examplesTreeViewSearch: string;
     hardwareLists: AsyncStatus<HardwareLists>;
+    hardwareHistory: HardwareHistory;
     hardwareInfo: HardwareInfo | undefined;
     projects: FieldAndInteraction<NewProject>[];
     datamanagerApps: Array<TreeViewCategory<string>>;
@@ -61,7 +62,6 @@ export type CreateSolutionState = {
     solutionFolder: FieldAndInteraction<string>;
     solutionExists: AsyncStatus<Messages.SolutionDirectoryConflict | null>;
     targetType: FieldAndInteraction<string>;
-    connectedBoard: string;
     platform: Messages.Platform;
     webServicesEnabled: boolean;
     selectedDraftProjectId: string;
@@ -74,6 +74,7 @@ export const initialState: CreateSolutionState = {
     createProgress: 'idle',
     compiler: '',
     hardwareLists: { type: 'loading' },
+    hardwareHistory: [],
     initGit: true,
     showOpenDialog: false,
     boardTreeViewSearch: '',
@@ -92,7 +93,6 @@ export const initialState: CreateSolutionState = {
     solutionExists: { type: 'loaded', result: null },
     hardwareInfo: undefined,
     targetType: { value: '', hadInteraction: false },
-    connectedBoard: '',
     platform: 'ksc',
     webServicesEnabled: false,
     selectedDraftProjectId: '',
@@ -115,8 +115,10 @@ export type CreateSolutionAction
     | { type: 'SET_BOARD_SELECTION', boardSelection: BoardHardwareOption }
     | { type: 'CLEAR_BOARD_SELECTION' }
     | { type: 'SET_DEVICE_SELECTION', deviceSelection: DeviceHardwareOption }
-    | { type: 'SET_BOARD_PREVIEW', boardPreview: BoardHardwareOption }
-    | { type: 'SET_DEVICE_PREVIEW', devicePreview: DeviceHardwareOption }
+    | { type: 'CLEAR_DEVICE_SELECTION' }
+    | { type: 'SELECT_RECENT_HARDWARE', selection: HardwareKeys }
+    | { type: 'SET_BOARD_PREVIEW', boardPreview: BoardHardwareOption | undefined }
+    | { type: 'SET_DEVICE_PREVIEW', devicePreview: DeviceHardwareOption | undefined }
     | { type: 'INCOMING_MESSAGE', message: Messages.IncomingMessage }
     | { type: 'START_SOLUTION_EXISTS_CHECK' }
     | { type: 'END_SOLUTION_EXISTS_CHECK', result: Messages.SolutionDirectoryConflict | null }
@@ -163,6 +165,7 @@ export const incomingMessageReducer = (state: CreateSolutionState, message: Mess
             return {
                 ...state,
                 hardwareLists: { type: 'loaded', result: { boards: message.data.boards, devices: message.data.devices } },
+                hardwareHistory: message.history ?? state.hardwareHistory,
                 servicesErrors: message.errors,
             };
         case 'HARDWARE_INFO':
@@ -177,32 +180,14 @@ export const incomingMessageReducer = (state: CreateSolutionState, message: Mess
             };
         case 'REQUEST_SUCCESSFUL':
         case 'REQUEST_FAILED':
+        case 'RECENT_HARDWARE':
             return state;
-        case 'CONNECTED_BOARD': {
-            let boardSelection: BoardHardwareOption | undefined = undefined;
-            let deviceSelection: DeviceHardwareOption | undefined = undefined;
-            const connectedBoard = message.data.name;
-            if (state.hardwareLists.type === 'loaded') {
-                for (const board of state.hardwareLists.result.boards) {
-                    for (const item of board.items) {
-                        if (item.value.id.name === connectedBoard) {
-                            boardSelection = item.value;
-                            deviceSelection = item.value.mountedDevices[0];
-                        }
-                    }
-                }
+        case 'HARDWARE_DEFAULTS': {
+            const { board, device } = message.data;
+            if (board) {
+                return selectBoard(state, board, device?.key);
             }
-            return {
-                ...state,
-                connectedBoard,
-                boardSelection: { value: boardSelection, hadInteraction: !!boardSelection },
-                deviceSelection: { value: deviceSelection, hadInteraction: !!deviceSelection },
-                ...(state.boardSelection.value?.key !== boardSelection?.key || state.deviceSelection.value?.key !== deviceSelection?.key ? {
-                    datamanagerApps: [],
-                    selectedDraftProjectId: '',
-                    showWebAndUvExamples: { value: false, hadInteraction: false },
-                } : {}),
-            };
+            return device ? selectDevice(state, device) : state;
         }
         case 'PLATFORM':
             return {
@@ -314,23 +299,28 @@ export const alignTemplate = (currentTemplate: DraftProject | undefined, deviceS
     return { value: newTemplate, hadInteraction: true };
 };
 
-const selectBoard = (state: CreateSolutionState, boardSelection: BoardHardwareOption | undefined): CreateSolutionState => {
-    const newState: CreateSolutionState = {
-        ...state,
-        boardSelection: hadInteraction(boardSelection),
-        boardPreview: boardSelection,
-        deviceSelection: { hadInteraction: false, value: undefined },
-        targetType: { hadInteraction: false, value: '' },
-        selectedTemplate: { hadInteraction: false, value: undefined },
-        selectedDraftProjectId: '',
-        projects: [],
-        datamanagerApps: [],
-        solutionFolder: { hadInteraction: false, value: '' },
-    };
+const clearDevice = (state: CreateSolutionState): CreateSolutionState => ({
+    ...state,
+    deviceSelection: { hadInteraction: false, value: undefined },
+    devicePreview: undefined,
+    targetType: { hadInteraction: false, value: '' },
+    selectedTemplate: { hadInteraction: false, value: undefined },
+    selectedDraftProjectId: '',
+    projects: [],
+    datamanagerApps: [],
+    solutionFolder: { hadInteraction: false, value: '' },
+    showWebAndUvExamples: { value: false, hadInteraction: false },
+});
 
-    const selectedState = boardSelection?.mountedDevices.length === 1
-        ? selectDevice(newState, boardSelection.mountedDevices[0])
-        : newState;
+const selectBoard = (state: CreateSolutionState, boardSelection: BoardHardwareOption | undefined, configuredDeviceKey?: string): CreateSolutionState => {
+    const pairedDeviceKey = boardSelection && state.hardwareHistory.find(hardware => hardware.boardKey === boardSelection.key)?.deviceKey;
+    const preferredDeviceKey = configuredDeviceKey
+        ?? (state.boardSelection.value?.key === boardSelection?.key ? state.deviceSelection.value?.key : undefined)
+        ?? pairedDeviceKey;
+    const mountedDevice = boardSelection?.mountedDevices.find(device => device.key === preferredDeviceKey)
+        ?? boardSelection?.mountedDevices[0];
+    const newState = clearDevice({ ...state, boardSelection: hadInteraction(boardSelection), boardPreview: boardSelection });
+    const selectedState = mountedDevice ? selectDevice(newState, mountedDevice) : newState;
     const hardwareChanged = state.boardSelection.value?.key !== selectedState.boardSelection.value?.key
         || state.deviceSelection.value?.key !== selectedState.deviceSelection.value?.key;
     return {
@@ -428,13 +418,20 @@ export const createSolutionReducer = (state: CreateSolutionState, action: Create
         case 'CLEAR_BOARD_SELECTION':
             return selectBoard(state, undefined);
         case 'SET_DEVICE_SELECTION':
+            if (state.boardSelection.value && !state.boardSelection.value.mountedDevices.some(device => device.key === action.deviceSelection.key)) {
+                return state;
+            }
             return selectDevice(state, action.deviceSelection);
+        case 'CLEAR_DEVICE_SELECTION':
+            return clearDevice(state);
+        case 'SELECT_RECENT_HARDWARE':
+            return state;
         case 'SET_BOARD_PREVIEW': {
-            const hasChanged = !state.boardPreview || !compareBoardId(state.boardPreview.id)(action.boardPreview.id);
+            const hasChanged = state.boardPreview?.key !== action.boardPreview?.key;
             return { ...state, boardPreview: action.boardPreview, hardwareInfo: hasChanged ? undefined : state.hardwareInfo  };
         }
         case 'SET_DEVICE_PREVIEW': {
-            const hasChanged = !state.devicePreview || !compareDeviceId(state.devicePreview.id)(action.devicePreview.id);
+            const hasChanged = state.devicePreview?.key !== action.devicePreview?.key;
             return { ...state, devicePreview: action.devicePreview, hardwareInfo: hasChanged ? undefined : state.hardwareInfo };
         }
         case 'SET_SOLUTION_LOCATION':

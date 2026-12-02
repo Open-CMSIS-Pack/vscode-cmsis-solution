@@ -19,7 +19,7 @@ import { serialisePackId } from '../../../packs/pack-id';
 import { serialiseBoardIdWithoutVendor, serialiseDeviceWithoutVendor } from '../../../solutions/solution-serialisers';
 import { TreeViewCategory, TreeViewItem } from '../../common/components/tree-view';
 import { MessageHandler } from '../../message-handler';
-import { NewProject, Trustzone, validTrustZone } from '../cmsis-solution-types';
+import { NewProject, rememberHardware, Trustzone, validTrustZone } from '../cmsis-solution-types';
 import { PackRequirement, TargetType } from '../create-solution-dto';
 import { addRequestId, IncomingMessage, OutgoingMessage, RequestMessage, RequestMessagePayload, SolutionDirectoryConflict } from '../messages';
 import { FieldAndInteraction } from './state/field-and-interaction';
@@ -31,11 +31,12 @@ const MESSAGE_TIMEOUT = 10000;
 const TEMPLATE_PREFIX = 'template::';
 
 type ResponseChannel =
-    | 'connectedDevice'
     | 'draftProject'
     | 'draftProjects'
+    | 'hardwareDefaults'
     | 'hardwareInfo'
     | 'platform'
+    | 'recentHardware'
     | 'solutionLocation'
     | 'targets'
     | 'webServices';
@@ -87,6 +88,7 @@ export class CreateSolutionViewModel {
     private lastExistenceQuery = '';
     private latestExistenceRequestId = '';
     private dropdownOpen = false;
+    private hasSelectedHardware = false;
 
     public constructor(
         private readonly messageHandler: MessageHandler<IncomingMessage, OutgoingMessage>,
@@ -175,13 +177,34 @@ export class CreateSolutionViewModel {
     }
 
     public dispatch = (action: CreateSolutionAction): void => {
+        const confirmedSelection = action.type === 'SET_BOARD_SELECTION' || action.type === 'SET_DEVICE_SELECTION';
+        if (confirmedSelection || action.type === 'SELECT_RECENT_HARDWARE'
+            || action.type === 'CLEAR_BOARD_SELECTION' || action.type === 'CLEAR_DEVICE_SELECTION') {
+            this.hasSelectedHardware = true;
+            this.latestRequestByChannel.delete('hardwareDefaults');
+            this.latestRequestByChannel.delete('recentHardware');
+        }
+        if (action.type === 'SELECT_RECENT_HARDWARE') {
+            this.request({ type: 'DATA_SELECT_RECENT_HARDWARE', selection: action.selection });
+            return;
+        }
+
         const previousState = this.state;
         const nextState = createSolutionReducer(this.state, action);
         if (nextState !== this.state) {
             if (previousState.selectedDraftProjectId && !nextState.selectedDraftProjectId) {
                 this.latestRequestByChannel.delete('draftProject');
             }
-            this.state = nextState;
+            if (confirmedSelection) {
+                const selection = {
+                    boardKey: nextState.boardSelection.value?.key,
+                    deviceKey: nextState.deviceSelection.value?.key,
+                };
+                this.state = { ...nextState, hardwareHistory: rememberHardware(nextState.hardwareHistory, selection) };
+                this.request({ type: 'SAVE_HARDWARE_SELECTION', selection });
+            } else {
+                this.state = nextState;
+            }
             this.snapshot = this.createSnapshot();
             this.listeners.forEach(listener => listener());
             this.requestDependentData(previousState, action);
@@ -307,6 +330,15 @@ export class CreateSolutionViewModel {
         if (channel && this.latestRequestByChannel.get(channel) !== message.requestId) {
             return;
         }
+        if (message.type === 'RECENT_HARDWARE') {
+            const { board, device } = message.data;
+            if (board) {
+                this.dispatch({ type: 'SET_BOARD_SELECTION', boardSelection: board });
+            } else if (device) {
+                this.dispatch({ type: 'SET_DEVICE_SELECTION', deviceSelection: device });
+            }
+            return;
+        }
         this.dispatch({ type: 'INCOMING_MESSAGE', message });
     };
 
@@ -359,19 +391,21 @@ export class CreateSolutionViewModel {
                     device,
                     fromAllPackVersions: this.state.fromAllPackVersions,
                 });
+            } else {
+                this.latestRequestByChannel.delete('draftProjects');
             }
         }
 
-        if (previousState.hardwareLists.type !== 'loaded' && this.state.hardwareLists.type === 'loaded') {
-            this.request({ type: 'DATA_GET_CONNECTED_DEVICE' });
+        if (!this.hasSelectedHardware && previousState.hardwareLists.type !== 'loaded' && this.state.hardwareLists.type === 'loaded') {
+            this.request({ type: 'DATA_GET_HARDWARE_DEFAULTS' });
         }
         if (previousState.selectedDraftProjectId !== this.state.selectedDraftProjectId
             && this.state.selectedDraftProjectId) {
             this.request({ type: 'DATA_GET_DRAFTPROJECT_INFO', id: this.state.selectedDraftProjectId });
         }
-        if (action.type === 'SET_BOARD_PREVIEW') {
+        if (action.type === 'SET_BOARD_PREVIEW' && action.boardPreview) {
             this.request({ type: 'DATA_GET_BOARD_INFO', boardKey: action.boardPreview.key });
-        } else if (action.type === 'SET_DEVICE_PREVIEW') {
+        } else if (action.type === 'SET_DEVICE_PREVIEW' && action.devicePreview) {
             this.request({ type: 'DATA_GET_DEVICE_INFO', deviceKey: action.devicePreview.key });
         }
     }
@@ -402,7 +436,8 @@ export class CreateSolutionViewModel {
             case 'DATA_GET_DEFAULT_LOCATION': return 'solutionLocation';
             case 'DATA_GET_BOARD_INFO':
             case 'DATA_GET_DEVICE_INFO': return 'hardwareInfo';
-            case 'DATA_GET_CONNECTED_DEVICE': return 'connectedDevice';
+            case 'DATA_GET_HARDWARE_DEFAULTS': return 'hardwareDefaults';
+            case 'DATA_SELECT_RECENT_HARDWARE': return 'recentHardware';
             case 'GET_PLATFORM': return 'platform';
             case 'DATA_GET_DATAMANAGER_APPS': return 'draftProjects';
             case 'GET_STATE_USE_WEBSERVICES': return 'webServices';
@@ -416,7 +451,8 @@ export class CreateSolutionViewModel {
             case 'TARGET_DATA': return 'targets';
             case 'SOLUTION_LOCATION': return 'solutionLocation';
             case 'HARDWARE_INFO': return 'hardwareInfo';
-            case 'CONNECTED_BOARD': return 'connectedDevice';
+            case 'HARDWARE_DEFAULTS': return 'hardwareDefaults';
+            case 'RECENT_HARDWARE': return 'recentHardware';
             case 'PLATFORM': return 'platform';
             case 'DATAMANAGER_APPS_DATA': return 'draftProjects';
             case 'STATE_USE_WEBSERVICES': return 'webServices';

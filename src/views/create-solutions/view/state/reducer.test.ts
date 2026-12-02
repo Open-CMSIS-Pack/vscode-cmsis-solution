@@ -282,21 +282,22 @@ describe('createSolutionReducer', () => {
             expect(reloaded.showWebAndUvExamples).toEqual({ value: true, hadInteraction: false });
         });
 
-        it('updates board selection value and tracks the user interaction for multi device boards', () => {
+        it('selects the first mounted device when a multi-device board has no prior selection', () => {
             const input: CreateSolutionState = {
                 ...initialState,
                 selectedTemplate: { value: { type: 'template', value: blankTemplate }, hadInteraction: true },
                 boardSelection: { value: undefined, hadInteraction: false },
             };
 
-            const boardSelection = boardHardwareOptionFactory({ mountedDevices: [deviceHardwareOptionFactory(), deviceHardwareOptionFactory()] });
+            const firstDevice = deviceHardwareOptionFactory();
+            const boardSelection = boardHardwareOptionFactory({ mountedDevices: [firstDevice, deviceHardwareOptionFactory()] });
 
             const output = createSolutionReducer(input, { type: 'SET_BOARD_SELECTION', boardSelection });
 
             expect(output.boardSelection).toEqual({ value: boardSelection, hadInteraction: true });
             expect(output.boardPreview).toEqual(boardSelection);
-            expect(output.deviceSelection).toEqual({ value: undefined, hadInteraction: false });
-            expect(output.targetType).toEqual({ value: '', hadInteraction: false });
+            expect(output.deviceSelection).toEqual(hadInteraction(firstDevice));
+            expect(output.targetType.value).toBe(firstDevice.id.name);
             expect(output.projects).toEqual([]);
             checkValuesUnmodified(['boardSelection', 'boardPreview', 'deviceSelection', 'devicePreview', 'targetType', 'selectedTemplate'], input, output);
         });
@@ -337,6 +338,28 @@ describe('createSolutionReducer', () => {
     });
 
     describe('SET_DEVICE_SELECTION', () => {
+        it('keeps the board on a mounted-device change and rejects a standalone device until the board is cleared', () => {
+            const first = deviceHardwareOptionFactory();
+            const second = deviceHardwareOptionFactory();
+            const standalone = deviceHardwareOptionFactory();
+            const board = boardHardwareOptionFactory({ mountedDevices: [first, second] });
+            const input: CreateSolutionState = {
+                ...initialState,
+                boardSelection: hadInteraction(board),
+                deviceSelection: hadInteraction(first),
+            };
+
+            const switched = createSolutionReducer(input, { type: 'SET_DEVICE_SELECTION', deviceSelection: second });
+            expect(switched.deviceSelection.value).toBe(second);
+            expect(switched.boardSelection.value).toBe(board);
+            expect(createSolutionReducer(switched, { type: 'SET_DEVICE_SELECTION', deviceSelection: standalone })).toBe(switched);
+
+            const cleared = createSolutionReducer(switched, { type: 'CLEAR_BOARD_SELECTION' });
+            const standaloneState = createSolutionReducer(cleared, { type: 'SET_DEVICE_SELECTION', deviceSelection: standalone });
+            expect(standaloneState.deviceSelection.value).toBe(standalone);
+            expect(standaloneState.boardSelection.value).toBeUndefined();
+        });
+
         it('updates the stored value and tracks the user interaction, and updates the projects list if a template is selected', () => {
             const input: CreateSolutionState = {
                 ...initialState,

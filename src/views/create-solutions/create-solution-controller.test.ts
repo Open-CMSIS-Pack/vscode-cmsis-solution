@@ -206,9 +206,9 @@ describe('CreateSolutionController', () => {
 
         expect(settled).toBe(false);
 
-        resolveTargets({ data: { boards: [], devices: [] }, errors: ['data error'] });
+        resolveTargets({ data: { boards: [], devices: [] }, errors: ['data error'], history: [] });
         await expect(responsesPending).resolves.toEqual([
-            { type: 'TARGET_DATA', requestId, data: { boards: [], devices: [] }, errors: ['data error'] },
+            { type: 'TARGET_DATA', requestId, data: { boards: [], devices: [] }, errors: ['data error'], history: [] },
             { type: 'REQUEST_SUCCESSFUL', requestType: 'DATA_GET_TARGETS', requestId },
         ]);
     });
