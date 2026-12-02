@@ -29,6 +29,7 @@ import { MIN_TOOLBOX_VERSION } from '../manifest';
 import { Optional } from '@open-cmsis-pack/cmsis-common/type-helper';
 import { CsolutionService } from '../json-rpc/csolution-rpc-client';
 import type * as rpc from '../json-rpc/csolution-rpc-client';
+import type { Environment, EnvironmentManager } from '../desktop/env-manager';
 
 type RpcMethod = 'ConvertSolution' | 'ListMissingPacks' | 'DiscoverLayers' | 'GetLogMessages' | 'Shutdown' | 'LoadPacks';
 type ToolboxTool = 'csolution' | 'cbuild' | 'cpackget';
@@ -117,6 +118,7 @@ export class CmsisToolboxManagerImpl implements CmsisToolboxManager {
         private readonly processManager: ProcessManager,
         private readonly handleBuildEnoent: HandleBuildEnoent,
         private readonly csolutionService: CsolutionService,
+        private readonly environmentManager: EnvironmentManager,
     ) {
     }
 
@@ -172,9 +174,19 @@ export class CmsisToolboxManagerImpl implements CmsisToolboxManager {
         // dequeue
         this.toolboxQueue.shift();
         try {
+            // Wait (bounded) for tool activation so lookup, version probe, and run see the activated PATH.
+            const resolvedEnvironment = await this.resolveActivatedEnvironment(cancellationToken);
+            if (resolvedEnvironment === undefined) {
+                msg = `🟥 Cancelled: ${tool} while waiting for tool activation\r\n`;
+                console.log(msg);
+                onOutput(msg);
+                return [130, tool];
+            }
+            const resolvedPath = this.findPathVariable(resolvedEnvironment.vars);
             // Check tool version
             const toolCmd = (useEmbeddedToolbox ? this.embeddedTool(tool) : undefined)
-                ?? (await which(tool, { nothrow: true })) ?? tool;
+                ?? (await which(tool, { nothrow: true, ...(resolvedPath !== undefined ? { path: resolvedPath } : {}) }))
+                ?? tool;
             if (MIN_TOOL_VERSIONS[tool]) {
                 let versionOutput = '';
                 const [versionMsg, versionReturnCode] = await this.runCmd(
@@ -239,7 +251,8 @@ export class CmsisToolboxManagerImpl implements CmsisToolboxManager {
         usePty?: boolean,
         filterOutput?: boolean,
     ) : Promise<[string, number]> {
-        const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? './';
+        const cwd = this.environmentManager.activeScope?.fsPath
+            ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? './';
         let returnCode;
         let msg = '';
         try {
@@ -410,5 +423,32 @@ export class CmsisToolboxManagerImpl implements CmsisToolboxManager {
             }
         }
         return undefined;
+    }
+
+    /** Resolves the activated environment, or undefined when cancelled while waiting. */
+    private async resolveActivatedEnvironment(cancellationToken?: CancellationToken): Promise<Environment | undefined> {
+        if (cancellationToken?.isCancellationRequested) {
+            return undefined;
+        }
+        const resolved = this.environmentManager.resolveEnvironment();
+        if (!cancellationToken) {
+            return resolved;
+        }
+        let cancellation: { dispose(): void } | undefined;
+        try {
+            return await Promise.race([
+                resolved,
+                new Promise<undefined>(resolve => {
+                    cancellation = cancellationToken.onCancellationRequested(() => resolve(undefined));
+                }),
+            ]);
+        } finally {
+            cancellation?.dispose();
+        }
+    }
+
+    private findPathVariable(vars: NodeJS.ProcessEnv): string | undefined {
+        const pathKey = Object.keys(vars).find(key => key.toLowerCase() === 'path');
+        return pathKey ? vars[pathKey] : undefined;
     }
 }

@@ -10,7 +10,6 @@ import * as childProcess from 'node:child_process';
 import * as jsonrpc from 'vscode-jsonrpc/node';
 import * as vscode from 'vscode';
 import { CsolutionService } from './csolution-rpc-client';
-import { VcpkgManager } from '../vcpkg/vcpkg-manager';
 import { Environment, EnvironmentManager } from '../desktop/env-manager';
 import { CommandsProvider } from '../vscode-api/commands-provider';
 import { SolutionEventHub } from '../solutions/solution-event-hub';
@@ -177,7 +176,8 @@ describe('csolution-rpc-client', () => {
     function createService(envManager?: EnvironmentManager, commandsProvider?: AnyService): AnyService {
         // `constructor(...)` wrapper shape is repo-specific; treat as constructible in tests.
         const mockEnvManager = envManager ?? ({
-            augmentEnv: jest.fn().mockReturnValue(new Environment({}))
+            augmentEnv: jest.fn().mockReturnValue(new Environment({})),
+            resolveEnvironment: jest.fn().mockResolvedValue(new Environment({})),
         } as unknown as EnvironmentManager);
         const mockCommandsProvider = commandsProvider ?? ({
             executeCommand: jest.fn().mockResolvedValue(undefined),
@@ -224,6 +224,39 @@ describe('csolution-rpc-client', () => {
             expect(release).toHaveBeenCalledTimes(1);
         });
 
+        it('resolves the environment only when launching (after acquiring mutex)', async () => {
+            const order: string[] = [];
+            const environmentManager = {
+                augmentEnv: jest.fn().mockReturnValue(new Environment({})),
+                resolveEnvironment: jest.fn(async () => {
+                    order.push('resolve');
+                    return new Environment({ RESOLVED: '1' });
+                }),
+            } as unknown as EnvironmentManager;
+            service = createService(environmentManager);
+
+            const release = jest.fn();
+            service.mutex = {
+                acquire: jest.fn(async () => {
+                    order.push('acquire');
+                    return release;
+                }),
+            };
+            const sendRequest = jest.fn().mockResolvedValue({ ok: true });
+            const launch = jest.spyOn(service as any, 'launch').mockImplementation(async () => {
+                order.push('launch');
+                service.child = { pid: 123 } as any;
+                service.connection = { sendRequest };
+                return true;
+            });
+
+            await service.transceive('m', { x: 1 });
+
+            // Acquire mutex first, then resolve env, then launch
+            expect(order).toEqual(['acquire', 'resolve', 'launch']);
+            expect(launch).toHaveBeenCalledWith(expect.objectContaining({ RESOLVED: '1' }));
+        });
+
         it('calls launch() when no child is running, then sends request with params', async () => {
             const release = jest.fn();
             service.mutex = { acquire: jest.fn().mockResolvedValue(release) };
@@ -249,6 +282,13 @@ describe('csolution-rpc-client', () => {
         });
 
         it('does not call launch() when child is already running, and sends request with params', async () => {
+            const resolveEnvironmentSpy = jest.fn().mockResolvedValue(new Environment({}));
+            const environmentManager = {
+                augmentEnv: jest.fn().mockReturnValue(new Environment({})),
+                resolveEnvironment: resolveEnvironmentSpy,
+            } as unknown as EnvironmentManager;
+            service = createService(environmentManager);
+
             const release = jest.fn();
             service.mutex = { acquire: jest.fn().mockResolvedValue(release) };
 
@@ -261,6 +301,8 @@ describe('csolution-rpc-client', () => {
             const result = await service.transceive('m', { x: 1 });
 
             expect(launch).not.toHaveBeenCalled();
+            // Key: resolveEnvironment should not be called when daemon already exists
+            expect(resolveEnvironmentSpy).not.toHaveBeenCalled();
             expect(sendRequest).toHaveBeenCalledTimes(1);
             expect(sendRequest).toHaveBeenCalledWith('m', { x: 1 });
             expect(result).toEqual({ ok: true });
@@ -856,13 +898,13 @@ describe('csolution-rpc-client', () => {
         let existsSyncMock: jest.SpyInstance;
         let statSyncMock: jest.SpyInstance;
         let createMessageConnectionMock: jest.Mock;
-        let awaitActivationMock: jest.SpyInstance;
 
         beforeEach(() => {
             jest.clearAllMocks();
 
             environmentManager = {
                 augmentEnv: jest.fn().mockReturnValue(new Environment({})),
+                resolveEnvironment: jest.fn().mockResolvedValue(new Environment({})),
             } as unknown as EnvironmentManager;
 
             spawnMock = childProcess.spawn as unknown as jest.Mock;
@@ -875,8 +917,6 @@ describe('csolution-rpc-client', () => {
             createMessageConnectionMock = jsonrpc.createMessageConnection as unknown as jest.Mock;
             createMessageConnectionMock.mockReset();
             createMessageConnectionMock.mockImplementation(jest.fn() as any);
-
-            awaitActivationMock = jest.spyOn(VcpkgManager.instance, 'awaitActivation').mockResolvedValue(undefined);
 
             // Default workspace folder used for cwd in spawn options.
             (vscode.workspace as any).workspaceFolders = [{ uri: { fsPath: '/ws' } }];
@@ -914,9 +954,7 @@ describe('csolution-rpc-client', () => {
         }
 
         it('spawns csolution from CMSIS Toolbox installation directory when present and wires up the json-rpc connection', async () => {
-            environmentManager = {
-                augmentEnv: jest.fn().mockReturnValue(new Environment({ CSOLUTION_ARGS: 'a, b' })),
-            } as unknown as EnvironmentManager;
+            const launchEnv = new Environment({ CSOLUTION_ARGS: 'a, b' }).vars;
 
             const service = createService(environmentManager);
 
@@ -942,13 +980,10 @@ describe('csolution-rpc-client', () => {
             const connection = makeConnection();
             createMessageConnectionMock.mockReturnValue(connection);
 
-            await expect((service as any).launch()).resolves.toBe(true);
+            await expect((service as any).launch(launchEnv)).resolves.toBe(true);
 
             const expectedBin = path.resolve(cmsisToolboxBin, binaryName);
             expect(service.getCsolutionBin()).toBe(expectedBin);
-
-            expect(awaitActivationMock).toHaveBeenCalledTimes(1);
-            expect(environmentManager.augmentEnv).toHaveBeenCalledTimes(1);
 
             expect(spawnMock).toHaveBeenCalledTimes(1);
             const spawnCall = spawnMock.mock.calls[0];
@@ -972,12 +1007,10 @@ describe('csolution-rpc-client', () => {
         });
 
         it('uses CMSIS_SOLUTION_TOOLBOX when set (overrides CMSIS Toolbox path)', async () => {
-            environmentManager = {
-                augmentEnv: jest.fn().mockReturnValue(new Environment({
-                    CMSIS_SOLUTION_TOOLBOX: path.join(mockExtensionPath, 'custom'),
-                    CSOLUTION_ARGS: 'x'
-                })),
-            } as unknown as EnvironmentManager;
+            const launchEnv = new Environment({
+                CMSIS_SOLUTION_TOOLBOX: path.join(mockExtensionPath, 'custom'),
+                CSOLUTION_ARGS: 'x'
+            }).vars;
 
             const service = createService(environmentManager);
 
@@ -990,7 +1023,7 @@ describe('csolution-rpc-client', () => {
             const connection = makeConnection();
             createMessageConnectionMock.mockReturnValue(connection);
 
-            await expect((service as any).launch()).resolves.toBe(true);
+            await expect((service as any).launch(launchEnv)).resolves.toBe(true);
 
             const expectedBin = path.resolve(path.join(mockExtensionPath, 'custom', 'bin'), binaryNameForPlatform());
             expect(service.getCsolutionBin()).toBe(expectedBin);
@@ -1000,13 +1033,11 @@ describe('csolution-rpc-client', () => {
             expect(spawnMock.mock.calls[0][1]).toEqual(['rpc', '--content-length', 'x']);
         });
 
-        it('waits for activation before using csolution from PATH', async () => {
-            environmentManager = {
-                augmentEnv: jest.fn().mockReturnValue(new Environment({
-                    PATH: '/after-activation',
-                    CSOLUTION_ARGS: 'after',
-                })),
-            } as unknown as EnvironmentManager;
+        it('falls back to csolution from PATH when the toolbox binary is missing', async () => {
+            const launchEnv = new Environment({
+                PATH: '/after-activation',
+                CSOLUTION_ARGS: 'after',
+            }).vars;
 
             const service = createService(environmentManager);
 
@@ -1019,13 +1050,9 @@ describe('csolution-rpc-client', () => {
             const connection = makeConnection();
             createMessageConnectionMock.mockReturnValue(connection);
 
-            await expect((service as any).launch()).resolves.toBe(true);
+            await expect((service as any).launch(launchEnv)).resolves.toBe(true);
 
             expect(service.getCsolutionBin()).toBe('csolution');
-            expect(awaitActivationMock).toHaveBeenCalledTimes(1);
-            expect(environmentManager.augmentEnv).toHaveBeenCalledTimes(1);
-            expect(awaitActivationMock.mock.invocationCallOrder[0])
-                .toBeLessThan((environmentManager.augmentEnv as jest.Mock).mock.invocationCallOrder[0]);
             expect(spawnMock).toHaveBeenCalledTimes(1);
             expect(spawnMock.mock.calls[0][0]).toBe('csolution');
             expect(spawnMock.mock.calls[0][1]).toEqual(['rpc', '--content-length', 'after']);
@@ -1035,13 +1062,47 @@ describe('csolution-rpc-client', () => {
             }));
         });
 
+        it('ignores a replaced child\'s late close event', async () => {
+            const service = createService(environmentManager);
+
+            existsSyncMock.mockReturnValue(false);
+            statSyncMock.mockReturnValue({ isDirectory: () => false, isFile: () => false });
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+
+            const connection = makeConnection();
+            createMessageConnectionMock.mockReturnValue(connection);
+
+            await expect((service as any).launch(new Environment({}).vars)).resolves.toBe(true);
+
+            const closeHandler = (child.on as jest.Mock).mock.calls
+                .find(([event]) => event === 'close')?.[1];
+            expect(closeHandler).toBeDefined();
+
+            // a replacement child becomes current before the old child's close arrives
+            const replacementConnection = makeConnection();
+            (service as any).child = { pid: 999 };
+            (service as any).connection = replacementConnection;
+
+            expect(() => closeHandler(0)).not.toThrow();
+            expect(replacementConnection.dispose).not.toHaveBeenCalled();
+            expect((service as any).child).toEqual({ pid: 999 });
+
+            // the same close handler still cleans up while its own child is current
+            (service as any).child = child;
+            closeHandler(0);
+            expect(replacementConnection.dispose).toHaveBeenCalledTimes(1);
+            expect((service as any).child).toBeUndefined();
+        });
+
         it('does not spawn a new process when one is already running', async () => {
             const service = createService(environmentManager);
 
             (service as any).child = { pid: 999 };
             (service as any).connection = makeConnection();
 
-            await expect((service as any).launch()).resolves.toBe(true);
+            await expect((service as any).launch(new Environment({}).vars)).resolves.toBe(true);
 
             expect(spawnMock).not.toHaveBeenCalled();
             expect(createMessageConnectionMock).not.toHaveBeenCalled();
@@ -1060,7 +1121,28 @@ describe('csolution-rpc-client', () => {
             const connection = makeConnection();
             createMessageConnectionMock.mockReturnValue(connection);
 
-            await expect((service as any).launch()).rejects.toThrow('csolution rpc launch failed');
+            await expect((service as any).launch(new Environment({}).vars)).rejects.toThrow('csolution rpc launch failed');
+        });
+
+        it('uses the active scope as cwd when one is set', async () => {
+            const scopedEnvironmentManager = {
+                augmentEnv: jest.fn().mockReturnValue(new Environment({})),
+                resolveEnvironment: jest.fn().mockResolvedValue(new Environment({})),
+                activeScope: { fsPath: '/owning/folder' },
+            } as unknown as EnvironmentManager;
+            const service = createService(scopedEnvironmentManager);
+
+            existsSyncMock.mockReturnValue(false);
+            statSyncMock.mockReturnValue({ isDirectory: () => false, isFile: () => false });
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+            createMessageConnectionMock.mockReturnValue(makeConnection());
+
+            await expect((service as any).launch(new Environment({}).vars)).resolves.toBe(true);
+
+            expect(spawnMock).toHaveBeenCalledTimes(1);
+            expect(spawnMock.mock.calls[0][2].cwd).toBe('/owning/folder');
         });
 
         it('passes cwd from the first workspace folder (falls back to "./" if missing)', async () => {
@@ -1079,7 +1161,7 @@ describe('csolution-rpc-client', () => {
             const connection = makeConnection();
             createMessageConnectionMock.mockReturnValue(connection);
 
-            await expect((service as any).launch()).resolves.toBe(true);
+            await expect((service as any).launch(new Environment({}).vars)).resolves.toBe(true);
 
             expect(spawnMock).toHaveBeenCalledTimes(1);
             expect(spawnMock.mock.calls[0][2].cwd).toBe('./');

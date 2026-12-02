@@ -24,6 +24,9 @@ import { TerminalOutputFilter } from '../../utils/terminal-output-filter';
 
 const DEFAULT_PTY_DIMENSIONS: TerminalDimensions = { columns: 80, rows: 24 };
 
+/** Delay before telling the user that a spawn is waiting for tool activation. */
+const ACTIVATION_WAIT_NOTICE_DELAY_MS = 1_000;
+
 export type ProcessResult = {
     code: number;
     error?: unknown;
@@ -58,7 +61,7 @@ export class ProcessManagerImpl implements ProcessManager {
     // https://github.com/microsoft/node-pty/issues/763
     private readonly debuggingOnWindows = process.platform === 'win32' && inspector.url() !== undefined;
 
-    public spawn(
+    public async spawn(
         command: string,
         args: string[],
         options: ProcessSpawnOptions,
@@ -66,16 +69,20 @@ export class ProcessManagerImpl implements ProcessManager {
         cancellationToken?: CancellationToken,
         dimensions?: TerminalDimensions,
     ): Promise<ProcessResult> {
+        if (cancellationToken?.isCancellationRequested) {
+            throw { code: 130 } as ProcessResult;
+        }
+
+        const { usePty = false, filterOutput, ...spawnOptions } = options;
+
+        // Gate on workspace tool activation; the caller-provided env remains the base.
+        const augmentedEnv = (await this.resolveSpawnEnvironment(spawnOptions.env, onOutput, cancellationToken)).vars;
+
         return new Promise((resolve, reject) => {
             if (cancellationToken?.isCancellationRequested) {
                 reject({ code: 130 });
                 return;
             }
-
-            const { usePty = false, filterOutput, ...spawnOptions } = options;
-
-            // Augment environment
-            const augmentedEnv = this.environmentManager.augmentEnv(new Environment(spawnOptions.env)).vars;
 
             if (!this.debuggingOnWindows && ((usePty && process.platform === 'win32') || dimensions)) {
                 const ptyDimensions = dimensions ?? DEFAULT_PTY_DIMENSIONS;
@@ -166,5 +173,29 @@ We do care about output,  therefore 'close' is used here.
                 });
             }
         });
+    }
+
+    private async resolveSpawnEnvironment(
+        baseEnv: NodeJS.ProcessEnv | undefined,
+        onOutput: (line: string) => void,
+        cancellationToken?: CancellationToken,
+    ): Promise<Environment> {
+        const notice = setTimeout(() => onOutput('Waiting for Arm Tools activation...\r\n'), ACTIVATION_WAIT_NOTICE_DELAY_MS);
+        let cancellation: { dispose(): void } | undefined;
+        try {
+            const resolved = this.environmentManager.resolveEnvironment(baseEnv);
+            if (!cancellationToken) {
+                return await resolved;
+            }
+            return await Promise.race([
+                resolved,
+                new Promise<never>((_, reject) => {
+                    cancellation = cancellationToken.onCancellationRequested(() => reject({ code: 130 } as ProcessResult));
+                }),
+            ]);
+        } finally {
+            clearTimeout(notice);
+            cancellation?.dispose();
+        }
     }
 }

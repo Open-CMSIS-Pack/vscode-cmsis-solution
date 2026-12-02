@@ -163,6 +163,12 @@ describe('SolutionManager', () => {
         });
         jest.spyOn(environmentManager, 'getConfiguredEnvironmentVariables').mockReturnValue({});
 
+        // Mock vscode.workspace.fs.readDirectory to return vcpkg-configuration.json
+        // so that owningFolderHasVcpkgConfig() returns true for tests
+        jest.spyOn(vscode.workspace.fs, 'readDirectory').mockResolvedValue([
+            ['vcpkg-configuration.json', 1], // 1 = FileType.File
+        ] as unknown as [string, number][]);
+
         toolsEnvironment = new ToolsEnvironment(
             environmentManager,
             extensionApiProviderFactory(environmentManagerApi),
@@ -283,6 +289,7 @@ describe('SolutionManager', () => {
     it('sets the idle state when there is no active solution', async () => {
         mockActiveSolutionTracker.activeSolution = undefined;
         changeActiveSolutionEmitter.fire();
+        await waitTimeout(1);
 
         const expectedLoadState: SolutionLoadState = { solutionPath: undefined };
         expect(solutionManager.loadState).toEqual(expectedLoadState);
@@ -630,6 +637,7 @@ describe('SolutionManager', () => {
 
         mockActiveSolutionTracker.activeSolution = undefined;
         changeActiveSolutionEmitter.fire();
+        await waitTimeout(1);
         expect(solutionManager.loadState.solutionPath).toBeUndefined();
         expect(commandsProvider.executeCommand).toHaveBeenLastCalledWith('setContext', 'cmsis-csolution.solutionDirty', false);
 
@@ -638,6 +646,7 @@ describe('SolutionManager', () => {
         const nextSolutionPath = path.join(tmpSolutionsDir, 'simple', 'test.csolution.yml');
         mockActiveSolutionTracker.activeSolution = nextSolutionPath;
         changeActiveSolutionEmitter.fire();
+        await waitTimeout(1);
         expect(solutionManager.loadState.solutionPath).toBe(nextSolutionPath);
         expect(commandsProvider.executeCommand).toHaveBeenLastCalledWith('setContext', 'cmsis-csolution.solutionDirty', false);
     });
@@ -722,10 +731,15 @@ describe('SolutionManager', () => {
 
         expect(docManager.initialize).not.toHaveBeenCalled();
         expect(docManager.file.fileName).toBe(inventoryFileName);
-        expect(convertMock).not.toHaveBeenCalled();
+        if (activated) {
+            // environment changes re-convert automatically once a solution is activated
+            expect(convertMock).toHaveBeenCalledTimes(1);
+        } else {
+            expect(convertMock).not.toHaveBeenCalled();
+        }
     });
 
-    it('defers restartRpc until refresh when envVars change after solution is activated', async () => {
+    it('automatically re-converts with restartRpc when envVars change after solution is activated', async () => {
         mockActiveSolutionTracker.activeSolution = testSolutionPath;
         changeActiveSolutionEmitter.fire();
         await waitTimeout(200);
@@ -740,17 +754,13 @@ describe('SolutionManager', () => {
         } as unknown as ExtensionContext);
 
         convertMock.mockClear();
+        // An environment change is not a file change: it re-converts even with auto-refresh disabled.
+        autoRefreshOnFileChange = false;
         configurationProviderMock.getConfigVariableOrDefault.mockReturnValue({
             NEW_VAR: 'new_value',
         });
         configurationProviderMock.fireOnChangeConfiguration(CONFIG_ENVIRONMENT_VARIABLES);
-        await waitTimeout(600);
-
-        expect(convertMock).not.toHaveBeenCalled();
-        expect(solutionManager.loadState.dirty).toBe(false);
-
-        await solutionManager.refresh();
-        await waitTimeout(20);
+        await waitTimeout(800);
 
         expect(convertMock).toHaveBeenCalledTimes(1);
         expect(convertMock).toHaveBeenLastCalledWith(
@@ -892,21 +902,24 @@ describe('SolutionManager', () => {
         }
     });
 
-    it('starts conversion while waiting to capture Environment Manager activation variables', async () => {
+    it('defers conversion until tool activation settles and captures activation variables', async () => {
         const armclangRoot = path.join('/home/user', '.vcpkg', 'artifacts', 'registry', 'compilers.arm.armclang', '6.24.0');
         const armclangBin = path.join(armclangRoot, 'bin');
         const builtInToolboxBin = path.join(manifest.CMSIS_TOOLBOX_FOLDER, 'bin');
         const toPortablePath = (value: string): string => value.replace(/\\/g, '/');
-        let isActivating = true;
-        environmentManagerApi.isActivating = jest.fn(() => isActivating);
+        let releaseActivation!: () => void;
+        const waitSpy = jest.spyOn(environmentManager, 'waitForToolActivation')
+            .mockImplementationOnce(() => new Promise<void>(resolve => { releaseActivation = resolve; }));
 
-        await activateTestSolution();
+        const activation = activateTestSolution();
+        await waitTimeout(100);
 
-        expect(convertMock).toHaveBeenCalledTimes(1);
+        // the initial conversion is deferred while activation is in flight
+        expect(convertMock).not.toHaveBeenCalled();
         expect(writeFile).not.toHaveBeenCalled();
+        expect(solutionManager.loadState.loaded).toBe(true);
 
-        isActivating = false;
-        vcpkgActivateEmitter.fire({
+        jest.spyOn(environmentManager, 'vcpkgResults', 'get').mockReturnValue({
             version: 1,
             variables: {
                 AC6_TOOLCHAIN_6_24_0: armclangBin,
@@ -918,8 +931,12 @@ describe('SolutionManager', () => {
                 AC6_TOOLCHAIN_6_24_0: armclangBin,
             },
         });
+        releaseActivation();
+        await activation;
         await waitTimeout(10);
 
+        expect(waitSpy).toHaveBeenCalled();
+        expect(convertMock).toHaveBeenCalledTimes(1);
         const content = writeFile.mock.calls[0][1];
         expect(yaml.parse(content)).toMatchObject({
             'cmsis-tools-environment': {
@@ -939,6 +956,105 @@ describe('SolutionManager', () => {
                 ]),
             },
         });
+    });
+
+    it('supersedes a deferred conversion when the active solution switches during the wait', async () => {
+        const otherSolutionPath = path.join(tmpSolutionsDir, 'simple', 'test.csolution.yml');
+        let releaseActivation!: () => void;
+        jest.spyOn(environmentManager, 'waitForToolActivation')
+            .mockImplementationOnce(() => new Promise<void>(resolve => { releaseActivation = resolve; }));
+
+        mockActiveSolutionTracker.activeSolution = testSolutionPath;
+        changeActiveSolutionEmitter.fire();
+        await waitTimeout(100);
+        expect(convertMock).not.toHaveBeenCalled();
+
+        mockActiveSolutionTracker.activeSolution = otherSolutionPath;
+        changeActiveSolutionEmitter.fire();
+        await waitTimeout(200);
+
+        expect(convertMock).toHaveBeenCalledTimes(1);
+        expect(convertMock).toHaveBeenLastCalledWith(
+            expect.objectContaining({ solutionPath: otherSolutionPath }));
+
+        releaseActivation();
+        await waitTimeout(100);
+
+        // the superseded wait must not convert the previous solution
+        expect(convertMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('publishes the disk-loaded state before RPC enrichment completes', async () => {
+        let releaseRpc!: () => void;
+        csolutionService.loadSolution.mockImplementation(() =>
+            new Promise(resolve => { releaseRpc = () => resolve({ success: true }); }));
+
+        mockActiveSolutionTracker.activeSolution = testSolutionPath;
+        changeActiveSolutionEmitter.fire();
+        await waitTimeout(100);
+
+        expect(solutionManager.loadState.loaded).toBe(true);
+        expect(convertMock).not.toHaveBeenCalled();
+
+        releaseRpc();
+        await waitTimeout(100);
+
+        expect(convertMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('rebinds the environment scope to the owning folder when the active solution changes', async () => {
+        const setScopeSpy = jest.spyOn(environmentManager, 'setActiveScope');
+
+        await activateTestSolution();
+
+        // vscode-uri normalizes the Windows drive letter
+        const scope = setScopeSpy.mock.calls[0][0];
+        expect(scope?.fsPath.toLowerCase()).toBe(path.dirname(testSolutionPath).toLowerCase());
+    });
+
+    it('carries an RPC restart into the first convert after a cross-folder solution switch', async () => {
+        const otherSolutionPath = path.join(tmpSolutionsDir, 'simple', 'test.csolution.yml');
+        await activateTestSolution();
+        expect(convertMock).toHaveBeenLastCalledWith(expect.objectContaining({ restartRpc: false }));
+
+        convertMock.mockClear();
+        mockActiveSolutionTracker.activeSolution = otherSolutionPath;
+        changeActiveSolutionEmitter.fire();
+        await waitTimeout(800);
+
+        expect(convertMock).toHaveBeenCalledWith(expect.objectContaining({
+            solutionPath: otherSolutionPath,
+            restartRpc: true,
+        }));
+    });
+
+    it('consumes a pre-conversion environment change as an RPC restart for the deferred convert', async () => {
+        let releaseActivation!: () => void;
+        jest.spyOn(environmentManager, 'waitForToolActivation')
+            .mockImplementationOnce(() => new Promise<void>(resolve => { releaseActivation = resolve; }));
+
+        const activation = activateTestSolution();
+        await waitTimeout(100);
+        expect(convertMock).not.toHaveBeenCalled();
+
+        await environmentManager.activate({
+            subscriptions: [],
+            environmentVariableCollection: {
+                clear: jest.fn(),
+                prepend: jest.fn(),
+                replace: jest.fn(),
+            } as unknown as vscode.GlobalEnvironmentVariableCollection,
+        } as unknown as ExtensionContext);
+        configurationProviderMock.getConfigVariableOrDefault.mockReturnValue({ NEW_VAR: 'new_value' });
+        configurationProviderMock.fireOnChangeConfiguration(CONFIG_ENVIRONMENT_VARIABLES);
+
+        releaseActivation();
+        await activation;
+        await waitTimeout(100);
+
+        expect(convertMock).toHaveBeenCalledTimes(1);
+        expect(convertMock).toHaveBeenLastCalledWith(
+            expect.objectContaining({ solutionPath: testSolutionPath, restartRpc: true }));
     });
 
     it('does not request cbuild setup when conversion completes with detection=true', async () => {

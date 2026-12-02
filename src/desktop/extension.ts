@@ -131,7 +131,8 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
 
     // VS Code API providers
     const configurationProvider = new ConfigurationProviderImpl(context);
-    const envManager = new EnvironmentManager(configurationProvider);
+    const vcpkgManager = new VcpkgManager();
+    const envManager = new EnvironmentManager(configurationProvider, vcpkgManager);
     const processManager = new ProcessManagerImpl(envManager);
     const outputChannelProvider = new OutputChannelProviderImpl(context);
 
@@ -139,7 +140,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
 
     initUtils(configurationProvider, undefined);
 
-    installDefaultToolsetProcess = VcpkgManager.instance.acquireDefaultToolsetMdk(); // install default toolset for MDK6
+    installDefaultToolsetProcess = vcpkgManager.acquireDefaultToolsetMdk(); // install default toolset for MDK6
 
     const environmentManagerApiProvider = new ExtensionApiProviderImpl<EnvironmentManagerApiV1, EnvironmentManagerExtension>('Arm.environment-manager', 1);
     const configureVcpkgForSolution = getConfigureVcpkgForSolution(environmentManagerApiProvider);
@@ -188,6 +189,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         processManager,
         handleBuildEnoent,
         csolutionService,
+        envManager,
     );
     const buildRunner = new BuildRunner(
         cmsisToolboxManager,

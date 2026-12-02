@@ -15,8 +15,10 @@
  */
 
 import * as vscode from 'vscode';
-import { Environment, EnvironmentManager } from './env-manager';
+import { Environment, EnvironmentManager, TOOL_ACTIVATION_TIMEOUT_MS } from './env-manager';
 import { configurationProviderFactory, MockConfigurationProvider } from '../vscode-api/configuration-provider.factories';
+import { vcpkgManagerFactory } from '../vcpkg/vcpkg-manager.factories';
+import { VcpkgResults } from '@arm-software/vscode-environment-manager';
 import path from 'path';
 import { CMSIS_TOOLBOX_FOLDER, CONFIG_ENVIRONMENT_VARIABLES } from '../manifest';
 import { waitTimeout } from '../__test__/test-waits';
@@ -818,6 +820,143 @@ describe('EnvironmentManager', () => {
 
             expect(env.vars.Path).toBe('c:/new/path;c:/windows');
             expect(env.vars.PATH).toBeUndefined();
+        });
+    });
+
+    describe('resolveEnvironment', () => {
+        it('awaits bounded tool activation before returning the augmented environment', async () => {
+            const vcpkgManager = vcpkgManagerFactory();
+            environmentManager = new EnvironmentManager(configurationProviderMock, vcpkgManager);
+
+            const resolved = await environmentManager.resolveEnvironment({ MY_VAR: 'value' });
+
+            expect(vcpkgManager.awaitActivation).toHaveBeenCalledWith(TOOL_ACTIVATION_TIMEOUT_MS, undefined);
+            expect(resolved.vars).toEqual(environmentManager.augmentEnv(new Environment({ MY_VAR: 'value' })).vars);
+        });
+
+        it('proceeds with a warning when activation fails or times out', async () => {
+            const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                const vcpkgManager = vcpkgManagerFactory();
+                vcpkgManager.awaitActivation.mockRejectedValue(new Error('activation timed out'));
+                environmentManager = new EnvironmentManager(configurationProviderMock, vcpkgManager);
+
+                const resolved = await environmentManager.resolveEnvironment({ MY_VAR: 'value' });
+
+                expect(resolved.vars.MY_VAR).toBe('value');
+                expect(warn).toHaveBeenCalledWith(
+                    'Proceeding without completed tool activation:', 'activation timed out');
+            } finally {
+                warn.mockRestore();
+            }
+        });
+
+        it('resolves without an injected tool manager', async () => {
+            const resolved = await environmentManager.resolveEnvironment({ MY_VAR: 'value' });
+
+            expect(resolved.vars.MY_VAR).toBe('value');
+        });
+    });
+
+    describe('vcpkg contributions', () => {
+        it('merges activation variables and deduplicated path entries into snapshots and fires change', async () => {
+            const resultsEmitter = new vscode.EventEmitter<VcpkgResults | undefined>();
+            const vcpkgManager = { ...vcpkgManagerFactory(), onDidChangeResults: resultsEmitter.event };
+            environmentManager = new EnvironmentManager(configurationProviderMock, vcpkgManager);
+            await environmentManager.activate(mockContext);
+            mockEnvironmentVariableCollection.forEach.mockImplementation(() => undefined);
+            const changed = jest.fn();
+            environmentManager.onDidChangeEnvVars(changed);
+
+            resultsEmitter.fire({
+                version: 1,
+                variables: { AC6_TOOLCHAIN_6_24_0: '/arm/ac6/bin', Path: '/ignored' },
+                paths: { PATH: ['/vcpkg/cmake/bin', '/already/bin'] },
+                tools: {},
+            });
+
+            expect(changed).toHaveBeenCalledTimes(1);
+            expect(environmentManager.vcpkgResults?.variables.AC6_TOOLCHAIN_6_24_0).toBe('/arm/ac6/bin');
+            const env = environmentManager.augmentEnv(
+                new Environment({ PATH: ['/already/bin', '/base/bin'].join(path.delimiter) }));
+            expect(env.vars.AC6_TOOLCHAIN_6_24_0).toBe('/arm/ac6/bin');
+            expect(env.vars.PATH).toBe(['/vcpkg/cmake/bin', '/already/bin', '/base/bin'].join(path.delimiter));
+            expect(env.vars.Path).toBeUndefined();
+
+            // deactivation clears the contributions again
+            resultsEmitter.fire(undefined);
+            expect(changed).toHaveBeenCalledTimes(2);
+            const cleared = environmentManager.augmentEnv(new Environment({ PATH: '/base/bin' }));
+            expect(cleared.vars.AC6_TOOLCHAIN_6_24_0).toBeUndefined();
+            expect(cleared.vars.PATH).toBe('/base/bin');
+        });
+    });
+
+    describe('active scope', () => {
+        it('reads configured variables with the active scope and passes it to activation waits', async () => {
+            const vcpkgManager = vcpkgManagerFactory();
+            environmentManager = new EnvironmentManager(configurationProviderMock, vcpkgManager);
+            const scope = vscode.Uri.file(path.join('/workspaces', 'B'));
+
+            await environmentManager.setActiveScope(scope);
+            environmentManager.getConfiguredEnvironmentVariables();
+
+            expect(environmentManager.activeScope).toBe(scope);
+            expect(configurationProviderMock.getConfigVariableOrDefault).toHaveBeenLastCalledWith(
+                CONFIG_ENVIRONMENT_VARIABLES, {}, undefined, scope);
+
+            await environmentManager.resolveEnvironment({});
+            expect(vcpkgManager.awaitActivation).toHaveBeenLastCalledWith(TOOL_ACTIVATION_TIMEOUT_MS, scope);
+        });
+
+        it('fires an environment change on cross-folder switches but not on the first assignment or same folder', async () => {
+            const changed = jest.fn();
+            environmentManager.onDidChangeEnvVars(changed);
+            const folderA = vscode.Uri.file(path.join('/workspaces', 'A'));
+            const folderB = vscode.Uri.file(path.join('/workspaces', 'B'));
+
+            await environmentManager.setActiveScope(folderA);
+            expect(changed).not.toHaveBeenCalled();
+            await environmentManager.setActiveScope(folderA);
+            expect(changed).not.toHaveBeenCalled();
+            await environmentManager.setActiveScope(folderB);
+            expect(changed).toHaveBeenCalledTimes(1);
+            await environmentManager.setActiveScope(undefined);
+            expect(changed).toHaveBeenCalledTimes(2);
+        });
+
+        it('queries the Python environment per owning folder and preserves it on same-folder updates', async () => {
+            const folderA = vscode.Uri.file(path.join('/workspaces', 'A'));
+            const folderB = vscode.Uri.file(path.join('/workspaces', 'B'));
+            const getEnvironment = jest.fn(async (uri?: vscode.Uri) => ({
+                environmentPath: vscode.Uri.file(path.join(uri?.fsPath ?? 'none', '.venv', 'python')),
+                sysPrefix: path.join(uri?.fsPath ?? 'none', '.venv'),
+            }));
+            const getEnvironmentVariables = jest.fn(async () => ({}));
+            jest.mocked(vscode.extensions.getExtension).mockReturnValue({
+                isActive: true,
+                exports: {
+                    getEnvironment,
+                    getEnvironmentVariables,
+                    onDidChangeEnvironment: jest.fn(() => ({ dispose: jest.fn() })),
+                    onDidChangeEnvironmentVariables: jest.fn(() => ({ dispose: jest.fn() })),
+                },
+            } as never);
+            await environmentManager.activate(mockContext);
+            getEnvironment.mockClear();
+
+            await environmentManager.setActiveScope(folderB);
+            expect(getEnvironment).toHaveBeenCalledTimes(1);
+            expect(getEnvironment).toHaveBeenLastCalledWith(folderB);
+
+            // same folder: cached Python values are preserved
+            await environmentManager.setActiveScope(folderB);
+            expect(getEnvironment).toHaveBeenCalledTimes(1);
+
+            // folder switch: values are refreshed for the new owner
+            await environmentManager.setActiveScope(folderA);
+            expect(getEnvironment).toHaveBeenCalledTimes(2);
+            expect(getEnvironment).toHaveBeenLastCalledWith(folderA);
         });
     });
 });
