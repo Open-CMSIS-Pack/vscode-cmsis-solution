@@ -22,7 +22,7 @@ import { ComponentInstance, CsolutionService, CtAggregate, CtRoot, Pack, PackRef
 import { IOpenFileExternal } from '../../open-file-external-if';
 import { ProjectFileUpdater, ProjectFileUpdaterImpl } from '../../solutions/edit/project-file-updater';
 import { isAutoRefreshOnFileChangeEnabled, SolutionLoadStateChangeEvent, SolutionManager } from '../../solutions/solution-manager';
-import { backToForwardSlashes, getFileNameNoExt, pathsEqual } from '../../utils/path-utils';
+import { backToForwardSlashes, getFileNameNoExt } from '../../utils/path-utils';
 import { CommandsProvider } from '../../vscode-api/commands-provider';
 import { MessageProvider } from '../../vscode-api/message-provider';
 import { COutlineItem } from '../solution-outline/tree-structure/solution-outline-item';
@@ -40,13 +40,11 @@ import { isDeepStrictEqual } from 'util';
 import { openFileWithPolicy } from '../file-open-policy';
 import { FileOpenGroupOrchestrator, FileOpenGroupOrchestratorImpl } from '../file-open-group-orchestrator';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
-import { JsonFile } from '@open-cmsis-pack/cmsis-common/json-file';
 
 export const MANAGE_COMPONENTS_WEBVIEW_OPTIONS: Readonly<WebviewManagerOptions> = {
     title: 'Software Components',
     scriptPath: 'dist/views/manageComponentsPacks.js',
     viewType: 'cmsis.manageComponentsPacks',
-    enableSerializer: false,
     iconName: {
         dark: 'software-components-dark.svg',
         light: 'software-components-light.svg'
@@ -87,28 +85,7 @@ type ManageComponentsCommandPayload =
     | { type: 'context'; value: string }
     | { type: 'pack'; value: string };
 
-const editMessageTypes = [
-    'CHANGE_COMPONENT_VALUE', 'CHANGE_COMPONENT_VARIANT', 'CHANGE_COMPONENT_BUNDLE',
-    'UNLINK_PACKAGE', 'SELECT_PACKAGE', 'UNSELECT_PACKAGE', 'RESOLVE_COMPONENTS',
-] as const;
-type EditMessage = Extract<Messages.OutgoingMessage, { type: typeof editMessageTypes[number] }>;
-type ComponentEdit = { message: EditMessage; project: string; target?: string };
-const isEditMessage = (message?: Messages.OutgoingMessage): message is EditMessage =>
-    editMessageTypes.some(type => type === message?.type);
-
-class ComponentsDocument implements vscode.CustomDocument {
-    public readonly edits: ComponentEdit[];
-    public restorePending: boolean;
-
-    constructor(public readonly uri: vscode.Uri, edits?: ComponentEdit[]) {
-        this.edits = edits ?? [];
-        this.restorePending = !!edits?.length;
-    }
-
-    public dispose(): void { }
-}
-
-export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<ComponentsDocument> {
+export class ComponentsPacksWebviewMain {
     private readonly webviewManager: WebviewManager<Messages.IncomingMessage, Messages.OutgoingMessage>;
 
     public static readonly WEBVIEW_COMMAND_ID = `${manifest.PACKAGE_NAME}.manageComponentsPacks`;
@@ -134,11 +111,7 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
     private availablePacksCacheLoaded = false;
     private availablePacksIndexTimestamp?: string;
     private pendingFocusPackId?: string;
-    private document?: ComponentsDocument;
     private pendingOperation = Promise.resolve();
-    private readonly changes = new vscode.EventEmitter<vscode.CustomDocumentContentChangeEvent<ComponentsDocument>>();
-    public readonly onDidChangeCustomDocument = this.changes.event;
-    private closedEditorColumn?: vscode.ViewColumn;
 
     constructor(
         private readonly solutionManager: SolutionManager,
@@ -159,10 +132,6 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
 
     public async activate(context: vscode.ExtensionContext): Promise<void> {
         context.subscriptions.push(
-            this.changes,
-            vscode.window.registerCustomEditorProvider(MANAGE_COMPONENTS_WEBVIEW_OPTIONS.viewType, this, {
-                webviewOptions: { retainContextWhenHidden: true },
-            }),
             this.webviewManager.onDidReceiveMessage(this.handleMessage, this),
             this.webviewManager.onDidDispose(this.dispose, this),
             this.solutionManager.onDidChangeLoadState(this.handleSolutionLoadChange, this),
@@ -173,146 +142,92 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
     }
 
     private dispose(): void {
-        this.document = undefined;
+        void this.enqueue(() => this.disposeInternal()).catch(error => {
+            console.error('Error during ComponentsPacksWebviewMain.dispose:', error);
+        });
+    }
+
+    private async disposeInternal(): Promise<void> {
+        if (!await this.confirmSaveOrDiscard()) {
+            this.webviewManager.createOrShowPanel();
+            return;
+        }
         this.isLoading = false;
         this.scope = ComponentScope.Solution;
         this.resetSolutionData();
     }
 
-    private openEditor(solutionPath: string, viewColumn?: vscode.ViewColumn, preserveFocus = false): Thenable<unknown> {
-        // Save only this editor, even when the same file is open as YAML or in Manage Solution.
-        const uri = vscode.Uri.file(solutionPath).with({ query: 'cmsis=components' });
-        return this.commandsProvider.executeCommand('vscode.openWith', uri, MANAGE_COMPONENTS_WEBVIEW_OPTIONS.viewType, {
-            viewColumn: viewColumn ?? vscode.ViewColumn.Active, preview: false, preserveFocus,
-        });
-    }
-
-    private getEditorTab(solutionPath: string): vscode.Tab | undefined {
-        return vscode.window.tabGroups?.all.flatMap(group => group.tabs).find(tab =>
-            tab.input instanceof vscode.TabInputCustom
-            && tab.input.viewType === MANAGE_COMPONENTS_WEBVIEW_OPTIONS.viewType
-            && pathsEqual(tab.input.uri.fsPath, solutionPath));
-    }
-
     public async confirmPendingChanges(prepareEditors: () => Promise<boolean>): Promise<boolean> {
-        if (!await prepareEditors()) {
+        return await prepareEditors() && this.enqueue(() => this.confirmSaveOrDiscard());
+    }
+
+    private async confirmSaveOrDiscard(): Promise<boolean> {
+        try {
+            if (!await this.isModifiedBeforeBuild()) {
+                return true;
+            }
+            const buttonOptions = [
+                { title: 'Save' },
+                { title: 'Don\'t Save' },
+                { title: 'Cancel', isCloseAffordance: true },
+            ];
+            const messageOptions: vscode.MessageOptions = { modal: true, detail: 'Your changes will be lost if you don\'t save them.\nPress cancel to continue editing.' };
+
+            const pick = await vscode.window.showWarningMessage(
+                'Do you want to save the changes you made in the \'Software Components\' view?',
+                messageOptions,
+                ...buttonOptions,
+            );
+
+            switch (pick?.title) {
+                case 'Save':
+                    if (!await this.handleApplyComponentSet()) {
+                        void this.messageProvider.showErrorMessage('Failed to save Software Components changes.');
+                        return false;
+                    }
+                    return true;
+                case 'Don\'t Save':
+                    await this.discardChanges();
+                    return true;
+                default:
+                    return false;
+            }
+        } catch (error) {
+            void this.messageProvider.showErrorMessage(error instanceof Error ? error.message : String(error));
             return false;
         }
-        await this.pendingOperation;
-        const solutionPath = this.solutionManager.loadState.solutionPath;
-        const tab = solutionPath && this.getEditorTab(solutionPath);
-        if (tab && tab.isDirty) {
-            const viewColumn = tab.group.viewColumn;
-            if (!await vscode.window.tabGroups.close(tab, true)) {
-                return false;
-            }
-            await this.pendingOperation;
-            this.closedEditorColumn = viewColumn;
-        }
-        return true;
     }
 
-    public async openCustomDocument(uri: vscode.Uri, context: vscode.CustomDocumentOpenContext): Promise<ComponentsDocument> {
-        if (!context.backupId) {
-            return new ComponentsDocument(uri);
-        }
-        const backup = new JsonFile(vscode.Uri.parse(context.backupId).fsPath);
-        if (await backup.load() !== ETextFileResult.Success || !Array.isArray(backup.content)
-            || !backup.content.every(edit => typeof edit?.project === 'string' && isEditMessage(edit.message))) {
-            throw new Error('Could not restore the Software Components backup.');
-        }
-        return new ComponentsDocument(uri, backup.content as ComponentEdit[]);
-    }
-
-    public resolveCustomEditor(document: ComponentsDocument, panel: vscode.WebviewPanel): void {
-        if (this.document && this.document !== document) {
-            panel.dispose();
+    private async discardChanges(): Promise<void> {
+        const csolution = this.solutionManager.getCsolution();
+        if (!csolution) {
             return;
         }
-        this.document = document;
-        panel.title = MANAGE_COMPONENTS_WEBVIEW_OPTIONS.title;
-        panel.webview.options = { enableScripts: true, enableCommandUris: true };
-        this.webviewManager.attachPanel(panel);
-    }
-
-    public async saveCustomDocument(document: ComponentsDocument): Promise<void> {
-        await this.enqueue(async () => {
-            if (!document.edits.length && !await this.isModifiedBeforeBuild()) {
-                return;
-            }
-            if (document !== this.document || document.restorePending || !pathsEqual(document.uri.fsPath, this.solutionManager.loadState.solutionPath)) {
-                throw new Error('Failed to save Software Components changes.');
-            }
-            const project = this.currentProject;
-            const selectedContext = this.selectedContext;
-            const projects = new Set(document.edits.map(edit => edit.project));
-            if (project) {
-                projects.delete(project.project.projectId);
-                projects.add(project.project.projectId);
-            }
-            if (!projects.size) {
-                throw new Error('No project is available to save Software Components changes.');
-            }
-            let refreshRequired = false;
-            try {
-                for (const projectPath of projects) {
-                    this.currentProject = { solutionPath: document.uri.fsPath, project: createProject(projectPath) };
-                    this.selectedContext = undefined;
-                    if (!await this.handleApplyComponentSet(() => { refreshRequired = true; })) {
-                        throw new Error('Failed to save Software Components changes.');
-                    }
-                }
-            } finally {
-                this.currentProject = project;
-                this.selectedContext = selectedContext;
-            }
-            document.edits.length = 0;
-            if (refreshRequired) {
-                await this.solutionManager.refresh();
-            }
+        const result = await this.csolutionService.loadSolution({
+            solution: csolution.solutionPath,
+            activeTarget: csolution.getActiveTargetType() ?? '',
         });
-    }
-
-    public async saveCustomDocumentAs(): Promise<void> {
-        throw new Error('Software Components changes must be saved to their original solution.');
-    }
-
-    public async revertCustomDocument(document: ComponentsDocument): Promise<void> {
-        await this.enqueue(async () => {
-            const csolution = this.solutionManager.getCsolution();
-            if (csolution && pathsEqual(csolution.solutionPath, document.uri.fsPath)) {
-                const result = await this.csolutionService.loadSolution({
-                    solution: csolution.solutionPath,
-                    activeTarget: csolution.getActiveTargetType() ?? '',
-                });
-                if (!result.success) {
-                    throw new Error(result.message ?? 'Failed to discard Software Components changes.');
-                }
-                if (csolution.cbuildPackFile.isModified()) {
-                    await csolution.cbuildPackFile.load();
-                }
-            }
-            document.edits.length = 0;
-            document.restorePending = false;
-            if (document === this.document) {
-                await this.handleRequestInitialData(true);
-            }
-        });
-    }
-
-    public async backupCustomDocument(document: ComponentsDocument, context: vscode.CustomDocumentBackupContext): Promise<vscode.CustomDocumentBackup> {
-        await this.pendingOperation;
-        const backup = new JsonFile(context.destination.fsPath);
-        backup.content = document.edits;
-        if (await backup.save() === ETextFileResult.Error) {
-            throw new Error('Could not back up Software Components changes.');
+        if (!result.success) {
+            throw new Error(result.message ?? 'Failed to discard Software Components changes.');
         }
-        return { id: context.destination.toString(), delete: () => backup.unlink() };
+        const packFile = csolution.cbuildPackFile;
+        if (packFile.isModified()) {
+            const result = await packFile.load();
+            if (result === ETextFileResult.Error) {
+                throw new Error('Failed to reload the saved pack selections.');
+            }
+            if (result === ETextFileResult.NotExists) {
+                packFile.clear();
+            }
+        }
+        if (this.webviewManager.isPanelActive) {
+            await this.handleRequestInitialData(true);
+        }
     }
 
-    private enqueue(operation: () => Promise<void>): Promise<void> {
+    private enqueue<T>(operation: () => Promise<T>): Promise<T> {
         const result = this.pendingOperation.then(operation);
-        this.pendingOperation = result.catch(() => { });
+        this.pendingOperation = result.then(() => { }, () => { });
         return result;
     }
 
@@ -380,16 +295,14 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
     }
 
     public async openWebview(cprojectPath: string | undefined, clayerPath: string | undefined): Promise<void> {
-        if (!cprojectPath) {
-            return; // nothing to show
+        const csolution = this.solutionManager.getCsolution();
+        if (!cprojectPath || !csolution) {
+            return;
         }
 
         const reload = this.currentProject === undefined ||
             this.projectFromPath(this.currentProject.project.projectId) !== this.projectFromPath(cprojectPath);
-        const csolution = this.solutionManager.getCsolution();
-        if (csolution) {
-            this.currentProject = { solutionPath: csolution.solutionPath, project: createProject(cprojectPath) };
-        }
+        this.currentProject = { solutionPath: csolution.solutionPath, project: createProject(cprojectPath) };
 
         if (clayerPath) {
             const selectedTarget = this.findTargetSetFromPath(clayerPath);
@@ -399,45 +312,14 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
         } else {
             this.selectedContext = undefined;
         }
-        if (!csolution) {
-            return;
-        }
-        await this.openEditor(csolution.solutionPath);
+        this.webviewManager.createOrShowPanel();
 
         await this.debounce_load(cprojectPath, reload);
         await this.sendDirtyState();
     }
 
     private async handleSolutionLoadChange(e: SolutionLoadStateChangeEvent): Promise<void> {
-        const nextPath = e.newState.solutionPath;
-        const previousColumn = this.closedEditorColumn;
-        if (previousColumn !== undefined && !this.document) {
-            if (nextPath && e.newState.loaded) {
-                this.closedEditorColumn = undefined;
-                await this.openEditor(nextPath, previousColumn, true);
-            } else if (!nextPath) {
-                this.closedEditorColumn = undefined;
-            }
-            return;
-        }
         if (!this.webviewManager.isPanelActive) {
-            return;
-        }
-        if (this.document && !pathsEqual(this.document.uri.fsPath, nextPath)) {
-            if (!nextPath && !e.previousState.solutionPath) {
-                return;
-            }
-            const tab = this.getEditorTab(this.document.uri.fsPath);
-            if (tab && !tab.isDirty) {
-                const column = tab.group.viewColumn;
-                if (await vscode.window.tabGroups.close(tab, true) && nextPath && pathsEqual(nextPath, this.solutionManager.loadState.solutionPath)) {
-                    await this.openEditor(nextPath, column, true);
-                }
-            }
-            return;
-        }
-        if (this.document?.restorePending) {
-            await this.enqueue(() => this.restorePendingEdits());
             return;
         }
 
@@ -515,17 +397,10 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
     }
 
     public async saveChangesBeforeBuild(): Promise<boolean> {
-        if (!await this.isModifiedBeforeBuild()) {
-            return true;
-        }
-
-        return this.document ? !!await vscode.workspace.save(this.document.uri) : this.handleApplyComponentSet();
+        return this.enqueue(async () => !await this.isModifiedBeforeBuild() || this.handleApplyComponentSet());
     }
 
     public async isModifiedBeforeBuild(): Promise<boolean> {
-        if (this.document?.edits.length) {
-            return true;
-        }
         if (this.usedItems === undefined) {
             return false;
         }
@@ -733,8 +608,7 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
         const cprojectPath = this.getValidProjectId();
         this.scope = ComponentScope.Solution;
         if (cprojectPath) {
-            const reload = forceReload || !!(this.document && !this.usedItems)
-                || this.projectFromPath(this.currentProject?.project.projectId) !== this.projectFromPath(cprojectPath);
+            const reload = forceReload || this.projectFromPath(this.currentProject?.project.projectId) !== this.projectFromPath(cprojectPath);
 
             await this.debounce_load(cprojectPath, reload);
         }
@@ -747,7 +621,7 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
         await this.debounce_load(this.project?.project.projectId ?? '', false);
     }
 
-    private async handleApplyComponentSet(requestRefresh: () => void | Promise<void> = () => this.solutionManager.refresh()): Promise<boolean> {
+    private async handleApplyComponentSet(): Promise<boolean> {
         await this.webviewManager.sendMessage({ type: 'SET_SOLUTION_STATE', stateMessage: 'Saving changes...' });
 
         const cbuildPackFile = this.solutionManager.getCsolution()?.cbuildPackFile;
@@ -781,7 +655,7 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
         }
         if (saved && wasDirty && (packFileChanged || projectFilesChanged)) {
             if (!isAutoRefreshOnFileChangeEnabled() || (packFileChanged && !projectFilesChanged)) {
-                await requestRefresh();
+                await this.solutionManager.refresh();
             }
         }
         if (saved) {
@@ -900,75 +774,8 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
         }
     }
 
-    private async handleMessage(message: Messages.OutgoingMessage): Promise<void> {
-        const document = this.document;
-        if (!document) {
-            return this.dispatchMessage(message);
-        }
-        if (!pathsEqual(this.solutionManager.loadState.solutionPath, document.uri.fsPath)) {
-            if (message.type === 'REQUEST_INITIAL_DATA' && this.solutionManager.loadState.loaded) {
-                await this.webviewManager.sendMessage({
-                    type: 'SET_SOLUTION_STATE',
-                    stateMessage: 'Open this solution in the CMSIS view to edit its software components.',
-                });
-            }
-            return;
-        }
-        if (message.type === 'APPLY_COMPONENT_SET') {
-            try {
-                if (!await vscode.workspace.save(document.uri)) {
-                    void this.messageProvider.showErrorMessage('Failed to save Software Components changes.');
-                }
-            } catch (error) {
-                void this.messageProvider.showErrorMessage(String(error));
-            }
-            return;
-        }
-        await this.enqueue(async () => {
-            if (document !== this.document || !pathsEqual(this.solutionManager.loadState.solutionPath, document.uri.fsPath)) {
-                return;
-            }
-            if (document.restorePending) {
-                await this.restorePendingEdits();
-                if (document.restorePending || message.type === 'REQUEST_INITIAL_DATA') {
-                    return;
-                }
-            }
-            if (this.solutionManager.loadState.converted === true && this.currentProject && isEditMessage(message)) {
-                document.edits.push({
-                    message: cloneDeep(message),
-                    project: this.currentProject.project.projectId,
-                    target: this.selectedContext?.path,
-                });
-                this.changes.fire({ document });
-            }
-            await this.dispatchMessage(message);
-        });
-    }
-
-    private async restorePendingEdits(): Promise<void> {
-        const document = this.document;
-        const csolution = this.solutionManager.getCsolution();
-        if (!document?.restorePending || !csolution || !pathsEqual(csolution.solutionPath, document.uri.fsPath)
-            || this.solutionManager.loadState.converted !== true) {
-            return;
-        }
-        const edits = document.edits;
-        await this.debounce_load(edits[0].project, true);
-        for (const edit of edits) {
-            if (document !== this.document) {
-                return;
-            }
-            this.currentProject = { solutionPath: csolution.solutionPath, project: createProject(edit.project) };
-            this.selectedContext = edit.target ? this.findTargetSetFromPath(edit.target) : undefined;
-            this.componentTree = this.manageComponentsActions.mapComponentsFromService(
-                await this.csolutionService.getComponentsTree({ context: this.getActiveContext(), all: true })
-            );
-            await this.dispatchMessage(edit.message);
-        }
-        document.restorePending = false;
-        await this.sendSolutionData();
-        await this.sendDirtyState({ skipApply: true });
+    private handleMessage(message: Messages.OutgoingMessage): Promise<void> {
+        return this.enqueue(() => this.dispatchMessage(message));
     }
 
     private async dispatchMessage(message: Messages.OutgoingMessage): Promise<void> {

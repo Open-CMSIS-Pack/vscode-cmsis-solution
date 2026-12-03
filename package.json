@@ -1546,15 +1546,6 @@
           }
         ],
         "priority": "option"
-      },
-      {
-        "viewType": "cmsis.manageComponentsPacks",
-        "displayName": "Software Components",
-        "selector": [
-          { "filenamePattern": "*.csolution.yml" },
-          { "filenamePattern": "*.csolution.yaml" }
-        ],
-        "priority": "option"
       }
     ],
     "configurationDefaults": {

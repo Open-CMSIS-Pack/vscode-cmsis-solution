@@ -20,7 +20,7 @@
 import 'jest';
 import * as vscode from 'vscode';
 import * as Messages from './messages';
-import { ComponentsPacksWebviewMain, MANAGE_COMPONENTS_WEBVIEW_OPTIONS } from './components-packs-webview-main';
+import { ComponentsPacksWebviewMain } from './components-packs-webview-main';
 import { getMockWebViewManager, MockWebviewManager } from '../__test__/mock-webview-manager';
 import { WebviewManager } from '../webview-manager';
 import { waitTimeout } from '../../__test__/test-waits';
@@ -37,7 +37,6 @@ import { TargetSetData } from './components-data';
 import path from 'path';
 import { ComponentScope } from './data/component-tools';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
-import { TestDataHandler } from '../../__test__/test-data';
 
 const testSolutionPath = 'path/to/solution.csolution';
 
@@ -256,6 +255,7 @@ describe('ComponentsPacksWebviewMain', () => {
 
     describe('openWebview', () => {
         let debounceLoadSpy: jest.SpyInstance;
+        let createOrShowPanelSpy: jest.SpyInstance;
 
         beforeEach(() => {
             // Ensure RPC mocks exist for sendDirtyState invoked inside openWebview
@@ -265,20 +265,17 @@ describe('ComponentsPacksWebviewMain', () => {
             (componentsPacksWebviewMain as any).csolutionService.getComponentsTree = jest.fn().mockResolvedValue({ success: true, classes: [] });
 
             debounceLoadSpy = jest.spyOn(componentsPacksWebviewMain as any, 'debounce_load').mockResolvedValue(undefined);
+            createOrShowPanelSpy = jest.spyOn((componentsPacksWebviewMain as any).webviewManager, 'createOrShowPanel');
         });
 
         afterEach(() => {
             jest.restoreAllMocks();
         });
 
-        it('opens the solution in the Software Components custom editor', async () => {
+        it('opens Software Components as a standalone panel', async () => {
             await (componentsPacksWebviewMain as any).openWebview('somePath');
-            expect(commandsProvider.executeCommand).toHaveBeenCalledWith(
-                'vscode.openWith',
-                expect.objectContaining({ query: 'cmsis=components' }),
-                MANAGE_COMPONENTS_WEBVIEW_OPTIONS.viewType,
-                expect.objectContaining({ preview: false }),
-            );
+            expect(createOrShowPanelSpy).toHaveBeenCalledTimes(1);
+            expect(commandsProvider.executeCommand).not.toHaveBeenCalledWith('vscode.openWith', expect.anything(), expect.anything(), expect.anything());
         });
 
         it('does not call debounce_load when cprojectPath is undefined', async () => {
@@ -703,77 +700,30 @@ describe('ComponentsPacksWebviewMain', () => {
         });
     });
 
-    describe('custom document lifecycle', () => {
-        const testData = new TestDataHandler();
-        const uri = vscode.Uri.file('/workspace/Example.csolution.yml').with({ query: 'cmsis=components' });
-        const project = '/workspace/App.cproject.yml';
-        const edit: Messages.OutgoingMessage = { type: 'UNLINK_PACKAGE', packName: 'ARM::CMSIS' };
-
-        afterAll(() => testData.dispose());
-
-        const attach = async (backupId?: string) => {
-            const document = await componentsPacksWebviewMain.openCustomDocument(uri, { backupId, untitledDocumentData: undefined });
-            (webviewManager as any).attachPanel = jest.fn();
-            componentsPacksWebviewMain.resolveCustomEditor(document, { webview: {} } as vscode.WebviewPanel);
-            return document;
-        };
-
+    describe('confirmPendingChanges', () => {
         beforeEach(() => {
-            (solutionManager as { loadState: SolutionLoadState }).loadState = { solutionPath: uri.fsPath, converted: true, loaded: true };
-            solutionManager.getCsolution()!.solutionPath = uri.fsPath;
-            componentsPacksWebviewMain.currentProject = { solutionPath: uri.fsPath, project: { projectId: project, projectName: 'App' } };
-        });
-
-        it('reports an edit to VS Code and keeps pending changes when saving fails', async () => {
-            const document = await attach();
-            const changes = jest.fn();
-            const subscription = componentsPacksWebviewMain.onDidChangeCustomDocument(changes);
+            componentsPacksWebviewMain.usedItems = { success: true, components: [], packs: [] };
             jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
-            const save = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-
-            await (componentsPacksWebviewMain as any).handleMessage(edit);
-            expect(changes).toHaveBeenCalledWith({ document });
-            await expect(componentsPacksWebviewMain.saveCustomDocument(document)).rejects.toThrow('Failed to save Software Components');
-            expect(document.edits).toEqual([{ message: edit, project, target: undefined }]);
-            await componentsPacksWebviewMain.saveCustomDocument(document);
-            expect(document.edits).toEqual([]);
-            expect(save).toHaveBeenCalledTimes(2);
-            subscription.dispose();
         });
 
-        it('restores a backup by replaying the edits without saving them to disk', async () => {
-            const document = await attach();
-            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
-            await (componentsPacksWebviewMain as any).handleMessage(edit);
-            const destination = vscode.Uri.file(path.join(testData.tmpDir, 'components.backup'));
-            const backup = await componentsPacksWebviewMain.backupCustomDocument(document, { destination });
-            (componentsPacksWebviewMain as any).dispose();
-            const restored = await attach(backup.id);
-            const unlock = jest.spyOn(solutionManager.getCsolution()!.cbuildPackFile, 'unlockPackage');
-            jest.spyOn(componentsPacksWebviewMain as any, 'debounce_load').mockResolvedValue(undefined);
-            jest.spyOn(componentsPacksWebviewMain as any, 'sendSolutionData').mockResolvedValue(undefined);
-            const save = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet');
+        it('cancels the solution change and preserves the pending changes', async () => {
+            const prompt = jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Cancel' });
 
-            await (componentsPacksWebviewMain as any).handleMessage({ type: 'REQUEST_INITIAL_DATA' });
-            expect(unlock).toHaveBeenCalledWith(edit.packName);
-            expect(save).not.toHaveBeenCalled();
-            expect(restored.restorePending).toBe(false);
-            await backup.delete();
+            expect(await componentsPacksWebviewMain.confirmPendingChanges(async () => true)).toBe(false);
+
+            expect(prompt).toHaveBeenCalledTimes(1);
+            expect(await componentsPacksWebviewMain.isModifiedBeforeBuild()).toBe(true);
+            expect(webviewManager.createOrShowPanel).not.toHaveBeenCalled();
         });
 
-        it('returns the native close result when changing away from a dirty editor', async () => {
-            const group = { viewColumn: 2 as vscode.ViewColumn, tabs: [] as vscode.Tab[] };
-            const tab = { group, input: new vscode.TabInputCustom(uri, MANAGE_COMPONENTS_WEBVIEW_OPTIONS.viewType), isDirty: true } as unknown as vscode.Tab;
-            group.tabs = [tab];
-            const original = vscode.window.tabGroups;
-            const close = jest.fn().mockResolvedValue(false);
-            Object.assign(vscode.window, { tabGroups: { all: [group], close } });
-            try {
-                expect(await componentsPacksWebviewMain.confirmPendingChanges(async () => true)).toBe(false);
-                expect(close).toHaveBeenCalledWith(tab, true);
-            } finally {
-                Object.assign(vscode.window, { tabGroups: original });
-            }
+        it('cancels the solution change when saving fails', async () => {
+            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Save' });
+            const save = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(false);
+
+            expect(await componentsPacksWebviewMain.confirmPendingChanges(async () => true)).toBe(false);
+
+            expect(save).toHaveBeenCalledTimes(1);
+            expect(messageProvider.showErrorMessage).toHaveBeenCalledWith('Failed to save Software Components changes.');
         });
     });
 
@@ -1272,6 +1222,77 @@ describe('ComponentsPacksWebviewMain', () => {
             expect((componentsPacksWebviewMain as any).validations).toEqual({ success: false, result: 'UNDEFINED', validation: [] });
         });
 
+        it('saves and then disposes when user picks Save on unsaved changes', async () => {
+            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
+            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(true);
+            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Save' } as any);
+
+            (componentsPacksWebviewMain as any).currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
+            (componentsPacksWebviewMain as any).usedItems = { components: [], packs: [], success: true };
+
+            webviewManager.didDisposeEmitter.fire();
+            await waitTimeout();
+
+            expect(applySpy).toHaveBeenCalledTimes(1);
+            expect((componentsPacksWebviewMain as any).project).toBeUndefined();
+        });
+
+        it('disposes without saving when user picks Don\'t Save on unsaved changes', async () => {
+            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
+            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(undefined);
+            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: "Don't Save" } as any);
+            jest.mocked(csolutionService.loadSolution).mockResolvedValue({ success: true });
+            jest.spyOn(solutionManager.getCsolution()!, 'getActiveTargetType').mockReturnValue('CM3');
+
+            (componentsPacksWebviewMain as any).currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
+            (componentsPacksWebviewMain as any).usedItems = { components: [], packs: [], success: true };
+
+            webviewManager.didDisposeEmitter.fire();
+            await waitTimeout();
+
+            expect(applySpy).not.toHaveBeenCalled();
+            expect(csolutionService.loadSolution).toHaveBeenCalledWith({
+                solution: solutionManager.getCsolution()!.solutionPath,
+                activeTarget: 'CM3',
+            });
+            expect((componentsPacksWebviewMain as any).project).toBeUndefined();
+        });
+
+        it('keeps the view state when reloading the saved solution fails during discard', async () => {
+            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
+            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: "Don't Save" });
+            jest.mocked(csolutionService.loadSolution).mockResolvedValue({ success: false, message: 'Reload failed' });
+            componentsPacksWebviewMain.usedItems = usedItemsReturn as any;
+            componentsPacksWebviewMain.currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
+            const currentProject = componentsPacksWebviewMain.currentProject;
+
+            await (componentsPacksWebviewMain as any).disposeInternal();
+
+            expect(messageProvider.showErrorMessage).toHaveBeenCalledWith('Reload failed');
+            expect(webviewManager.createOrShowPanel).toHaveBeenCalledTimes(1);
+            expect(componentsPacksWebviewMain.currentProject).toBe(currentProject);
+            expect(componentsPacksWebviewMain.usedItems).toBe(usedItemsReturn);
+        });
+
+        it('reopens panel and keeps state when user picks Cancel on unsaved changes', async () => {
+            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
+            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(undefined);
+            const reopenSpy = jest.spyOn((componentsPacksWebviewMain as any).webviewManager, 'createOrShowPanel');
+            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Cancel' } as any);
+
+            (componentsPacksWebviewMain as any).currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
+            (componentsPacksWebviewMain as any).usedItems = { components: [], packs: [], success: true };
+
+            webviewManager.didDisposeEmitter.fire();
+            await waitTimeout();
+
+            expect(applySpy).not.toHaveBeenCalled();
+            expect(reopenSpy).toHaveBeenCalledTimes(1);
+            expect((componentsPacksWebviewMain as any).project).toEqual({
+                solutionPath: 'sol',
+                project: { projectId: 'proj', projectName: 'proj' }
+            });
+        });
     });
 
     describe('openWebview context selection', () => {
@@ -1842,15 +1863,12 @@ describe('ComponentsPacksWebviewMain', () => {
                     references = packIds.map(pack => ({ pack, origin: target, selected: true }));
                     return { success: true };
                 });
+                jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: "Don't Save" });
                 jest.spyOn(componentsPacksWebviewMain as any, 'filterAvailablePacks').mockResolvedValue({ packs: {} });
                 jest.mocked(csolutionService.getComponentsTree).mockResolvedValue({ success: true, classes: [] });
 
                 await (componentsPacksWebviewMain as any).handleMessage({ type: 'UNSELECT_PACKAGE', target, packId: firstPack });
-                const uri = vscode.Uri.file(path.resolve(solutionManager.getCsolution()!.solutionPath));
-                solutionManager.getCsolution()!.solutionPath = uri.fsPath;
-                const document = await componentsPacksWebviewMain.openCustomDocument(uri, { backupId: undefined, untitledDocumentData: undefined });
-                await componentsPacksWebviewMain.revertCustomDocument(document);
-                (componentsPacksWebviewMain as any).dispose();
+                await (componentsPacksWebviewMain as any).disposeInternal();
                 expect(await componentsPacksWebviewMain.isModifiedBeforeBuild()).toBe(false);
                 await componentsPacksWebviewMain.openWebview('proj', undefined);
 
