@@ -54,7 +54,7 @@ export type AdapterTemplateContext = {
     processors?: Partial<NonNullable<Device['processors']>[number]>[];
 };
 
-/** Adds the selected adapter's registry defaults to the config exposed to UI expressions. */
+/** Adds the selected adapter's registry defaults to the config exposed to UI expressions and preview inspection. */
 export function configWithDefaults(config: Record<string, unknown>, defaults: Record<string, unknown> = {}): Record<string, unknown> {
     return { ...config, defaults };
 }
