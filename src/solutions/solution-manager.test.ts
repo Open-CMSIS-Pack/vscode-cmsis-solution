@@ -446,6 +446,28 @@ describe('SolutionManager', () => {
         expect(solutionManager.loadState).toEqual(expect.objectContaining({ converted: true, dirty: false }));
     });
 
+    it('waits for debug preparation before publishing conversion completion', async () => {
+        await activateTestSolution();
+        let finishPreparation!: () => void;
+        const preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
+        let signalStarted!: () => void;
+        const started = new Promise<void>(resolve => { signalStarted = resolve; });
+        commandsProvider.executeCommandIfRegistered.mockImplementationOnce(() => {
+            signalStarted();
+            return preparation;
+        });
+        loadStateChangeListener.mockClear();
+        loadBuildFilesListener.mockClear();
+        const completed = solutionManager['handleSolutionConvertCompleted'](convertResultData);
+        await started;
+        expect(loadStateChangeListener).not.toHaveBeenCalled();
+        expect(loadBuildFilesListener).not.toHaveBeenCalled();
+        finishPreparation();
+        await completed;
+        expect(loadStateChangeListener).toHaveBeenCalled();
+        expect(loadBuildFilesListener).toHaveBeenCalled();
+    });
+
     it('does not request cbuild setup for an error completion', async () => {
         await activateTestSolution();
         convertMock.mockClear();

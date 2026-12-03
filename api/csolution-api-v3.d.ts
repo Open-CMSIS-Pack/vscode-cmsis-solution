@@ -20,6 +20,10 @@ import type * as vscode from 'vscode';
 /** API V3 retains the existing V2 operations, with build result capture. */
 export interface CsolutionApiV3 extends CsolutionApiV2 {
     dispose(): void;
+    /** Load the program and start debugging with the active launch configuration. Resolves to true when VS Code starts the session, or false if it cannot start. */
+    loadAndDebug(): Promise<boolean>;
+    /** Connect the debugger to an existing target using the active attach configuration. Resolves to true when VS Code starts the attach session, or false if it cannot attach. */
+    attachDebugger(): Promise<boolean>;
     /** Await captured output and completion of a CMSIS Solution task from any entry point. Repeated calls return the same promise. Rejects unknown executions, including builds from before capture was active. Results are retained while the execution handle remains reachable. */
     getBuildResult(execution: vscode.TaskExecution): Promise<CsolutionApiV3.BuildResult>;
     /** Latest completed build for the active loaded solution and target, including failures; undefined if none was observed. Excludes clean/setup tasks and does not wait for running builds. A recorded success does not establish that sources or artifacts are up to date. */

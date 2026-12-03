@@ -102,6 +102,7 @@ describe('Csolution Extension APIv2', () => {
             { executeCommand: jest.fn() },
             { convertSolution: jest.fn() },
             { getClangdContext: jest.fn(), setClangdContext: jest.fn() },
+            { loadAndDebug: jest.fn(), attachDebugger: jest.fn() },
         );
     });
 

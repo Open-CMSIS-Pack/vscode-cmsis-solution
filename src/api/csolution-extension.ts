@@ -27,6 +27,7 @@ import type { CsolutionService } from '../json-rpc/csolution-rpc-client';
 import type { CommandsProvider } from '../vscode-api/commands-provider';
 import type { SolutionConverter } from '../solutions/solution-converter';
 import type { ClangdManager } from '../solutions/clangd-manager';
+import type { CmsisCommands } from '../tasks/commands/cmsis-commands';
 
 export class CsolutionExtensionImpl implements CsolutionExtension {
     private readonly apis: { dispose: () => unknown }[] = [];
@@ -41,6 +42,7 @@ export class CsolutionExtensionImpl implements CsolutionExtension {
         private readonly commandsProvider: Pick<CommandsProvider, 'executeCommand'>,
         private readonly solutionConverter: Pick<SolutionConverter, 'convertSolution'>,
         private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
+        private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
     ) { }
 
     public async activate(context: ExtensionContext): Promise<void> {
@@ -59,7 +61,7 @@ export class CsolutionExtensionImpl implements CsolutionExtension {
         if (version === 2) {
             api = new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider);
         } else if (version === 3) {
-            api = new CsolutionApiV3Impl(new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider), this.dataManager, this.solutionManager, this.csolutionService, this.toolsEnvironment, this.commandsProvider, this.solutionConverter, this.buildTaskProvider, this.clangdManager);
+            api = new CsolutionApiV3Impl(new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider), this.dataManager, this.solutionManager, this.csolutionService, this.toolsEnvironment, this.commandsProvider, this.solutionConverter, this.buildTaskProvider, this.clangdManager, this.debugActions);
         }
         if (api) {
             this.apis.push(api);

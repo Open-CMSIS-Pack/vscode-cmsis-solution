@@ -39,6 +39,7 @@ describe('CsolutionExtension', () => {
             { executeCommand: jest.fn() },
             { convertSolution: jest.fn() },
             { getClangdContext: jest.fn(), setClangdContext: jest.fn() },
+            { loadAndDebug: jest.fn(), attachDebugger: jest.fn() },
         );
 
         await extension.activate(context as unknown as ExtensionContext);
@@ -47,7 +48,7 @@ describe('CsolutionExtension', () => {
     const commandGetters = [
         'convertSolution', 'getSolutionFile', 'getActiveTarget', 'getDeviceName', 'getBoardName',
         'getDfpName', 'getBspName', 'getDfpPath', 'getBspPath', 'getPackRootPath', 'getCbuildRunFile',
-        'getClangdContext', 'setClangdContext',
+        'getClangdContext', 'setClangdContext', 'loadAndDebug', 'attachDebugger',
     ];
 
     it('returns the APIv2', () => {
