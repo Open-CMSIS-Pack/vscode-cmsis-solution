@@ -25,6 +25,7 @@ import { stripTwoExtensions } from '@open-cmsis-pack/cmsis-common/string-utils';
 import { solutionManagerFactory } from '../../solutions/solution-manager.factories';
 import { csolutionFactory } from '../../solutions/csolution.factory';
 import { CmsisSettingsJsonFile } from '../../global/cmsis-settings-json-file';
+import { ProjectFileUpdaterImpl } from '../../solutions/edit/project-file-updater';
 import * as fsUtils from '../../utils/fs-utils';
 import * as vscodeUtils from '../../utils/vscode-utils';
 import { csolutionServiceFactory } from '../../json-rpc/csolution-rpc-client.factory';
@@ -198,6 +199,36 @@ describe('manage-solution-controller', () => {
         expect(copySolution).not.toHaveBeenCalled();
         expect(copySettings).not.toHaveBeenCalled();
         expect(solutionManager.refresh).not.toHaveBeenCalled();
+    });
+
+    it('preserves both pack and target edits when VS Code saves both editors together', async () => {
+        const data = new TestDataHandler();
+        try {
+            const directory = data.copyTestDataToTmp('solutions/simple');
+            const solutionPath = path.join(directory, 'test.csolution.yml');
+            const projectPath = path.join(directory, 'project.cproject.yml');
+            const solutionManager = solutionManagerFactory({
+                getCsolution: jest.fn().mockReturnValue(csolutionFactory({ solutionPath })),
+            });
+            const controller = new ManageSolutionController();
+            await controller.loadSolution(solutionPath);
+            controller.activeTargetSetWrap.addImage('target-image.axf');
+            const updater = new ProjectFileUpdaterImpl(solutionManager);
+
+            expect(await Promise.all([
+                updater.updateUsedItems('project.Debug+TEST_TARGET', projectPath, {
+                    success: true, components: [], packs: [{ pack: 'ARM::CMSIS', origin: solutionPath, selected: true }],
+                }),
+                controller.saveSolution(solutionManager),
+            ])).toEqual([true, true]);
+
+            const savedSolution = new TextFile(solutionPath);
+            expect(await savedSolution.load()).toBe(ETextFileResult.Success);
+            expect(savedSolution.text).toContain('pack: ARM::CMSIS');
+            expect(savedSolution.text).toContain('target-image.axf');
+        } finally {
+            data.dispose();
+        }
     });
 
     it('refreshes after a modified solution save in dirty-only mode', async () => {

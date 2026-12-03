@@ -24,6 +24,9 @@ import { CTreeItem, ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { pathsEqual } from '../../utils/path-utils';
 import { backToForwardSlashes } from '../../utils/path-utils';
 import { matchesContext } from '../../utils/context-utils';
+import { Mutex } from 'async-mutex';
+
+export const solutionConfigurationSave = new Mutex();
 
 /**
  * Interface to update cproject.yml and used clayer.yml files
@@ -51,6 +54,10 @@ export class ProjectFileUpdaterImpl implements ProjectFileUpdater {
     }
 
     public async updateUsedItems(context: string, projectFile: string, usedItems: UsedItems): Promise<boolean> {
+        return solutionConfigurationSave.runExclusive(() => this.writeUsedItems(context, projectFile, usedItems));
+    }
+
+    private async writeUsedItems(context: string, projectFile: string, usedItems: UsedItems): Promise<boolean> {
         const csolution = this.solutionManager.getCsolution();
         if (!csolution || projectFile.length == 0) {
             return false;
@@ -64,7 +71,7 @@ export class ProjectFileUpdaterImpl implements ProjectFileUpdater {
         }
 
         let changed = false;
-        if (await this.updateUsedItemsInYmlFile(csolution.solutionPath, usedItems, false)) {
+        if (csolution.solutionPath && await this.updateUsedItemsInYmlFile(csolution.solutionPath, usedItems, false)) {
             changed = true;
         }
         if (await this.updateUsedItemsInYmlFile(projectFile, usedItems, true)) {
@@ -97,7 +104,7 @@ export class ProjectFileUpdaterImpl implements ProjectFileUpdater {
         const ymlFile = new CTreeItemYamlFile();
         const result = await ymlFile.load(fileName);
         if (result === ETextFileResult.Error || result === ETextFileResult.NotExists) {
-            return false;
+            throw new Error(`Could not read '${fileName}' to save Software Components changes.`);
         }
         const top = ymlFile.topItem;
         if (!top) {
@@ -117,6 +124,9 @@ export class ProjectFileUpdaterImpl implements ProjectFileUpdater {
         this.cleanupEmptyNode(packsItem);
 
         const res = await ymlFile.save();
+        if (res === ETextFileResult.Error || res === ETextFileResult.NotExists) {
+            throw new Error(`Could not save Software Components changes in '${fileName}'.`);
+        }
         return res === ETextFileResult.Success;
     }
 
