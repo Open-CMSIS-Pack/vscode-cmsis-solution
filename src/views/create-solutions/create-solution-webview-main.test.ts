@@ -28,10 +28,14 @@ import { MockCommandsProvider, commandsProviderFactory } from '../../vscode-api/
 import { MockWorkspaceFoldersProvider, workspaceFoldersProviderFactory } from '../../vscode-api/workspace-folders-provider.factories';
 import { newProjectFactory } from './cmsis-solution-types.factories';
 import { SolutionCreator } from '../../solutions/solution-creator';
-import { dataManagerFactory, MockDataManager } from '../../data-manager/data-manager.factories';
+import { boardDataFactory, dataManagerFactory, MockDataManager } from '../../data-manager/data-manager.factories';
+import { DataSet } from '../../data-manager/dataset';
 import { pathsEqual } from '../../utils/path-utils';
 import { CreateSolutionData } from './create-solution-data';
 import { CreateSolutionController } from './create-solution-controller';
+import { SolutionEventHub } from '../../solutions/solution-event-hub';
+import { SolutionLoadStateChangeEvent } from '../../solutions/solution-manager';
+import { vscodeMomentoFactory } from '../../vscode-api/memento.factories';
 
 jest.mock('fs', () => ({
     existsSync: jest.fn(),
@@ -65,12 +69,15 @@ describe('CreateSolutionWebviewMain', () => {
     let webviewManager: {
         onDidReceiveMessage: vscode.Event<Messages.OutgoingMessage>;
         onDidDispose: vscode.Event<void>;
+        isPanelActive: boolean;
         activate: jest.Mock;
         sendMessage: jest.Mock;
         asWebviewUri: (uri: URI) => string;
     };
 
     let receiveMessageEmitter: vscode.EventEmitter<Messages.OutgoingMessage>;
+    let solutionLoadEmitter: vscode.EventEmitter<SolutionLoadStateChangeEvent>;
+    let eventHub: SolutionEventHub;
     let webviewMain: CreateSolutionWebviewMain;
     let messageProvider: MockMessageProvider;
     let workspaceFoldersProvider: MockWorkspaceFoldersProvider;
@@ -85,10 +92,13 @@ describe('CreateSolutionWebviewMain', () => {
         (vscode.workspace as unknown as { workspaceFolders: WorkspaceFolder[] }).workspaceFolders = [{ uri: WORKSPACE_ROOT_URI } as WorkspaceFolder];
 
         receiveMessageEmitter = new vscode.EventEmitter();
+        solutionLoadEmitter = new vscode.EventEmitter();
+        eventHub = new SolutionEventHub();
 
         webviewManager = {
             onDidReceiveMessage: receiveMessageEmitter.event,
             onDidDispose: new vscode.EventEmitter<void>().event,
+            isPanelActive: true,
             activate: jest.fn(),
             sendMessage: jest.fn(),
             asWebviewUri: () => 'test-webview-uri',
@@ -102,7 +112,7 @@ describe('CreateSolutionWebviewMain', () => {
 
         mockSolutionCreator = { createSolution: jest.fn() };
 
-        const extensionContext = { extensionUri: EXTENSION_URI } as unknown as ExtensionContext;
+        const extensionContext = { extensionUri: EXTENSION_URI, globalState: vscodeMomentoFactory() } as unknown as ExtensionContext;
         const dataModel = new CreateSolutionData(extensionContext, webviewManager.asWebviewUri, dataManager);
         const controller = new CreateSolutionController(
             dataModel,
@@ -120,6 +130,8 @@ describe('CreateSolutionWebviewMain', () => {
             messageProvider,
             commandsProvider,
             workspaceFoldersProvider,
+            { getCsolution: () => undefined, loadState: {}, onDidChangeLoadState: solutionLoadEmitter.event },
+            eventHub,
             webviewManager as unknown as WebviewManager<Messages.IncomingMessage, Messages.OutgoingMessage>,
             controller,
             dataModel,
@@ -191,7 +203,7 @@ describe('CreateSolutionWebviewMain', () => {
             requestId,
         });
 
-        resolveTargetData({ data: { boards: [], devices: [] }, errors: [] });
+        resolveTargetData({ data: { boards: [], devices: [] }, errors: [], history: [] });
         await waitTimeout();
 
         expect(webviewManager.sendMessage).toHaveBeenCalledWith({
@@ -236,27 +248,48 @@ describe('CreateSolutionWebviewMain', () => {
         expect(webviewManager.sendMessage).toHaveBeenCalledWith({ type: 'SOLUTION_LOCATION', requestId, data: { path: defaultLocation } });
     });
 
-    it('sends the name of the connected board when it receives DATA_GET_CONNECTED_DEVICE', async () => {
-        const expectedBoardName = 'blorp';
+    it('uses the connected board as the default when there is no saved hardware', async () => {
+        const board = boardDataFactory({ name: 'Connected board' });
+        dataManager.getAllBoards.mockResolvedValue(new DataSet([board]));
+        dataManager.getAllDevices.mockResolvedValue(new DataSet([]));
         commandsProvider.executeCommandIfRegistered.mockImplementation(command => {
             if (command === 'device-manager.getBuildTargetName') {
-                return Promise.resolve(expectedBoardName);
+                return Promise.resolve(board.name);
             } else {
                 return Promise.resolve();
             }
         });
-        receiveMessageEmitter.fire({ type: 'DATA_GET_CONNECTED_DEVICE', requestId });
+        receiveMessageEmitter.fire({ type: 'DATA_GET_HARDWARE_DEFAULTS', requestId });
 
         await waitTimeout();
 
-        const expectedMessage: Messages.IncomingMessage = {
-            type: 'CONNECTED_BOARD',
+        expect(webviewManager.sendMessage).toHaveBeenCalledWith({
+            type: 'HARDWARE_DEFAULTS',
             requestId,
-            data: { name: expectedBoardName },
-        };
+            data: { board: expect.objectContaining({ key: board.id.key }) },
+        });
+    });
 
-        const hardwareInfoMessage = webviewManager.sendMessage.mock.calls.find(callArguments => callArguments[0].type === expectedMessage.type)[0];
+    it('refreshes the open panel on pack completion and when a solution becomes loaded', async () => {
+        dataManager.getAllBoards.mockResolvedValue(new DataSet([]));
+        dataManager.getAllDevices.mockResolvedValue(new DataSet([]));
+        receiveMessageEmitter.fire({ type: 'DATA_GET_TARGETS', requestId });
+        await waitTimeout();
+        expect(dataManager.getAllBoards).toHaveBeenCalledTimes(1);
 
-        expect(hardwareInfoMessage).toEqual(expectedMessage);
+        eventHub.firePacksLoaded({ reason: 'load' });
+        eventHub.firePacksLoaded({ reason: 'reload' });
+        const solutionPath = 'demo.csolution.yml';
+        solutionLoadEmitter.fire({ previousState: { solutionPath }, newState: { solutionPath, loaded: true } });
+        expect(webviewManager.sendMessage.mock.calls.slice(-3)).toEqual([
+            [{ type: 'REFRESH_HARDWARE', resetSelection: false }],
+            [{ type: 'REFRESH_HARDWARE', resetSelection: false }],
+            [{ type: 'REFRESH_HARDWARE', resetSelection: true }],
+        ]);
+
+        receiveMessageEmitter.fire({ type: 'DATA_GET_TARGETS', requestId: 'refreshed' });
+        await waitTimeout();
+        expect(dataManager.getAllBoards).toHaveBeenCalledTimes(2);
+        expect(dataManager.getAllDevices).toHaveBeenCalledTimes(2);
     });
 });

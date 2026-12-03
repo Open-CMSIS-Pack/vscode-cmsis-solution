@@ -29,7 +29,10 @@ type LoadPacksResult = Awaited<ReturnType<CsolutionService['loadPacks']>>;
 
 describe('CsolutionService pack catalog readiness', () => {
     it('waits for packs before GetPacksInfo without loading a solution', async () => {
-        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, {} as SolutionEventHub);
+        const eventHub = new SolutionEventHub();
+        const listener = jest.fn();
+        eventHub.onDidLoadPacks(listener);
+        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, eventHub);
         const internal = service as unknown as {
             initializePacks(): Promise<LoadPacksResult>;
             transceive(method: string, args?: unknown): Promise<unknown>;
@@ -43,10 +46,12 @@ describe('CsolutionService pack catalog readiness', () => {
         const args = { context: '', all: true };
         const request = service.getPacksInfo(args);
         expect(transceive).not.toHaveBeenCalled();
+        expect(listener).not.toHaveBeenCalled();
         finishLoading({ success: true });
         await initialLoad;
         await request;
         expect(transceive).toHaveBeenCalledWith('GetPacksInfo', args);
+        expect(listener.mock.calls).toEqual([[{ reason: 'load' }]]);
         expect(initialize).toHaveBeenCalledTimes(1);
         await service.getPacksInfo(args);
         expect(initialize).toHaveBeenCalledTimes(1);
@@ -57,7 +62,7 @@ describe('CsolutionService pack catalog readiness', () => {
     });
 
     it('rejects failed initialization and retries on a later pack query', async () => {
-        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, {} as SolutionEventHub);
+        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, new SolutionEventHub());
         const internal = service as unknown as {
             initializePacks(): Promise<LoadPacksResult>;
             transceive(method: string, args?: unknown): Promise<unknown>;
@@ -77,7 +82,7 @@ describe('CsolutionService pack catalog readiness', () => {
     });
 
     it('does not retry a failed load for queries already waiting on it', async () => {
-        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, {} as SolutionEventHub);
+        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, new SolutionEventHub());
         const internal = service as unknown as {
             initializePacks(): Promise<LoadPacksResult>;
             transceive(method: string, args?: unknown): Promise<unknown>;
@@ -99,7 +104,7 @@ describe('CsolutionService pack catalog readiness', () => {
     });
 
     it('waits for new pack initialization after a session terminates', async () => {
-        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, {} as SolutionEventHub);
+        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, new SolutionEventHub());
         const internal = service as unknown as {
             initializePacks(): Promise<LoadPacksResult>;
             transceive(method: string, args?: unknown): Promise<unknown>;
@@ -122,7 +127,10 @@ describe('CsolutionService pack catalog readiness', () => {
     });
 
     it('waits for overlapping pack loads to finish in order', async () => {
-        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, {} as SolutionEventHub);
+        const eventHub = new SolutionEventHub();
+        const listener = jest.fn();
+        eventHub.onDidLoadPacks(listener);
+        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, eventHub);
         const internal = service as unknown as {
             initializePacks(): Promise<LoadPacksResult>;
             transceive(method: string, args?: unknown): Promise<unknown>;
@@ -142,14 +150,16 @@ describe('CsolutionService pack catalog readiness', () => {
         await Promise.resolve();
         expect(initialize).toHaveBeenCalledTimes(2);
         expect(transceive).not.toHaveBeenCalled();
+        expect(listener).not.toHaveBeenCalled();
         finishSecond({ success: true });
         await reload;
         await expect(request).resolves.toEqual({ success: true, packs: [] });
         expect(transceive).toHaveBeenCalledTimes(1);
+        expect(listener.mock.calls).toEqual([[{ reason: 'load' }]]);
     });
 
     it('does not run a queued load after termination', async () => {
-        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, {} as SolutionEventHub);
+        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, new SolutionEventHub());
         const internal = service as unknown as {
             initializePacks(): Promise<LoadPacksResult>;
             onTerminate(): void;
@@ -417,7 +427,7 @@ describe('csolution-rpc-client', () => {
         it('emits a reload event without running a refresh command', async () => {
             const neverResolves = new Promise<void>(() => undefined);
             const listener = jest.fn();
-            eventHub.onDidReloadPacks(listener);
+            eventHub.onDidLoadPacks(listener);
             service = createService(undefined, {
                 executeCommand: jest.fn().mockReturnValue(neverResolves),
                 registerCommand: jest.fn(),
@@ -438,14 +448,14 @@ describe('csolution-rpc-client', () => {
             const result = await service.reloadPacks();
 
             expect(result).toEqual({ success: true });
-            expect(listener).toHaveBeenCalledTimes(1);
+            expect(listener.mock.calls).toEqual([[{ reason: 'reload' }]]);
             expect(service.commandsProvider.executeCommand).not.toHaveBeenCalled();
         });
 
         it('does not emit a reload event when loading packs fails', async () => {
             const listener = jest.fn();
-            eventHub.onDidReloadPacks(listener);
-            jest.spyOn(service as any, 'loadPacks').mockResolvedValue({ success: false });
+            eventHub.onDidLoadPacks(listener);
+            jest.spyOn(service as any, 'initializePacks').mockResolvedValue({ success: false });
 
             expect(await service.reloadPacks()).toEqual({ success: false });
             expect(listener).not.toHaveBeenCalled();

@@ -17,7 +17,7 @@ import { getCmsisPackRoot, getCmsisToolboxRoot } from '../utils/path-utils';
 import { Environment, EnvironmentManager } from '../desktop/env-manager';
 import { Mutex } from 'async-mutex';
 import { CommandsProvider } from '../vscode-api/commands-provider';
-import { SolutionEventHub } from '../solutions/solution-event-hub';
+import { PackLoadEvent, SolutionEventHub } from '../solutions/solution-event-hub';
 export * from './interface/rpc-interface';
 
 
@@ -116,7 +116,7 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
         return this.cachedVersion;
     }
 
-    public loadPacks() {
+    public loadPacks(reason: PackLoadEvent['reason'] = 'load') {
         const previous = this.packsReady;
         this.packsFailed = false;
         const ready: ReturnType<RpcInterface['loadPacks']> = previous
@@ -125,7 +125,14 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
             : this.initializePacks();
         this.packsReady = ready;
         void ready.then(
-            result => { if (this.packsReady === ready) { this.packsFailed = !result.success; } },
+            result => {
+                if (this.packsReady === ready) {
+                    this.packsFailed = !result.success;
+                    if (result.success) {
+                        this.eventHub.firePacksLoaded({ reason });
+                    }
+                }
+            },
             () => { if (this.packsReady === ready) { this.packsFailed = true; } },
         );
         return ready;
@@ -145,12 +152,8 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
     }
 
 
-    private async reloadPacks() {
-        const result = await this.loadPacks();
-        if (result.success) {
-            await this.eventHub.firePacksReloaded();
-        }
-        return result;
+    private reloadPacks() {
+        return this.loadPacks('reload');
     }
 
     public getCsolutionBin(): string {

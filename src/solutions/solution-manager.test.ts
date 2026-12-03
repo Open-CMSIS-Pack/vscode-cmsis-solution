@@ -378,15 +378,16 @@ describe('SolutionManager', () => {
     });
 
     it.each([
-        ['automatic', undefined, false],
-        ['dirty-only', false, true],
-    ] as const)('handles a pack reload in %s mode without converting or setting up', async (_mode, autoConvert, expectedDirty) => {
+        ['reload', 'automatic', undefined, false],
+        ['reload', 'dirty-only', false, true],
+        ['load', 'dirty-only', false, false],
+    ] as const)('handles a pack %s in %s mode without converting or setting up', async (reason, _mode, autoConvert, expectedDirty) => {
         autoRefreshOnFileChange = autoConvert;
         await activateTestSolution();
         convertMock.mockClear();
         cbuildSetupRequestedListener.mockClear();
 
-        await eventHub.firePacksReloaded();
+        eventHub.firePacksLoaded({ reason });
 
         expect(solutionManager.loadState).toEqual(expect.objectContaining({ converted: true, dirty: expectedDirty }));
         expect(convertMock).not.toHaveBeenCalled();
