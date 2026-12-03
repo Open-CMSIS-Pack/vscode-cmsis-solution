@@ -183,9 +183,32 @@ export class ManageSolutionCustomEditorProvider implements vscode.CustomEditorPr
             return;
         }
 
-        await this.commandsProvider.executeCommand(COMMAND_OPEN_SOLUTION, document.uri.fsPath);
+        // A solution change can close tabs that VS Code is still restoring.
+        // Let VS Code finish resolving this editor before waiting for that close.
+        let disposed = false;
+        const listener = webviewPanel.onDidDispose(() => { disposed = true; });
+        void this.initializeEditor(document, webviewPanel, () => disposed || token.isCancellationRequested)
+            .catch(error => {
+                if (!disposed && !token.isCancellationRequested) {
+                    webviewPanel.dispose();
+                    void vscode.window.showErrorMessage(`Could not open Manage Solution: ${error}`);
+                }
+            })
+            .finally(() => listener.dispose());
+    }
 
-        if (token.isCancellationRequested) {
+    private async initializeEditor(
+        document: ManageSolutionDocument,
+        webviewPanel: vscode.WebviewPanel,
+        isCancelled: () => boolean,
+    ): Promise<void> {
+        const activated = await this.commandsProvider.executeCommand<boolean>(COMMAND_OPEN_SOLUTION, document.uri.fsPath);
+
+        if (isCancelled()) {
+            return;
+        }
+        if (activated === false) {
+            webviewPanel.dispose();
             return;
         }
         // Reuse a long-lived webview main and attach it to the current panel.
@@ -209,12 +232,14 @@ export class ManageSolutionCustomEditorProvider implements vscode.CustomEditorPr
             await webviewMain.activate(this.context);
             this.isWebviewMainActivated = true;
         }
+        if (isCancelled()) {
+            return;
+        }
         const backupSnapshot = document.consumeBackupSnapshot();
         if (backupSnapshot) {
             await webviewMain.applySnapshot(backupSnapshot);
         } else {
-            // don't await this, let the webview load and render before we send the data
-            webviewMain.sendContextData();
+            await webviewMain.sendContextData();
         }
     }
 
@@ -249,7 +274,7 @@ export function registerManageSolutionCommand(
     solutionManager: SolutionManager,
     configurationProvider: ConfigurationProvider,
     fileOpenGroupOrchestrator: FileOpenGroupOrchestrator = new FileOpenGroupOrchestratorImpl(),
-): vscode.Disposable {
+) {
     type EditorMode = 'ui' | 'text';
     type SolutionEditor = {
         uri: vscode.Uri;
@@ -260,11 +285,16 @@ export function registerManageSolutionCommand(
         switches: number;
         preferredTab?: vscode.Tab;
     };
+    type EditorLocation = {
+        group?: vscode.TabGroup;
+        viewColumn: vscode.ViewColumn;
+        preserveFocus: boolean;
+    };
 
     const editorSwitchStates = new Map<string, SolutionEditorSwitchState>();
     const closingTabs = new Set<vscode.Tab>();
     const hasSameUri = (left: vscode.Uri, right: vscode.Uri): boolean => left.toString() === right.toString();
-    const isCsolutionUri = (uri: vscode.Uri): boolean => uri.fsPath.endsWith('.csolution.yml');
+    const isCsolutionUri = (uri: vscode.Uri): boolean => /\.csolution\.ya?ml$/.test(uri.fsPath);
 
     const getSolutionEditor = (input: unknown): SolutionEditor | undefined => {
         if (input instanceof vscode.TabInputText && isCsolutionUri(input.uri)) {
@@ -308,12 +338,12 @@ export function registerManageSolutionCommand(
     };
 
     const getSolutionUri = (resource?: vscode.Uri): vscode.Uri | undefined => {
-        if (resource && resource.fsPath.endsWith('.csolution.yml')) {
+        if (resource && isCsolutionUri(resource)) {
             return resource;
         }
 
         const activeUri = vscode.window.activeTextEditor?.document?.uri;
-        if (activeUri && activeUri.fsPath.endsWith('.csolution.yml')) {
+        if (activeUri && isCsolutionUri(activeUri)) {
             return activeUri;
         }
 
@@ -325,31 +355,24 @@ export function registerManageSolutionCommand(
         return undefined;
     };
 
-    const closeOtherEditorModes = async (solutionUri: vscode.Uri, desiredMode: EditorMode): Promise<boolean> => {
-        if (!isSingleEditorModeEnabled()) {
-            return true;
-        }
-
-        const tabGroups = vscode.window.tabGroups;
-        if (!tabGroups) {
-            return true;
-        }
-
-        const tabsToClose = getTabs().filter(tab => {
-            const editor = getSolutionEditor(tab.input);
-            return editor && hasSameUri(editor.uri, solutionUri) && editor.mode !== desiredMode;
-        });
+    const closeTabs = async (tabsToClose: vscode.Tab[]): Promise<boolean> => {
         if (tabsToClose.length === 0) {
             return true;
         }
 
         tabsToClose.forEach(tab => closingTabs.add(tab));
         try {
-            return await tabGroups.close(tabsToClose, true);
+            return await vscode.window.tabGroups.close(tabsToClose, true);
         } finally {
             tabsToClose.forEach(tab => closingTabs.delete(tab));
         }
     };
+
+    const closeOtherEditorModes = (solutionUri: vscode.Uri, desiredMode: EditorMode): Promise<boolean> =>
+        closeTabs(isSingleEditorModeEnabled() ? getTabs().filter(tab => {
+            const editor = getSolutionEditor(tab.input);
+            return editor && hasSameUri(editor.uri, solutionUri) && editor.mode !== desiredMode;
+        }) : []);
 
     const enforceSingleEditorModeForUri = (editor: SolutionEditor, preferredTab: vscode.Tab): Promise<void> => {
         const switchState = getEditorSwitchState(editor.uri);
@@ -428,6 +451,44 @@ export function registerManageSolutionCommand(
         });
     };
 
+    const getEditorLocation = (tab: vscode.Tab): EditorLocation => {
+        const group = vscode.window.tabGroups.all.find(group => group.tabs.includes(tab));
+        return { group, viewColumn: group?.viewColumn ?? vscode.ViewColumn.Active, preserveFocus: !tab.isActive };
+    };
+    const openManageSolutionTab = (uri: vscode.Uri, location: EditorLocation) =>
+        commandsProvider.executeCommand('vscode.openWith', uri, ManageSolutionCustomEditorProvider.viewType, {
+            viewColumn: location.group?.viewColumn ?? location.viewColumn,
+            preview: false,
+            preserveFocus: location.preserveFocus,
+        });
+
+    let closedEditorLocation: EditorLocation | undefined;
+    const confirmSolutionChange = async (
+        currentPath: string,
+        confirmComponents: (prepareEditors: () => Promise<boolean>) => Promise<boolean>,
+    ): Promise<boolean> => {
+        let uiTab: vscode.Tab | undefined;
+        let location: EditorLocation | undefined;
+        let confirmed = false;
+        try {
+            confirmed = await confirmComponents(() => {
+                const dirtyTabs = getTabs().filter(tab => tab.isDirty && pathsEqual(getSolutionEditor(tab.input)?.uri.fsPath, currentPath));
+                uiTab = dirtyTabs.find(tab => getSolutionEditor(tab.input)?.mode === 'ui');
+                location = uiTab && getEditorLocation(uiTab);
+                return closeTabs(dirtyTabs);
+            });
+            if (confirmed) {
+                closedEditorLocation = location;
+            }
+            return confirmed;
+        } finally {
+            if (!confirmed && location && uiTab && !getTabs().includes(uiTab)
+                && pathsEqual(solutionManager.loadState.solutionPath, currentPath)) {
+                await openManageSolutionTab(vscode.Uri.file(currentPath), location);
+            }
+        }
+    };
+
     let observedSolutionPath = solutionManager.loadState.solutionPath;
     let replacementPending = false;
     const watchSolutionChanges = solutionManager.onDidChangeLoadState(({ newState }) => {
@@ -436,6 +497,8 @@ export function registerManageSolutionCommand(
             return;
         }
         observedSolutionPath = nextPath;
+        const previousLocation = closedEditorLocation;
+        closedEditorLocation = undefined;
         if (!nextPath || replacementPending) {
             return;
         }
@@ -444,19 +507,15 @@ export function registerManageSolutionCommand(
             const editor = getSolutionEditor(tab.input);
             return editor?.mode === 'ui' && !pathsEqual(editor.uri.fsPath, nextPath);
         });
-        if (!staleTabs.length) {
+        const targetTab = staleTabs.find(tab => tab.isActive) ?? staleTabs[0];
+        const location = previousLocation ?? (targetTab && getEditorLocation(targetTab));
+        if (!location) {
             return;
         }
-
-        const targetTab = staleTabs.find(tab => tab.isActive) ?? staleTabs[0];
-        const targetGroup = vscode.window.tabGroups.all.find(group => group.tabs.includes(targetTab));
-        const targetViewColumn = targetGroup?.viewColumn ?? vscode.ViewColumn.Active;
-        const preserveFocus = !targetTab.isActive;
         replacementPending = true;
         void (async () => {
-            staleTabs.forEach(tab => closingTabs.add(tab));
             try {
-                if (!await vscode.window.tabGroups.close(staleTabs, true)) {
+                if (!await closeTabs(staleTabs)) {
                     return;
                 }
                 let currentPath = solutionManager.loadState.solutionPath;
@@ -475,21 +534,16 @@ export function registerManageSolutionCommand(
                         currentPath = solutionManager.loadState.solutionPath;
                         continue;
                     }
-                    await commandsProvider.executeCommand('vscode.openWith', currentUri, ManageSolutionCustomEditorProvider.viewType, {
-                        viewColumn: targetGroup?.viewColumn ?? targetViewColumn,
-                        preview: false,
-                        preserveFocus,
-                    });
+                    await openManageSolutionTab(currentUri, location);
                     return;
                 }
             } finally {
-                staleTabs.forEach(tab => closingTabs.delete(tab));
                 replacementPending = false;
             }
         })().catch(error => console.error('Failed to reopen Manage Solution for the active solution:', error));
     });
 
-    return vscode.Disposable.from(
+    const disposable = vscode.Disposable.from(
         watchSolutionChanges,
         watchTabChangesForSingleEditorMode(),
         commandsProvider.registerCommand(
@@ -517,4 +571,5 @@ export function registerManageSolutionCommand(
             }
         ),
     );
+    return { dispose: () => disposable.dispose(), confirmSolutionChange };
 }

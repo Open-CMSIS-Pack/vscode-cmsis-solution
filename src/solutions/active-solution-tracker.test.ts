@@ -21,6 +21,7 @@ import {
     COMMAND_DEACTIVATE_SOLUTION,
     COMMAND_GET_SOLUTION_DIR,
     COMMAND_GET_SOLUTION_NAME,
+    COMMAND_OPEN_SOLUTION,
     dbgconfFileWatchPattern,
     solutionFileWatchPattern,
 } from './active-solution-tracker';
@@ -493,6 +494,40 @@ describe('ActiveSolutionTracker', () => {
         );
 
         expect(activeSolutionTracker.activeSolution).toBe(SOLUTION_URI_FOO.fsPath);
+    });
+
+    it.each([
+        [COMMAND_OPEN_SOLUTION, SOLUTION_URI_FOO.fsPath],
+        [COMMAND_DEACTIVATE_SOLUTION, undefined],
+    ])('waits for confirmation before changing the active solution through %s', async (command, nextPath) => {
+        let finishConfirmation!: (confirmed: boolean) => void;
+        const confirmation = new Promise<boolean>(resolve => { finishConfirmation = resolve; });
+        let startConfirmation!: () => void;
+        const confirmationStarted = new Promise<void>(resolve => { startConfirmation = resolve; });
+        const confirm = jest.fn().mockResolvedValueOnce(false).mockImplementationOnce(() => {
+            startConfirmation();
+            return confirmation;
+        });
+        const initialized = waitForEvent(activeSolutionTracker.onDidChangeActiveSolution);
+        await activeSolutionTracker.activate(context as unknown as vscode.ExtensionContext, confirm);
+        await initialized;
+        changeActiveListener.mockClear();
+        context.workspaceState.update.mockClear();
+        const run = () => commandsProvider.mockRunRegistered<boolean>(command, ...(nextPath ? [nextPath] : []));
+
+        expect(await run()).toBe(false);
+        expect(activeSolutionTracker.activeSolution).toBe(SOLUTION_URI_DEFAULT.fsPath);
+        expect(changeActiveListener).not.toHaveBeenCalled();
+        expect(context.workspaceState.update).not.toHaveBeenCalled();
+
+        const change = run();
+        await confirmationStarted;
+        expect(activeSolutionTracker.activeSolution).toBe(SOLUTION_URI_DEFAULT.fsPath);
+        finishConfirmation(true);
+        expect(await change).toBe(true);
+        expect(confirm.mock.calls).toEqual([[SOLUTION_URI_DEFAULT.fsPath], [SOLUTION_URI_DEFAULT.fsPath]]);
+        expect(activeSolutionTracker.activeSolution).toBe(nextPath);
+        expect(changeActiveListener).toHaveBeenCalledTimes(1);
     });
 
     describe('after activation', () => {

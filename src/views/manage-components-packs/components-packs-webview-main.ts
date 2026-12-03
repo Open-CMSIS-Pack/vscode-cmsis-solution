@@ -148,66 +148,54 @@ export class ComponentsPacksWebviewMain {
     }
 
     private async disposeInternal(): Promise<void> {
-        const discardView = () => {
-            this.currentProject = undefined;
-            this.componentTree = { success: false, classes: [] };
-            this.validations = { success: false, result: 'UNDEFINED', validation: [] };
-            this.usedItems = undefined;
-            this.cachedTargetSetData = undefined;
-            this.availablePacksCache = {};
-            this.availablePacksCacheLoaded = false;
-            this.availablePacksIndexTimestamp = undefined;
-            this.unlinkRequests.clear();
-            this.isLoading = false;
-            this.scope = ComponentScope.Solution;
-            this.pendingFocusPackId = undefined;
-        };
-
-        const hasBaseline = this.usedItems !== undefined;
-
-        if (hasBaseline && await this.isDirty()) {
-            const buttonOptions = [
-                { title: 'Save' },
-                { title: 'Don\'t Save' },
-                { title: 'Cancel', isCloseAffordance: true },
-            ];
-            const messageOptions: vscode.MessageOptions = { modal: true, detail: 'Your changes will be lost if you don\'t save them.\nPress cancel to continue editing.' };
-
-            const pick = (await vscode.window.showWarningMessage(
-                'Do you want to save the changes you made in the \'Software Components\' view?',
-                messageOptions,
-                ...buttonOptions,
-            )) || { title: 'Cancel' };
-
-            switch (pick.title) {
-                case 'Save':
-                    await this.handleApplyComponentSet();
-                    discardView();
-                    break;
-                case 'Cancel':
-                    this.webviewManager.createOrShowPanel();
-                    break;
-                case 'Don\'t Save':
-                default: {
-                    const csolution = this.solutionManager.getCsolution();
-                    if (csolution) {
-                        const result = await this.csolutionService.loadSolution({
-                            solution: csolution.solutionPath,
-                            activeTarget: csolution.getActiveTargetType() ?? '',
-                        });
-                        if (!result.success) {
-                            this.webviewManager.createOrShowPanel();
-                            await this.messageProvider.showErrorMessage(result.message ?? 'Failed to discard Software Components changes.');
-                            return;
-                        }
-                    }
-                    discardView();
-                    break;
-                }
-            }
-        } else {
-            discardView();
+        if (!await this.confirmPendingChanges()) {
+            this.webviewManager.createOrShowPanel();
+            return;
         }
+        this.isLoading = false;
+        this.scope = ComponentScope.Solution;
+        this.resetSolutionData();
+    }
+
+    public async confirmPendingChanges(prepareEditors?: () => Promise<boolean>): Promise<boolean> {
+        if (!await this.isModifiedBeforeBuild()) {
+            return prepareEditors ? prepareEditors() : true;
+        }
+        const save = { title: 'Save' };
+        const discard = { title: 'Don\'t Save' };
+        const choice = await vscode.window.showWarningMessage<vscode.MessageItem>(
+            'Do you want to save the changes you made in the \'Software Components\' view?',
+            { modal: true, detail: 'Your changes will be lost if you don\'t save them.\nPress cancel to continue editing.' },
+            save,
+            discard,
+            { title: 'Cancel', isCloseAffordance: true },
+        );
+        if (choice?.title !== save.title && choice?.title !== discard.title) {
+            return false;
+        }
+        if (prepareEditors && !await prepareEditors()) {
+            return false;
+        }
+        if (choice.title === save.title) {
+            const saved = await this.handleApplyComponentSet();
+            if (!saved) {
+                void this.messageProvider.showErrorMessage('Failed to save Software Components changes.');
+            }
+            return saved;
+        }
+
+        const csolution = this.solutionManager.getCsolution();
+        if (!csolution) {
+            return true;
+        }
+        const result = await this.csolutionService.loadSolution({
+            solution: csolution.solutionPath,
+            activeTarget: csolution.getActiveTargetType() ?? '',
+        });
+        if (!result.success) {
+            await this.messageProvider.showErrorMessage(result.message ?? 'Failed to discard Software Components changes.');
+        }
+        return result.success;
     }
 
     set currentProject(project: CurrentProject | undefined) {
@@ -623,8 +611,8 @@ export class ComponentsPacksWebviewMain {
 
         const activeContext = this.getActiveContext();
         const state = await this.csolutionService.apply({ context: activeContext });
-        this.usedItems = await this.csolutionService.getUsedItems({ context: activeContext });
-        const usedItemsForProjectFileUpdate = cloneDeep(this.usedItems);
+        const usedItems = await this.csolutionService.getUsedItems({ context: activeContext });
+        const usedItemsForProjectFileUpdate = cloneDeep(usedItems);
         const projectFileName = this.project?.project.projectId ?? '';
         const requestAll = this.scope === ComponentScope.All;
         this.componentTree = this.manageComponentsActions.mapComponentsFromService(await this.csolutionService.getComponentsTree({ context: activeContext, all: requestAll }));
@@ -632,6 +620,9 @@ export class ComponentsPacksWebviewMain {
         const projectFilesChanged = state.success !== false
             && await this.projectFileUpdater.updateUsedItems(activeContext, projectFileName, usedItemsForProjectFileUpdate);
         const saved = state.success !== false;
+        if (saved) {
+            this.usedItems = usedItems;
+        }
         if (saved && wasDirty && (packFileChanged || projectFilesChanged)) {
             if (!isAutoRefreshOnFileChangeEnabled() || (packFileChanged && !projectFilesChanged)) {
                 await this.solutionManager.refresh();
@@ -961,7 +952,7 @@ export class ComponentsPacksWebviewMain {
         await this.sendDirtyState();
     };
 
-    private async clearSolutionData(): Promise<void> {
+    private resetSolutionData(): void {
         this.currentProject = undefined;
         this.componentTree = { success: false, classes: [] };
         this.validations = { success: false, result: 'UNDEFINED', validation: [] };
@@ -973,7 +964,10 @@ export class ComponentsPacksWebviewMain {
         this.availablePacksCacheLoaded = false;
         this.availablePacksIndexTimestamp = undefined;
         this.pendingFocusPackId = undefined;
+    }
 
+    private async clearSolutionData(): Promise<void> {
+        this.resetSolutionData();
         await this.webviewManager.sendMessage({ type: 'CLEAR_SOLUTION_DATA' });
     }
 

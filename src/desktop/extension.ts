@@ -285,7 +285,8 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
             supportsMultipleEditorsPerDocument: false,
         }
     ));
-    context.subscriptions.push(registerManageSolutionCommand(commandsProvider, solutionManager, configurationProvider, fileOpenGroupOrchestrator));
+    const manageSolutionEditors = registerManageSolutionCommand(commandsProvider, solutionManager, configurationProvider, fileOpenGroupOrchestrator);
+    context.subscriptions.push(manageSolutionEditors);
     const getBinaryFile = new BinaryFileLocator(solutionManager, commandsProvider);
     const compileCommandsParser = new CompileCommandsParser(workspaceFsProvider);
     const clangdManager = new ClangdManager(solutionManager, configurationProvider, armclangDefineGetter, compileCommandsParser, workspaceFsProvider, commandsProvider);
@@ -349,7 +350,9 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         solutionRootsWatcher.activate(context),
         openArmExamplesCommand.activate(context),
         // activeSolutionTracker triggers an event by activation that can be consumed only if the receiver is already activated ,
-        activeSolutionTracker.activate(context),
+        activeSolutionTracker.activate(context, currentPath =>
+            manageSolutionEditors.confirmSolutionChange(currentPath, prepareEditors => componentsManager.confirmPendingChanges(prepareEditors)),
+        ),
     ];
 
     await Promise.all(activations);

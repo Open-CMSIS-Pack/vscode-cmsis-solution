@@ -27,6 +27,8 @@ import { OpenCommand } from '../solution-outline/commands/open-command';
 import { openFileExternalFactory } from '../../open-file-external.factories';
 import { extensionContextFactory } from '../../vscode-api/extension-context.factories';
 import { manageSolutionWebviewMainFactory } from './manage-solution-webview-main.factories';
+import { csolutionServiceFactory } from '../../json-rpc/csolution-rpc-client.factory';
+import { COMMAND_OPEN_SOLUTION } from '../../solutions/active-solution-tracker';
 
 type MockTabGroup = { tabs: vscode.Tab[]; viewColumn?: vscode.ViewColumn };
 
@@ -36,6 +38,46 @@ type MockTabGroups = {
     close: jest.Mock;
     onDidChangeTabs: jest.Mock;
 };
+
+describe('ManageSolutionCustomEditorProvider', () => {
+    it('finishes resolving a restored tab while solution change confirmation is pending', async () => {
+        let finishConfirmation!: (accepted: boolean) => void;
+        const confirmation = new Promise<boolean>(resolve => { finishConfirmation = resolve; });
+        const commandsProvider = commandsProviderFactory();
+        commandsProvider.executeCommand.mockReturnValue(confirmation);
+        const provider = new ManageSolutionCustomEditorProvider(
+            extensionContextFactory() as unknown as vscode.ExtensionContext,
+            solutionManagerFactory(),
+            commandsProvider,
+            configurationProviderFactory(),
+            csolutionServiceFactory(),
+            openFileExternalFactory(),
+        );
+        const token = { isCancellationRequested: false } as vscode.CancellationToken;
+        const uri = vscode.Uri.file('/workspace/restored.csolution.yml');
+        const document = await provider.openCustomDocument(uri, { backupId: undefined, untitledDocumentData: undefined }, token);
+        const panelDisposed = jest.fn();
+        const disposeListener = jest.fn();
+        const panel = {
+            dispose: panelDisposed,
+            onDidDispose: jest.fn().mockReturnValue({ dispose: disposeListener }),
+        } as unknown as vscode.WebviewPanel;
+
+        const resolution = provider.resolveCustomEditor(document, panel, token);
+        const resolved = await Promise.race([
+            resolution.then(() => true),
+            new Promise<boolean>(resolve => setImmediate(() => resolve(false))),
+        ]);
+        expect(commandsProvider.executeCommand).toHaveBeenCalledWith(COMMAND_OPEN_SOLUTION, uri.fsPath);
+        expect(resolved).toBe(true);
+        expect(panelDisposed).not.toHaveBeenCalled();
+
+        finishConfirmation(false);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(panelDisposed).toHaveBeenCalledTimes(1);
+        expect(disposeListener).toHaveBeenCalledTimes(1);
+    });
+});
 
 describe('registerManageSolutionCommand', () => {
     const solutionUri = vscode.Uri.file('/workspace/folder/solution.csolution.yml');
@@ -279,6 +321,50 @@ describe('registerManageSolutionCommand', () => {
             expect(target.tabs).toEqual([existing]);
             expect(tabGroups.activeTabGroup).toBe(target);
         });
+    });
+
+    it.each([true, false])('asks VS Code to close the dirty Manage Solution tab before switching: %s', async closed => {
+        const oldTab = Object.assign(makeTab('ui'), { isActive: true, isDirty: true });
+        const unrelated = Object.assign(makeTab('text', vscode.Uri.file('/workspace/other.csolution.yml')), { isDirty: true });
+        const group = { tabs: [oldTab, unrelated], viewColumn: 2 as vscode.ViewColumn };
+        tabGroups.all = [group];
+        if (!closed) {
+            tabGroups.close.mockResolvedValueOnce(false);
+        }
+        const editors = register();
+
+        expect(await editors.confirmSolutionChange(solutionUri.fsPath, prepareEditors => prepareEditors())).toBe(closed);
+        expect(tabGroups.close).toHaveBeenCalledWith([oldTab], true);
+        expect(group.tabs).toEqual(closed ? [unrelated] : [oldTab, unrelated]);
+        expect(commandsProvider.executeCommand).not.toHaveBeenCalled();
+
+        if (closed) {
+            const nextUri = vscode.Uri.file('/workspace/next.csolution.yml');
+            solutionManager.loadState = { solutionPath: nextUri.fsPath, loaded: true };
+            solutionManager.fireOnDidChangeLoadState(solutionManager.loadState);
+            await settleTabEvents();
+
+            expect(commandsProvider.executeCommand).toHaveBeenCalledWith(
+                'vscode.openWith', expect.objectContaining({ path: nextUri.path }), ManageSolutionCustomEditorProvider.viewType,
+                { viewColumn: group.viewColumn, preview: false, preserveFocus: false },
+            );
+        }
+    });
+
+    it('restores the outgoing Manage Solution tab if Components/Packs cannot resolve its edits', async () => {
+        const oldTab = Object.assign(makeTab('ui'), { isDirty: true });
+        tabGroups.all = [{ tabs: [oldTab] }];
+        const editors = register();
+
+        expect(await editors.confirmSolutionChange(solutionUri.fsPath, async prepareEditors => {
+            await prepareEditors();
+            return false;
+        })).toBe(false);
+
+        expect(commandsProvider.executeCommand).toHaveBeenCalledWith(
+            'vscode.openWith', expect.objectContaining({ path: solutionUri.path }), ManageSolutionCustomEditorProvider.viewType,
+            { viewColumn: vscode.ViewColumn.Active, preview: false, preserveFocus: true },
+        );
     });
 
     it.each([true, false])('replaces a stale Manage Solution tab after a solution change, honoring close result: %s', async closed => {

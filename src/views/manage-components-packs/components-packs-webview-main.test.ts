@@ -699,6 +699,40 @@ describe('ComponentsPacksWebviewMain', () => {
         });
     });
 
+    describe('confirmPendingChanges', () => {
+        const baseline: NonNullable<ComponentsPacksWebviewMain['usedItems']> = {
+            success: true,
+            packs: usedItemsReturn.packs.map(pack => ({ ...pack, selected: true })),
+            components: usedItemsReturn.components.map(component => ({ ...component, selectedCount: 1 })),
+        };
+
+        it.each(['Save', "Don't Save", 'Cancel', undefined])('resolves changes after the editor check for the choice %s', async title => {
+            componentsPacksWebviewMain.usedItems = baseline;
+            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
+            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(title ? { title } : undefined);
+            const prepareEditors = jest.fn().mockResolvedValue(true);
+            const save = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(true);
+            jest.mocked(csolutionService.loadSolution).mockResolvedValue({ success: true });
+            jest.mocked(csolutionService.loadSolution).mockClear();
+
+            expect(await componentsPacksWebviewMain.confirmPendingChanges(prepareEditors)).toBe(title === 'Save' || title === "Don't Save");
+            expect(prepareEditors).toHaveBeenCalledTimes(title === 'Save' || title === "Don't Save" ? 1 : 0);
+            expect(save).toHaveBeenCalledTimes(title === 'Save' ? 1 : 0);
+            expect(csolutionService.loadSolution).toHaveBeenCalledTimes(title === "Don't Save" ? 1 : 0);
+        });
+
+        it('preserves pending component edits when the native editor close is cancelled', async () => {
+            componentsPacksWebviewMain.usedItems = baseline;
+            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
+            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: "Don't Save" });
+            jest.mocked(csolutionService.loadSolution).mockClear();
+
+            expect(await componentsPacksWebviewMain.confirmPendingChanges(async () => false)).toBe(false);
+            expect(csolutionService.loadSolution).not.toHaveBeenCalled();
+            expect(componentsPacksWebviewMain.usedItems).toBe(baseline);
+        });
+    });
+
     describe('saveChangesBeforeBuild', () => {
         it('returns true without applying when the view has no loaded baseline', async () => {
             (componentsPacksWebviewMain as any).usedItems = undefined;
@@ -1196,7 +1230,7 @@ describe('ComponentsPacksWebviewMain', () => {
 
         it('saves and then disposes when user picks Save on unsaved changes', async () => {
             jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
-            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(undefined);
+            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(true);
             jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Save' } as any);
 
             (componentsPacksWebviewMain as any).currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
