@@ -28,6 +28,7 @@ import { SolutionData } from './view/state/manage-solution-state';
 import { COMMAND_OPEN_SOLUTION } from '../../solutions/active-solution-tracker';
 import { IOpenFileExternal } from '../../open-file-external-if';
 import { FileOpenGroupOrchestrator, FileOpenGroupOrchestratorImpl } from '../file-open-group-orchestrator';
+import { pathsEqual } from '../../utils/path-utils';
 
 type EditEntry = {
     label: string;
@@ -203,7 +204,7 @@ export class ManageSolutionCustomEditorProvider implements vscode.CustomEditorPr
             ],
         };
 
-        webviewMain.attachToPanel(webviewPanel);
+        webviewMain.attachToPanel(webviewPanel, document.uri);
         if (!this.isWebviewMainActivated) {
             await webviewMain.activate(this.context);
             this.isWebviewMainActivated = true;
@@ -427,7 +428,69 @@ export function registerManageSolutionCommand(
         });
     };
 
+    let observedSolutionPath = solutionManager.loadState.solutionPath;
+    let replacementPending = false;
+    const watchSolutionChanges = solutionManager.onDidChangeLoadState(({ newState }) => {
+        const nextPath = newState.solutionPath;
+        if (pathsEqual(nextPath, observedSolutionPath)) {
+            return;
+        }
+        observedSolutionPath = nextPath;
+        if (!nextPath || replacementPending) {
+            return;
+        }
+
+        const staleTabs = getTabs().filter(tab => {
+            const editor = getSolutionEditor(tab.input);
+            return editor?.mode === 'ui' && !pathsEqual(editor.uri.fsPath, nextPath);
+        });
+        if (!staleTabs.length) {
+            return;
+        }
+
+        const targetTab = staleTabs.find(tab => tab.isActive) ?? staleTabs[0];
+        const targetGroup = vscode.window.tabGroups.all.find(group => group.tabs.includes(targetTab));
+        const targetViewColumn = targetGroup?.viewColumn ?? vscode.ViewColumn.Active;
+        const preserveFocus = !targetTab.isActive;
+        replacementPending = true;
+        void (async () => {
+            staleTabs.forEach(tab => closingTabs.add(tab));
+            try {
+                if (!await vscode.window.tabGroups.close(staleTabs, true)) {
+                    return;
+                }
+                let currentPath = solutionManager.loadState.solutionPath;
+                while (currentPath) {
+                    if (getTabs().some(tab => {
+                        const editor = getSolutionEditor(tab.input);
+                        return editor?.mode === 'ui' && pathsEqual(editor.uri.fsPath, currentPath);
+                    })) {
+                        return;
+                    }
+                    const currentUri = vscode.Uri.file(currentPath);
+                    if (!await closeOtherEditorModes(currentUri, 'ui')) {
+                        return;
+                    }
+                    if (!pathsEqual(currentPath, solutionManager.loadState.solutionPath)) {
+                        currentPath = solutionManager.loadState.solutionPath;
+                        continue;
+                    }
+                    await commandsProvider.executeCommand('vscode.openWith', currentUri, ManageSolutionCustomEditorProvider.viewType, {
+                        viewColumn: targetGroup?.viewColumn ?? targetViewColumn,
+                        preview: false,
+                        preserveFocus,
+                    });
+                    return;
+                }
+            } finally {
+                staleTabs.forEach(tab => closingTabs.delete(tab));
+                replacementPending = false;
+            }
+        })().catch(error => console.error('Failed to reopen Manage Solution for the active solution:', error));
+    });
+
     return vscode.Disposable.from(
+        watchSolutionChanges,
         watchTabChangesForSingleEditorMode(),
         commandsProvider.registerCommand(
             `${manifest.PACKAGE_NAME}.manageSolution`,

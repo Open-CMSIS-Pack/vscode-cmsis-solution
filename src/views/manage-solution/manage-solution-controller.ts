@@ -24,7 +24,7 @@ import { DebuggerWrap, ImageWrap, ProjectRefWrap, TargetSetWrap, TargetTypeWrap 
 import { CSolutionYamlFile } from '../../solutions/files/csolution-yaml-file';
 import { isAutoRefreshOnFileChangeEnabled, SolutionManager } from '../../solutions/solution-manager';
 import * as fsUtils from '../../utils/fs-utils';
-import { getFileNameNoExt } from '../../utils/path-utils';
+import { getFileNameNoExt, pathsEqual } from '../../utils/path-utils';
 import { extractSuffix, stripTwoExtensions } from '@open-cmsis-pack/cmsis-common/string-utils';
 import { CmsisSettingsJsonFile } from './../../global/cmsis-settings-json-file';
 import { GenericPropertyList, getSelectedTargetSet, ImageSelection, ProjectSelection, SolutionData, TargetSet, TargetType } from './view/state/manage-solution-state';
@@ -157,6 +157,23 @@ export class ManageSolutionController {
         const csolution = solutionManager.getCsolution();
         if (!csolution) {
             return false;
+        }
+        if (!pathsEqual(csolution.solutionPath, this.solutionPath)) {
+            // The editor may be closing after another solution has become active.
+            // Merge only this solution's target-set settings into the current file.
+            const settings = new CmsisSettingsJsonFile(this.cmsisJsonFile.fileName);
+            settings.solutionPath = this.solutionPath;
+            const settingsResult = await settings.load();
+            if (settingsResult === ETextFileResult.Error) {
+                return false;
+            }
+            const targetSet = this.cmsisJsonFile.targetSetMap;
+            if (targetSet) {
+                settings.set(`targetSet.${settings.solutionDisplayName}`, targetSet);
+            }
+            const savedSettings = await settings.save();
+            const savedSolution = await this.csolutionYml.save();
+            return savedSettings !== ETextFileResult.Error && savedSolution !== ETextFileResult.Error;
         }
         const userModified = this.csolutionYml.isModified() || this.cmsisJsonFile.isModified();
         let changed = false;

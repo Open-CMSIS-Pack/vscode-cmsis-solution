@@ -371,6 +371,33 @@ describe('ContextSelectionWebviewMain', () => {
     });
 
     describe('onDidChangeLoadState callback', () => {
+        it('keeps the old document state while its tab is awaiting close', async () => {
+            const oldPath = path.resolve('old.csolution.yml');
+            const newPath = path.resolve('new.csolution.yml');
+            const solutionManager = solutionManagerFactory();
+            solutionManager.getCsolution.mockReturnValue(csolutionFactory({ solutionPath: newPath }));
+            const main = manageSolutionWebviewMainFactory({ solutionManager, webviewManager });
+            delete (main as any).loadSolution;
+            (webviewManager as any).attachPanel = jest.fn();
+            webviewManager.isPanelActive = true;
+            main.attachToPanel({} as vscode.WebviewPanel, vscode.Uri.file(oldPath));
+            const controller = main.controller;
+            controller.csolutionYml.fileName = oldPath;
+            controller.activeTargetSetWrap.addImage('unsaved.axf');
+            const editedSolution = structuredClone(controller.csolutionYml.object);
+
+            await (main as any).handleSolutionLoadChange({
+                previousState: { solutionPath: newPath, loaded: false },
+                newState: { solutionPath: newPath, loaded: true },
+            });
+            await main.sendContextData();
+
+            expect(main.controller).toBe(controller);
+            expect(controller.csolutionYml.object).toEqual(editedSolution);
+            expect(controller.csolutionYml.isModified()).toBe(true);
+            expect(webviewManager.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'DATA_CONTEXT_SELECTION' }));
+        });
+
         it('publishes cores after conversion without reloading unsaved edits', async () => {
             const solutionManager = solutionManagerFactory();
             const solutionPath = path.resolve('solution.csolution.yml');
@@ -813,7 +840,7 @@ describe('ContextSelectionWebviewMain', () => {
         const sendContextDataSpy = jest.spyOn(main as any, 'sendContextData');
         (main as any).wasDirty = true;
 
-        await main.saveChanges();
+        await expect(main.saveChanges()).rejects.toThrow('Failed to save Manage Solution changes.');
 
         expect((main as any).wasDirty).toBe(true);
         expect(sendContextDataSpy).not.toHaveBeenCalled();
