@@ -369,6 +369,14 @@ export class SolutionManagerImpl implements SolutionManager {
         await this.updateRpcData(); // refresh RPC data
         await this.loadSolutionBuildFiles();
         await this.updateDocs();
+        const prepareDebugTasks = data.severity !== 'error' && !data.detection;
+        if (prepareDebugTasks) {
+            try {
+                await this.commandsProvider.executeCommandIfRegistered(UPDATE_DEBUG_TASKS_COMMAND_ID);
+            } catch (error) {
+                console.error('Failed to update debug tasks:', error);
+            }
+        }
         const newState: SolutionLoadState = {
             ...this.loadState,
             activated: true,
@@ -379,8 +387,7 @@ export class SolutionManagerImpl implements SolutionManager {
         this.setLoadState(newState, true);
         this.setupCompletedEmitter.fire([data.severity, data.detection]);
 
-        if (data.severity != 'error' && !data.detection) {
-            this.commandsProvider.executeCommandIfRegistered(UPDATE_DEBUG_TASKS_COMMAND_ID);
+        if (prepareDebugTasks) {
             // spawn cbuild setup asynchronously (fire-and-forget)
             // cbuild completion will be signaled via onDidCbuildCompleted event
             void this.eventHub.requestCbuildSetup();

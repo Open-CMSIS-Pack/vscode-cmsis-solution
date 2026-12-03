@@ -18,6 +18,10 @@ import { mockWaitUntilFree, mockWaitUntilUsed } from '../../tcp-port-monitor/tcp
 
 import * as vscode from 'vscode';
 import { CmsisCommands } from './cmsis-commands';
+import { CsolutionExtensionImpl } from '../../api/csolution-extension';
+import { dataManagerFactory } from '../../data-manager/data-manager.factories';
+import type { SolutionCreator } from '../../solutions/solution-creator';
+import type { BuildTaskProvider } from '../build/build-task-provider';
 import { commandsProviderFactory, MockCommandsProvider } from '../../vscode-api/commands-provider.factories';
 import { DebugLaunchProvider } from '../../debug/debug-launch-provider';
 import { MockSolutionManager, solutionManagerFactory } from '../../solutions/solution-manager.factories';
@@ -129,7 +133,10 @@ describe('CmsisCommands', () => {
         const mockWorkspaceConfig: vscode.WorkspaceConfiguration = {
             get: <T>(key: string): T | undefined => {
                 if (key === 'configurations') {
-                    return [] as T;
+                    return [{ name: 'STLink@pyOCD (launch)' }, { name: 'attach' }] as T;
+                }
+                if (key === 'compounds') {
+                    return [{ name: 'launch' }] as T;
                 }
                 return undefined;
             },
@@ -154,6 +161,7 @@ describe('CmsisCommands', () => {
         commandsProvider = commandsProviderFactory();
         solutionManager = solutionManagerFactory();
         debugLaunchProvider = new DebugLaunchProviderTest();
+        debugLaunchProvider.activeLaunchConfiguration = 'STLink@pyOCD (launch)';
 
         const portMock = {
             stopMonitoring: jest.fn().mockResolvedValue(undefined),
@@ -291,17 +299,104 @@ describe('CmsisCommands', () => {
         (vscode.workspace.getWorkspaceFolder as jest.Mock).mockReturnValue(mockFolder);
         (vscode.debug.startDebugging as jest.Mock).mockResolvedValue(true);
 
-        await cmsisCommands['runLoadAndDebug']('loading');
+        await expect(cmsisCommands.loadAndDebug()).resolves.toBe(true);
 
         expect(vscode.debug.startDebugging).toHaveBeenCalledWith(mockFolder, mockConfig);
         expect(vscode.commands.executeCommand).toHaveBeenCalledWith('workbench.debug.action.focusRepl');
         expect(vscode.commands.executeCommand).toHaveBeenCalledWith('workbench.view.debug');
     });
 
+    describe.each(['loadAndDebug', 'attachDebugger'] as const)('API V3 %s', action => {
+        const originalExecutions = Object.getOwnPropertyDescriptor(vscode.tasks, 'taskExecutions');
+
+        beforeAll(() => Object.defineProperty(vscode.tasks, 'taskExecutions', { configurable: true, value: [] }));
+        afterAll(() => {
+            if (originalExecutions) {
+                Object.defineProperty(vscode.tasks, 'taskExecutions', originalExecutions);
+            } else {
+                Reflect.deleteProperty(vscode.tasks, 'taskExecutions');
+            }
+        });
+
+        function getApi() {
+            return new CsolutionExtensionImpl({} as SolutionCreator, {} as BuildTaskProvider,
+                dataManagerFactory(), solutionManager, { getPacksInfo: jest.fn() },
+                { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() }, commandsProvider,
+                { convertSolution: jest.fn() }, { getClangdContext: jest.fn(), setClangdContext: jest.fn() },
+                cmsisCommands).getApi(3);
+        }
+
+        const configName = action === 'loadAndDebug' ? 'launch' : 'attach';
+        const configProperty = action === 'loadAndDebug' ? 'activeLaunchConfiguration' : 'activeAttachConfiguration';
+        const folder = { uri: vscode.Uri.file('/workspace/folder'), name: 'folder', index: 0 };
+
+        it.each([true, false])('waits for preparation and forwards startup result %s', async decision => {
+            let finishPreparation!: () => void;
+            let finishStartup!: (result: boolean) => void;
+            jest.spyOn(debugLaunchProvider, 'waitForConfiguration').mockReturnValueOnce(
+                new Promise(resolve => { finishPreparation = resolve; }));
+            (vscode.workspace.getWorkspaceFolder as jest.Mock).mockReturnValue(folder);
+            (vscode.debug.startDebugging as jest.Mock).mockReturnValueOnce(
+                new Promise(resolve => { finishStartup = resolve; }));
+
+            const settled = jest.fn();
+            const result = getApi()[action]();
+            void result.then(settled);
+            await waitForPromises();
+            expect(settled).not.toHaveBeenCalled();
+            expect(vscode.debug.startDebugging).not.toHaveBeenCalled();
+
+            jest.spyOn(debugLaunchProvider, configProperty, 'get').mockReturnValue(configName);
+            finishPreparation();
+            await waitForPromises();
+            expect(vscode.debug.startDebugging).toHaveBeenCalledWith(folder, configName);
+            expect(settled).not.toHaveBeenCalled();
+            finishStartup(decision);
+            await expect(result).resolves.toBe(decision);
+        });
+
+        it.each(['configuration', 'workspace entry', 'folder', 'unresolved folder'])('skips startup without a %s', async missing => {
+            const cachedName = missing === 'workspace entry' ? 'removed configuration' : configName;
+            jest.spyOn(debugLaunchProvider, configProperty, 'get').mockReturnValue(missing === 'configuration' ? undefined : cachedName);
+            if (missing === 'folder') {
+                Object.defineProperty(solutionManager, 'workspaceFolder', { value: undefined });
+            }
+            (vscode.workspace.getWorkspaceFolder as jest.Mock).mockReturnValue(missing === 'unresolved folder' ? undefined : folder);
+            await expect(getApi()[action]()).resolves.toBe(false);
+            expect(vscode.debug.startDebugging).not.toHaveBeenCalled();
+        });
+
+        it('recognizes a pending startup after configuration refresh clears the selection', async () => {
+            const selection = jest.spyOn(debugLaunchProvider, configProperty, 'get').mockReturnValue(configName);
+            (vscode.workspace.getWorkspaceFolder as jest.Mock).mockReturnValue(folder);
+            await cmsisCommands.activate(extensionContextFactory());
+            const session = { id: 'pending', name: configName, workspaceFolder: folder } as vscode.DebugSession;
+            jest.mocked(vscode.debug.startDebugging).mockImplementationOnce(async () => {
+                selection.mockReturnValue(undefined);
+                onDidStartDebugSessionHandler(session);
+                return true;
+            });
+            await expect(getApi()[action]()).resolves.toBe(true);
+            onDidTerminateDebugSessionHandler(session);
+            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(`Debug session ended: ${configName}`);
+        });
+
+        it('keeps the registered command result undefined', async () => {
+            const start = jest.spyOn(cmsisCommands, action).mockResolvedValue(true);
+            const commandId = action === 'loadAndDebug' ? CmsisCommands.loadAndDebugCommandId : CmsisCommands.attachDebuggerCommandId;
+            const context = extensionContextFactory();
+            await cmsisCommands.activate(context);
+            const registration = commandsProvider.registerCommand.mock.calls.find(([id]) => id === commandId);
+            expect(registration![1]()).toBeUndefined();
+            expect(start).toHaveBeenCalledTimes(1);
+            context.subscriptions.forEach(disposable => disposable?.dispose());
+        });
+    });
+
     it('shows error message if no debug configuration is available', async () => {
         debugLaunchProvider.activeLaunchConfiguration = undefined;
 
-        await cmsisCommands['runLoadAndDebug']('loading');
+        await expect(cmsisCommands.loadAndDebug()).resolves.toBe(false);
 
         expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
             expect.stringContaining('Unable to start debugging')
@@ -425,7 +520,7 @@ describe('CmsisCommands', () => {
         await cmsisCommands.activate(extensionContextFactory());
 
         onDidStartDebugSessionHandler({
-            name: debugLaunchProvider.activeLaunchConfiguration
+            name: debugLaunchProvider.activeLaunchConfiguration, workspaceFolder: { uri: solutionManager.workspaceFolder }
         } as vscode.DebugSession);
 
         expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
@@ -435,12 +530,12 @@ describe('CmsisCommands', () => {
 
     it('sets isDebugging to true and shows message on attach start', async () => {
         const mockConfig = 'STLink@pyOCD (attach)';
-        debugLaunchProvider.activeLaunchConfiguration = mockConfig;
+        jest.spyOn(debugLaunchProvider, 'activeAttachConfiguration', 'get').mockReturnValue(mockConfig);
 
         await cmsisCommands.activate(extensionContextFactory());
 
         onDidStartDebugSessionHandler({
-            name: debugLaunchProvider.activeAttachConfiguration
+            name: mockConfig, workspaceFolder: { uri: solutionManager.workspaceFolder }
         } as vscode.DebugSession);
 
         expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
@@ -448,15 +543,84 @@ describe('CmsisCommands', () => {
         );
     });
 
-    it('terminates debugger session', async () => {
+    it.each([
+        ['launch', CmsisCommands.stopRunCommandId, 'idle'],
+        ['attach', CmsisCommands.stopRunCommandId, 'idle'],
+        ['attach', CmsisCommands.detachDebugger, 'running'],
+    ] as const)('tracks only selected %s members through %s and restores %s', async (mode, commandId, finalState) => {
+        const home = { name: 'home', uri: solutionManager.workspaceFolder } as vscode.WorkspaceFolder;
+        const other = { name: 'other', uri: vscode.Uri.file('/other') } as vscode.WorkspaceFolder;
+        const third = { name: 'third', uri: vscode.Uri.file('/third') } as vscode.WorkspaceFolder;
+        const folderDescriptor = Object.getOwnPropertyDescriptor(vscode.workspace, 'workspaceFolders');
+        Object.defineProperty(vscode.workspace, 'workspaceFolders', { configurable: true, value: [home, other, third] });
+        const compound = { name: 'Both', configurations: ['Core A', 'Unique', 'Ambiguous', { folder: other.name, name: 'Core B' }] };
+        jest.spyOn(vscode.workspace, 'getConfiguration').mockImplementation((_, scope) => ({
+            get: (key: string) => key === 'compounds' ? [compound] :
+                (scope === home.uri ? ['Core A'] : scope === other.uri ? ['Core A', 'Unique', 'Ambiguous'] : ['Ambiguous']).map(name => ({ name })),
+        }) as unknown as vscode.WorkspaceConfiguration);
+        const property = mode === 'launch' ? 'activeLaunchConfiguration' : 'activeAttachConfiguration';
+        jest.spyOn(debugLaunchProvider, property, 'get').mockReturnValue(compound.name);
+        const lifecycle = cmsisCommands as unknown as {
+            startSerialMonitors(): void; stopSerialMonitors(): void; setExecutionState(state: string): void;
+        };
+        const startMonitors = jest.spyOn(lifecycle, 'startSerialMonitors');
+        const stopMonitors = jest.spyOn(lifecycle, 'stopSerialMonitors');
+        const state = jest.spyOn(lifecycle, 'setExecutionState');
+        const stop = jest.fn(async (_session?: vscode.DebugSession) => undefined);
+        vscode.debug.stopDebugging = stop;
+        await cmsisCommands.activate(extensionContextFactory());
+        state.mockClear();
+        const first = { id: 'first', name: 'Core A', workspaceFolder: home } as vscode.DebugSession;
+        const second = { id: 'second', name: 'Core B', workspaceFolder: other } as vscode.DebugSession;
+        const unrelated = { ...second, id: 'unrelated', workspaceFolder: home };
+        onDidStartDebugSessionHandler(unrelated);
+        onDidStartDebugSessionHandler({ ...second, name: 'Core A' });
+        onDidStartDebugSessionHandler({ ...second, name: 'Ambiguous' });
+        expect(startMonitors).not.toHaveBeenCalled();
+        const unique = { ...second, id: 'unique', name: 'Unique' };
+        onDidStartDebugSessionHandler(first);
+        onDidStartDebugSessionHandler(second);
+        onDidStartDebugSessionHandler(unique);
+        expect(startMonitors).toHaveBeenCalledTimes(1);
+        const registration = commandsProvider.registerCommand.mock.calls.find(([id]) => id === commandId);
+        const descriptor = Object.getOwnPropertyDescriptor(vscode.tasks, 'taskExecutions');
+        Object.defineProperty(vscode.tasks, 'taskExecutions', { configurable: true, value: [] });
+        try {
+            registration![1]();
+            await waitForPromises();
+        } finally {
+            if (descriptor) {
+                Object.defineProperty(vscode.tasks, 'taskExecutions', descriptor);
+            } else {
+                Reflect.deleteProperty(vscode.tasks, 'taskExecutions');
+            }
+        }
+        expect(stop.mock.calls.map(([session]) => session?.id)).toEqual([first.id, second.id, unique.id]);
+        onDidTerminateDebugSessionHandler(unique);
+        onDidTerminateDebugSessionHandler(unrelated);
+        onDidTerminateDebugSessionHandler(first);
+        expect(stopMonitors).not.toHaveBeenCalled();
+        expect(state).not.toHaveBeenCalled();
+        onDidTerminateDebugSessionHandler(second);
+        expect(stopMonitors).toHaveBeenCalledTimes(1);
+        expect(state.mock.calls).toEqual([[finalState]]);
+        if (folderDescriptor) {
+            Object.defineProperty(vscode.workspace, 'workspaceFolders', folderDescriptor);
+        } else {
+            Reflect.deleteProperty(vscode.workspace, 'workspaceFolders');
+        }
+    });
+
+    it('handles session termination even after a configuration refresh clears the name', async () => {
         const mockConfig = 'STLink@pyOCD (launch)';
         debugLaunchProvider.activeLaunchConfiguration = mockConfig;
 
         await cmsisCommands.activate(extensionContextFactory());
 
-        onDidTerminateDebugSessionHandler({
-            name: debugLaunchProvider.activeLaunchConfiguration
-        } as vscode.DebugSession);
+        const session = { id: 'launch-session', name: mockConfig, workspaceFolder: { uri: solutionManager.workspaceFolder } } as vscode.DebugSession;
+        onDidStartDebugSessionHandler(session);
+        debugLaunchProvider.activeLaunchConfiguration = undefined;
+        onDidTerminateDebugSessionHandler(session);
 
         expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
             'Debug session ended: STLink@pyOCD (launch)'
@@ -614,7 +778,7 @@ describe('CmsisCommands', () => {
 
         // When the debug session starts ...
         onDidStartDebugSessionHandler({
-            name: debugLaunchProvider.activeLaunchConfiguration
+            name: debugLaunchProvider.activeLaunchConfiguration, workspaceFolder: { uri: solutionManager.workspaceFolder }
         } as vscode.DebugSession);
 
         // ... and the TCP port becomes used
@@ -661,7 +825,7 @@ describe('CmsisCommands', () => {
 
         // When the debug session starts ...
         onDidStartDebugSessionHandler({
-            name: debugLaunchProvider.activeLaunchConfiguration
+            name: debugLaunchProvider.activeLaunchConfiguration, workspaceFolder: { uri: solutionManager.workspaceFolder }
         } as vscode.DebugSession);
 
         // ... and the TCP port does not become used
@@ -800,7 +964,7 @@ describe('CmsisCommands.startDebugging', () => {
     it('returns true and focuses debug UI when debugging starts successfully', async () => {
         (vscode.debug.startDebugging as jest.Mock).mockResolvedValue(true);
 
-        const result = await cmsisCommands['startDebugging']('DebugConfig', workspaceUri);
+        const result = await cmsisCommands['startDebugging']('DebugConfig', vscode.workspace.getWorkspaceFolder(workspaceUri)!);
 
         expect(result).toBe(true);
         expect(vscode.commands.executeCommand).toHaveBeenCalledWith('workbench.debug.action.focusRepl');
@@ -811,7 +975,7 @@ describe('CmsisCommands.startDebugging', () => {
     it('returns false and shows error message when debugging fails to start', async () => {
         (vscode.debug.startDebugging as jest.Mock).mockResolvedValue(false);
 
-        const result = await cmsisCommands['startDebugging']('DebugConfig', workspaceUri);
+        const result = await cmsisCommands['startDebugging']('DebugConfig', vscode.workspace.getWorkspaceFolder(workspaceUri)!);
 
         expect(result).toBe(false);
         expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
