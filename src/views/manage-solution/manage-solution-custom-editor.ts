@@ -467,24 +467,23 @@ export function registerManageSolutionCommand(
         currentPath: string,
         confirmComponents: (prepareEditors: () => Promise<boolean>) => Promise<boolean>,
     ): Promise<boolean> => {
-        let uiTab: vscode.Tab | undefined;
-        let location: EditorLocation | undefined;
+        let uiEditor: { tab: vscode.Tab; location: EditorLocation } | undefined;
         let confirmed = false;
         try {
             confirmed = await confirmComponents(() => {
                 const dirtyTabs = getTabs().filter(tab => tab.isDirty && pathsEqual(getSolutionEditor(tab.input)?.uri.fsPath, currentPath));
-                uiTab = dirtyTabs.find(tab => getSolutionEditor(tab.input)?.mode === 'ui');
-                location = uiTab && getEditorLocation(uiTab);
+                const uiTab = dirtyTabs.find(tab => getSolutionEditor(tab.input)?.mode === 'ui');
+                uiEditor = uiTab ? { tab: uiTab, location: getEditorLocation(uiTab) } : undefined;
                 return closeTabs(dirtyTabs);
             });
             if (confirmed) {
-                closedEditorLocation = location;
+                closedEditorLocation = uiEditor?.location;
             }
             return confirmed;
         } finally {
-            if (!confirmed && location && uiTab && !getTabs().includes(uiTab)
+            if (!confirmed && uiEditor && !getTabs().includes(uiEditor.tab)
                 && pathsEqual(solutionManager.loadState.solutionPath, currentPath)) {
-                await openManageSolutionTab(vscode.Uri.file(currentPath), location);
+                await openManageSolutionTab(vscode.Uri.file(currentPath), uiEditor.location);
             }
         }
     };

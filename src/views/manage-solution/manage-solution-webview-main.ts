@@ -92,9 +92,15 @@ export class ManageSolutionWebviewMain {
         const { solutionPath: newPath, converted: newConverted, loaded: newLoaded, activated: newActivated } = e.newState;
         const { solutionPath: prevPath, converted: prevConverted, loaded: prevLoaded, activated: prevActivated } = e.previousState;
 
-        if (!this.webviewManager.isPanelActive
-            || (newPath && this.documentUri && !pathsEqual(newPath, this.documentUri.fsPath))
-            || (newPath === prevPath && newConverted !== prevConverted && !newConverted)) {
+        if (!this.webviewManager.isPanelActive) {
+            return;
+        }
+
+        if (newPath && this.documentUri && !pathsEqual(newPath, this.documentUri.fsPath)) {
+            return;
+        }
+
+        if (newPath === prevPath && !newConverted && newConverted !== prevConverted) {
             return;
         }
 
