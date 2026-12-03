@@ -463,30 +463,24 @@ export function registerManageSolutionCommand(
         });
 
     let closedEditorLocation: EditorLocation | undefined;
-    const confirmSolutionChange = async (
-        currentPath: string,
-        confirmComponents: (prepareEditors: () => Promise<boolean>) => Promise<boolean>,
-    ): Promise<boolean> => {
-        let uiEditor: { tab: vscode.Tab; location: EditorLocation } | undefined;
+    const confirmSolutionChange = async (currentPath: string): Promise<boolean> => {
+        const tabsToClose = getTabs().filter(tab => {
+            const editor = getSolutionEditor(tab.input);
+            return editor && pathsEqual(editor.uri.fsPath, currentPath) && (tab.isDirty || editor.mode === 'ui');
+        });
+        const uiTab = tabsToClose.find(tab => getSolutionEditor(tab.input)?.mode === 'ui');
+        const location = uiTab ? getEditorLocation(uiTab) : undefined;
         let confirmed = false;
         try {
-            confirmed = await confirmComponents(() => {
-                const tabsToClose = getTabs().filter(tab => {
-                    const editor = getSolutionEditor(tab.input);
-                    return editor && pathsEqual(editor.uri.fsPath, currentPath) && (tab.isDirty || editor.mode === 'ui');
-                });
-                const uiTab = tabsToClose.find(tab => getSolutionEditor(tab.input)?.mode === 'ui');
-                uiEditor = uiTab ? { tab: uiTab, location: getEditorLocation(uiTab) } : undefined;
-                return closeTabs(tabsToClose);
-            });
+            confirmed = await closeTabs(tabsToClose);
             if (confirmed) {
-                closedEditorLocation = uiEditor?.location;
+                closedEditorLocation = location;
             }
             return confirmed;
         } finally {
-            if (!confirmed && uiEditor && !getTabs().includes(uiEditor.tab)
+            if (!confirmed && uiTab && location && !getTabs().includes(uiTab)
                 && pathsEqual(solutionManager.loadState.solutionPath, currentPath)) {
-                await openManageSolutionTab(vscode.Uri.file(currentPath), uiEditor.location);
+                await openManageSolutionTab(vscode.Uri.file(currentPath), location);
             }
         }
     };

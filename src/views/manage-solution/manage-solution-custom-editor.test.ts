@@ -333,7 +333,7 @@ describe('registerManageSolutionCommand', () => {
         }
         const editors = register();
 
-        expect(await editors.confirmSolutionChange(solutionUri.fsPath, prepareEditors => prepareEditors())).toBe(closed);
+        expect(await editors.confirmSolutionChange(solutionUri.fsPath)).toBe(closed);
         expect(tabGroups.close).toHaveBeenCalledWith([oldTab], true);
         expect(group.tabs).toEqual(closed ? [unrelated] : [oldTab, unrelated]);
         expect(commandsProvider.executeCommand).not.toHaveBeenCalled();
@@ -351,16 +351,19 @@ describe('registerManageSolutionCommand', () => {
         }
     });
 
-    it('restores the outgoing Manage Solution tab if Components/Packs cannot resolve its edits', async () => {
-        const oldTab = Object.assign(makeTab('ui'), { isDirty: true });
-        tabGroups.all = [{ tabs: [oldTab] }];
+    it('restores the outgoing Manage Solution tab if another editor close is cancelled', async () => {
+        const oldTab = makeTab('ui');
+        const textTab = Object.assign(makeTab('text'), { isDirty: true });
+        tabGroups.all = [{ tabs: [oldTab] }, { tabs: [textTab] }];
+        tabGroups.close.mockImplementationOnce(async () => {
+            removeTabs([oldTab]);
+            return false;
+        });
         const editors = register();
 
-        expect(await editors.confirmSolutionChange(solutionUri.fsPath, async prepareEditors => {
-            await prepareEditors();
-            return false;
-        })).toBe(false);
+        expect(await editors.confirmSolutionChange(solutionUri.fsPath)).toBe(false);
 
+        expect(tabGroups.close).toHaveBeenCalledWith([oldTab, textTab], true);
         expect(commandsProvider.executeCommand).toHaveBeenCalledWith(
             'vscode.openWith', expect.objectContaining({ path: solutionUri.path }), ManageSolutionCustomEditorProvider.viewType,
             { viewColumn: vscode.ViewColumn.Active, preview: false, preserveFocus: true },

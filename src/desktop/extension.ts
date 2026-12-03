@@ -350,9 +350,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         solutionRootsWatcher.activate(context),
         openArmExamplesCommand.activate(context),
         // activeSolutionTracker triggers an event by activation that can be consumed only if the receiver is already activated ,
-        activeSolutionTracker.activate(context, currentPath =>
-            manageSolutionEditors.confirmSolutionChange(currentPath, prepareEditors => componentsManager.confirmPendingChanges(prepareEditors)),
-        ),
+        activeSolutionTracker.activate(context, manageSolutionEditors.confirmSolutionChange),
     ];
 
     await Promise.all(activations);

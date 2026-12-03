@@ -272,10 +272,9 @@ describe('ComponentsPacksWebviewMain', () => {
             jest.restoreAllMocks();
         });
 
-        it('opens Software Components as a standalone panel', async () => {
+        it('always calls createOrShowPanel', async () => {
             await (componentsPacksWebviewMain as any).openWebview('somePath');
             expect(createOrShowPanelSpy).toHaveBeenCalledTimes(1);
-            expect(commandsProvider.executeCommand).not.toHaveBeenCalledWith('vscode.openWith', expect.anything(), expect.anything(), expect.anything());
         });
 
         it('does not call debounce_load when cprojectPath is undefined', async () => {
@@ -697,33 +696,6 @@ describe('ComponentsPacksWebviewMain', () => {
                 'Saving changes...',
                 'Unspecified error when writing solution information'
             ]);
-        });
-    });
-
-    describe('confirmPendingChanges', () => {
-        beforeEach(() => {
-            componentsPacksWebviewMain.usedItems = { success: true, components: [], packs: [] };
-            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
-        });
-
-        it('cancels the solution change and preserves the pending changes', async () => {
-            const prompt = jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Cancel' });
-
-            expect(await componentsPacksWebviewMain.confirmPendingChanges(async () => true)).toBe(false);
-
-            expect(prompt).toHaveBeenCalledTimes(1);
-            expect(await componentsPacksWebviewMain.isModifiedBeforeBuild()).toBe(true);
-            expect(webviewManager.createOrShowPanel).not.toHaveBeenCalled();
-        });
-
-        it('cancels the solution change when saving fails', async () => {
-            jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Save' });
-            const save = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(false);
-
-            expect(await componentsPacksWebviewMain.confirmPendingChanges(async () => true)).toBe(false);
-
-            expect(save).toHaveBeenCalledTimes(1);
-            expect(messageProvider.showErrorMessage).toHaveBeenCalledWith('Failed to save Software Components changes.');
         });
     });
 
@@ -1224,7 +1196,7 @@ describe('ComponentsPacksWebviewMain', () => {
 
         it('saves and then disposes when user picks Save on unsaved changes', async () => {
             jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
-            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(true);
+            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(undefined);
             jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Save' } as any);
 
             (componentsPacksWebviewMain as any).currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
