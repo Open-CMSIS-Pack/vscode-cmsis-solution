@@ -194,6 +194,7 @@ export class ManageSolutionController {
                 return false;
             }
             const targetSet = this.cmsisJsonFile.targetSetMap;
+            settings.delete(`targetSet.${settings.solutionDisplayName}`);
             if (targetSet) {
                 settings.set(`targetSet.${settings.solutionDisplayName}`, targetSet);
             }

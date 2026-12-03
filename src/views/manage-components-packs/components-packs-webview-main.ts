@@ -961,6 +961,9 @@ export class ComponentsPacksWebviewMain implements vscode.CustomEditorProvider<C
             }
             this.currentProject = { solutionPath: csolution.solutionPath, project: createProject(edit.project) };
             this.selectedContext = edit.target ? this.findTargetSetFromPath(edit.target) : undefined;
+            this.componentTree = this.manageComponentsActions.mapComponentsFromService(
+                await this.csolutionService.getComponentsTree({ context: this.getActiveContext(), all: true })
+            );
             await this.dispatchMessage(edit.message);
         }
         document.restorePending = false;

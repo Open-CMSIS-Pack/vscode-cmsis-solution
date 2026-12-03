@@ -471,10 +471,13 @@ export function registerManageSolutionCommand(
         let confirmed = false;
         try {
             confirmed = await confirmComponents(() => {
-                const dirtyTabs = getTabs().filter(tab => tab.isDirty && pathsEqual(getSolutionEditor(tab.input)?.uri.fsPath, currentPath));
-                const uiTab = dirtyTabs.find(tab => getSolutionEditor(tab.input)?.mode === 'ui');
+                const tabsToClose = getTabs().filter(tab => {
+                    const editor = getSolutionEditor(tab.input);
+                    return editor && pathsEqual(editor.uri.fsPath, currentPath) && (tab.isDirty || editor.mode === 'ui');
+                });
+                const uiTab = tabsToClose.find(tab => getSolutionEditor(tab.input)?.mode === 'ui');
                 uiEditor = uiTab ? { tab: uiTab, location: getEditorLocation(uiTab) } : undefined;
-                return closeTabs(dirtyTabs);
+                return closeTabs(tabsToClose);
             });
             if (confirmed) {
                 closedEditorLocation = uiEditor?.location;
