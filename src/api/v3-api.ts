@@ -33,6 +33,8 @@ import { loadDebugAdaptersYml } from '../debug/debug-adapters-yaml-file';
 import type { SolutionConverter } from '../solutions/solution-converter';
 import type { BuildTaskProvider } from '../tasks/build/build-task-provider';
 import type { PyocdTaskProvider } from '../debug/pyocd-task-provider';
+import type { ClangdManager } from '../solutions/clangd-manager';
+import type { CmsisCommands } from '../tasks/commands/cmsis-commands';
 
 export class CsolutionApiV3Impl implements CsolutionApiV3 {
     private static readonly targetSelectionMutex = new Mutex();
@@ -47,7 +49,17 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
         private readonly solutionConverter: Pick<SolutionConverter, 'convertSolution'>,
         private readonly buildTaskProvider: Pick<BuildTaskProvider, 'getBuildResult'>,
         private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getTaskResult'>,
+        private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
+        private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
     ) {}
+
+    public loadAndDebug(): Promise<boolean> {
+        return this.debugActions.loadAndDebug();
+    }
+
+    public attachDebugger(): Promise<boolean> {
+        return this.debugActions.attachDebugger();
+    }
 
     public async convertSolution(options?: { updateRte?: boolean }): Promise<CsolutionApiV3.ConvertResult> {
         const solution = this.solutionManager.getCsolution();
@@ -165,6 +177,23 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
 
     public async getCbuildRunFile(): Promise<string> {
         return this.commandsProvider.executeCommand<string>(DebugHardwareCommands.CBUILD_RUN_PATH_COMMAND_ID);
+    }
+
+    public async getClangdContext(): Promise<CsolutionApiV3.ClangdContext | undefined> {
+        if (!this.solutionManager.getCsolution() || !this.solutionManager.loadState.loaded) {
+            return undefined;
+        }
+        return this.clangdManager.getClangdContext();
+    }
+
+    public async setClangdContext(projectFile: string): Promise<void> {
+        if (typeof projectFile !== 'string' || !projectFile.trim()) {
+            throw new Error('Project file must be a non-empty string');
+        }
+        if (!this.solutionManager.getCsolution() || !this.solutionManager.loadState.loaded) {
+            throw new Error('Setting the clangd context requires a loaded solution');
+        }
+        await this.clangdManager.setClangdContext(projectFile);
     }
 
     public getToolsEnvironment(): Promise<string> {

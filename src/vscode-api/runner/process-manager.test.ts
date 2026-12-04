@@ -57,24 +57,24 @@ describe('process-manager.ts', () => {
 
     describe('spawn', () => {
         it.each([false, true])('rejects an already-cancelled request without spawning (usePty: %s)', async (usePty) => {
-            const environmentManager = { augmentEnv: jest.fn() };
+            const environmentManager = { resolveEnvironment: jest.fn() };
             const processManager = new ProcessManagerImpl(environmentManager as never);
             const cancellationToken = { isCancellationRequested: true, onCancellationRequested: jest.fn() };
 
             await expect(processManager.spawn('cbuild', [], { usePty }, jest.fn(), cancellationToken))
                 .rejects.toEqual({ code: 130 });
 
-            expect(environmentManager.augmentEnv).not.toHaveBeenCalled();
+            expect(environmentManager.resolveEnvironment).not.toHaveBeenCalled();
             expect(spawnMock).not.toHaveBeenCalled();
             expect(pty.spawn).not.toHaveBeenCalled();
         });
 
         it.each(['queued', 'version check'])('releases the toolbox after setup is cancelled during %s', async (cancelDuring) => {
-            const environmentManager = { augmentEnv: jest.fn(() => ({ vars: {} })) };
+            const environmentManager = { resolveEnvironment: jest.fn(async () => ({ vars: {} })) };
             const processManager = new ProcessManagerImpl(environmentManager as never);
             const service = csolutionServiceFactory();
             service.getLogMessages.mockResolvedValue({ success: true });
-            const toolbox = new CmsisToolboxManagerImpl(processManager, jest.fn(), service);
+            const toolbox = new CmsisToolboxManagerImpl(processManager, jest.fn(), service, environmentManager as never);
             const cancellationToken = { isCancellationRequested: false, onCancellationRequested: jest.fn() };
 
             spawnMock.mockImplementation((_command: string, args: string[]) => {
@@ -136,7 +136,7 @@ describe('process-manager.ts', () => {
             spawnMock.mockReturnValue(childProcess);
 
             const environmentManager = {
-                augmentEnv: jest.fn(() => ({ vars: { AUGMENTED: '1' } })),
+                resolveEnvironment: jest.fn(async () => ({ vars: { AUGMENTED: '1' } })),
             };
 
             const processManager = new ProcessManagerImpl(environmentManager as never);
@@ -144,12 +144,14 @@ describe('process-manager.ts', () => {
             const spawnOptions: ProcessSpawnOptions = { cwd: '.', env: { ORIGINAL: '1' }, filterOutput: true };
 
             const resultPromise = processManager.spawn('tool', ['--flag'], spawnOptions, onOutput);
+            await new Promise(resolve => setTimeout(resolve, 0));
 
             lineCallbacks.get(stdoutStream)?.('stdout line');
             lineCallbacks.get(stderrStream)?.('stderr line');
             childProcess.emit('close', 0);
 
             await expect(resultPromise).resolves.toEqual({ code: 0 });
+            expect(environmentManager.resolveEnvironment).toHaveBeenCalledWith({ ORIGINAL: '1' });
             expect(spawnMock).toHaveBeenCalledWith('tool', ['--flag'], {
                 cwd: '.',
                 env: { AUGMENTED: '1' },
@@ -191,13 +193,14 @@ describe('process-manager.ts', () => {
             spawnMock.mockReturnValue(childProcess);
 
             const environmentManager = {
-                augmentEnv: jest.fn(() => ({ vars: { AUGMENTED: '1' } })),
+                resolveEnvironment: jest.fn(async () => ({ vars: { AUGMENTED: '1' } })),
             };
             const processManager = new ProcessManagerImpl(environmentManager as never);
             const onOutput = jest.fn();
 
             const args = ['run', 'd:\\examples\\csolution examples\\DualCore\\HelloWorld.csolution.yml', '-g', 'MCUXpressoConfig', '-c', 'HelloWorld_cm0plus.Debug+FRDM-K32L3A6'];
             const resultPromise = processManager.spawn('tool', args, { usePty: true }, onOutput, undefined, dimensions);
+            await new Promise(resolve => setTimeout(resolve, 0));
 
             lineCallbacks.get(stdoutStream)?.('output');
             childProcess.emit('close', 0);
@@ -224,7 +227,7 @@ describe('process-manager.ts', () => {
             (pty.spawn as jest.Mock).mockReturnValue(ptyProcess);
 
             const environmentManager = {
-                augmentEnv: jest.fn(() => ({ vars: { AUGMENTED: '1' } })),
+                resolveEnvironment: jest.fn(async () => ({ vars: { AUGMENTED: '1' } })),
             };
             const processManager = new ProcessManagerImpl(environmentManager as never);
             const onOutput = jest.fn();
@@ -235,6 +238,7 @@ describe('process-manager.ts', () => {
                 { cwd: '.', env: { ORIGINAL: '1' }, usePty: true },
                 onOutput,
             );
+            await new Promise(resolve => setTimeout(resolve, 0));
 
             onData?.('\x1b[?9001h\x1b[?1004houtput chunk');
             onExit?.({ exitCode: 0 });
@@ -265,12 +269,13 @@ describe('process-manager.ts', () => {
             (pty.spawn as jest.Mock).mockReturnValue(ptyProcess);
 
             const environmentManager = {
-                augmentEnv: jest.fn(() => ({ vars: {} })),
+                resolveEnvironment: jest.fn(async () => ({ vars: {} })),
             };
             const processManager = new ProcessManagerImpl(environmentManager as never);
             const onOutput = jest.fn();
 
             const resultPromise = processManager.spawn('tool', [], { usePty: true, filterOutput: true }, onOutput);
+            await new Promise(resolve => setTimeout(resolve, 0));
 
             onData?.('\x1b[?90');
             onData?.('01hGenerator output\r\n');
@@ -279,6 +284,59 @@ describe('process-manager.ts', () => {
             await expect(resultPromise).resolves.toEqual({ code: 0 });
             expect(onOutput).toHaveBeenCalledTimes(1);
             expect(onOutput).toHaveBeenCalledWith('Generator output\r\n');
+        });
+
+        it('emits a waiting notice while activation delays the spawn', async () => {
+            jest.useFakeTimers();
+            try {
+                let releaseActivation!: (env: { vars: NodeJS.ProcessEnv }) => void;
+                const environmentManager = {
+                    resolveEnvironment: jest.fn(() => new Promise(resolve => { releaseActivation = resolve; })),
+                };
+                const processManager = new ProcessManagerImpl(environmentManager as never);
+                const onOutput = jest.fn();
+
+                const childProcess = Object.assign(new EventEmitter(), { stdout: undefined, stderr: undefined });
+                spawnMock.mockReturnValue(childProcess);
+
+                const resultPromise = processManager.spawn('tool', [], {}, onOutput);
+                await jest.advanceTimersByTimeAsync(999);
+                expect(onOutput).not.toHaveBeenCalled();
+                await jest.advanceTimersByTimeAsync(1);
+                expect(onOutput).toHaveBeenCalledWith('Waiting for Arm Tools activation...\r\n');
+
+                releaseActivation({ vars: {} });
+                await jest.advanceTimersByTimeAsync(0);
+                childProcess.emit('close', 0);
+                await expect(resultPromise).resolves.toEqual({ code: 0 });
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        it('rejects when cancelled while waiting for activation', async () => {
+            const environmentManager = {
+                resolveEnvironment: jest.fn(() => new Promise(() => undefined)),
+            };
+            const processManager = new ProcessManagerImpl(environmentManager as never);
+            let cancelListener: ((e?: unknown) => void) | undefined;
+            const dispose = jest.fn();
+            const cancellationToken = {
+                isCancellationRequested: false,
+                onCancellationRequested: jest.fn((listener: (e?: unknown) => void) => {
+                    cancelListener = listener;
+                    return { dispose };
+                }),
+            };
+
+            const resultPromise = processManager.spawn('tool', [], {}, jest.fn(), cancellationToken);
+            const outcome = resultPromise.catch(error => error);
+            expect(cancelListener).toBeDefined();
+            cancelListener?.();
+
+            await expect(outcome).resolves.toEqual({ code: 130 });
+            expect(spawnMock).not.toHaveBeenCalled();
+            expect(dispose).toHaveBeenCalledTimes(1);
         });
     });
 });

@@ -22,9 +22,11 @@ import { ETreeItemKind } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { Optional } from '@open-cmsis-pack/cmsis-common/type-helper';
 import { DebuggerWrap, ImageWrap, ProjectRefWrap, TargetSetWrap, TargetTypeWrap } from '../../solutions/files/csolution-wrap';
 import { CSolutionYamlFile } from '../../solutions/files/csolution-yaml-file';
+import { solutionConfigurationSave } from '../../solutions/edit/project-file-updater';
+import { isDeepStrictEqual } from 'node:util';
 import { isAutoRefreshOnFileChangeEnabled, SolutionManager } from '../../solutions/solution-manager';
 import * as fsUtils from '../../utils/fs-utils';
-import { getFileNameNoExt } from '../../utils/path-utils';
+import { getFileNameNoExt, pathsEqual } from '../../utils/path-utils';
 import { extractSuffix, stripTwoExtensions } from '@open-cmsis-pack/cmsis-common/string-utils';
 import { CmsisSettingsJsonFile } from './../../global/cmsis-settings-json-file';
 import { GenericPropertyList, getSelectedTargetSet, ImageSelection, ProjectSelection, SolutionData, TargetSet, TargetType } from './view/state/manage-solution-state';
@@ -150,6 +152,30 @@ export class ManageSolutionController {
      * @returns result of saving csolution file
      */
     async saveSolution(solutionManager: SolutionManager): Promise<boolean> {
+        return solutionConfigurationSave.runExclusive(() => this.saveSolutionFiles(solutionManager));
+    }
+
+    private async saveSolutionFiles(solutionManager: SolutionManager): Promise<boolean> {
+        // Software Components can save pack selections to this file while the editor is open.
+        // Manage Solution owns target settings, so keep the pack list already saved on disk.
+        if (this.csolutionYml.isModified() && this.csolutionYml.exists()) {
+            const savedSolution = new CSolutionYamlFile();
+            const loadResult = await savedSolution.load(this.solutionPath);
+            if (loadResult === ETextFileResult.Error || loadResult === ETextFileResult.NotExists) {
+                return false;
+            }
+            const solution = this.csolutionYml.topItem;
+            const editedPacks = solution?.getChild('packs');
+            const savedPacks = savedSolution.topItem?.getChild('packs');
+            if (solution && !isDeepStrictEqual(editedPacks?.toObject(), savedPacks?.toObject())) {
+                if (editedPacks) {
+                    solution.removeChild(editedPacks);
+                }
+                if (savedPacks) {
+                    solution.addChild(savedPacks.clone(solution));
+                }
+            }
+        }
         // remove deprecated .cbuild-set.yml file
         const cbuildSetYmlFileName = stripTwoExtensions(this.solutionPath) + '.cbuild-set.yml';
         fsUtils.deleteFileIfExists(cbuildSetYmlFileName);
@@ -157,6 +183,24 @@ export class ManageSolutionController {
         const csolution = solutionManager.getCsolution();
         if (!csolution) {
             return false;
+        }
+        if (!pathsEqual(csolution.solutionPath, this.solutionPath)) {
+            // The editor may be closing after another solution has become active.
+            // Merge only this solution's target-set settings into the current file.
+            const settings = new CmsisSettingsJsonFile(this.cmsisJsonFile.fileName);
+            settings.solutionPath = this.solutionPath;
+            const settingsResult = await settings.load();
+            if (settingsResult === ETextFileResult.Error) {
+                return false;
+            }
+            const targetSet = this.cmsisJsonFile.targetSetMap;
+            settings.delete(`targetSet.${settings.solutionDisplayName}`);
+            if (targetSet) {
+                settings.set(`targetSet.${settings.solutionDisplayName}`, targetSet);
+            }
+            const savedSettings = await settings.save();
+            const savedSolution = await this.csolutionYml.save();
+            return savedSettings !== ETextFileResult.Error && savedSolution !== ETextFileResult.Error;
         }
         const userModified = this.csolutionYml.isModified() || this.cmsisJsonFile.isModified();
         let changed = false;

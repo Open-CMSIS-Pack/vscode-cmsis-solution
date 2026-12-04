@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { BoardHardwareOption, BoardReference, DebugAdapter, DeviceHardwareOption, DeviceReference, ProcessorInfo } from './create-solution-dto';
+import { BoardHardwareOption, BoardReference, DebugAdapter, DeviceHardwareOption, DeviceReference, HardwareHistory, HardwareKeys, ProcessorInfo } from './create-solution-dto';
 
 export type {
     BoardHardwareOption,
@@ -30,6 +30,16 @@ export const labelForHardwareOption = (hardwareOption: BoardHardwareOption | Dev
     const hardwareId: { name: string, revision?: string } = hardwareOption.id;
     const revisionString = hardwareId.revision ? ` (${hardwareId.revision})` : '';
     return `${hardwareId.name}${revisionString}`;
+};
+
+export const rememberHardware = (history: HardwareHistory, selection: HardwareKeys): HardwareHistory => {
+    const { boardKey, deviceKey } = selection;
+    return [selection, ...history.filter(hardware => hardware.boardKey !== boardKey || hardware.deviceKey !== deviceKey)];
+};
+
+export const recentHardwareKeys = (history: HardwareHistory, key: keyof HardwareKeys): string[] => {
+    const keys = history.map(selection => selection[key]).filter(value => value !== undefined);
+    return [...new Set(keys)];
 };
 
 export const compareDeviceId = (ref1: DeviceReference | undefined) => (ref2: DeviceReference | undefined): boolean => {

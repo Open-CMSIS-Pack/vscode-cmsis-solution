@@ -127,10 +127,21 @@ export class CreateSolutionController {
                 const data = await this.dataModel.getDeviceInfo(message.deviceKey);
                 return data ? [{ type: 'HARDWARE_INFO', requestId: message.requestId, data }] : [];
             }
-            case 'DATA_GET_CONNECTED_DEVICE': {
-                const name = await this.getConnectedBoardName();
-                return name ? [{ type: 'CONNECTED_BOARD', requestId: message.requestId, data: { name } }] : [];
-            }
+            case 'DATA_GET_HARDWARE_DEFAULTS':
+                return [{
+                    type: 'HARDWARE_DEFAULTS',
+                    requestId: message.requestId,
+                    data: await this.dataModel.getHardwareDefaults(() => this.getConnectedBoardName()),
+                }];
+            case 'DATA_SELECT_RECENT_HARDWARE':
+                return [{
+                    type: 'RECENT_HARDWARE',
+                    requestId: message.requestId,
+                    data: await this.dataModel.resolveHardware(message.selection),
+                }];
+            case 'SAVE_HARDWARE_SELECTION':
+                await this.dataModel.saveHardwareSelection(message.selection);
+                return [];
             case 'GET_PLATFORM':
                 return [{ type: 'PLATFORM', requestId: message.requestId, data: { name: 'vscode' } }];
             case 'DATA_GET_DATAMANAGER_APPS': {

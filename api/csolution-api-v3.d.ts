@@ -20,6 +20,10 @@ import type * as vscode from 'vscode';
 /** API V3 retains the existing V2 operations, with build and managed pyOCD result capture. */
 export interface CsolutionApiV3 extends CsolutionApiV2 {
     dispose(): void;
+    /** Load the program and start debugging with the active launch configuration. Resolves to true when VS Code starts the session, or false if it cannot start. */
+    loadAndDebug(): Promise<boolean>;
+    /** Connect the debugger to an existing target using the active attach configuration. Resolves to true when VS Code starts the attach session, or false if it cannot attach. */
+    attachDebugger(): Promise<boolean>;
     /** Await captured output and completion of a CMSIS Solution task from any entry point. Repeated calls return the same promise. Rejects unknown executions, including builds from before capture was active. Results are retained while the execution handle remains reachable. */
     getBuildResult(execution: vscode.TaskExecution): Promise<CsolutionApiV3.BuildResult>;
     /** Latest completed build for the active loaded solution and target, including failures; undefined if none was observed. Excludes clean/setup tasks and does not wait for running builds. A recorded success does not establish that sources or artifacts are up to date. */
@@ -65,6 +69,10 @@ export interface CsolutionApiV3 extends CsolutionApiV2 {
     getPackRootPath(): Promise<string>;
     /** Loaded solution's cbuild-run file path, or an empty string when unavailable. Does not generate the file. */
     getCbuildRunFile(): Promise<string>;
+    /** Active clangd context for the loaded solution, or undefined when no context is set or generateClangSetup is off. */
+    getClangdContext(): Promise<CsolutionApiV3.ClangdContext | undefined>;
+    /** Activate clangd information for a project file (*.cproject.yml, absolute or relative to the solution directory) in the loaded solution: write the setup, then run clangd.restart. Rejects when no solution is loaded, generateClangSetup is off, or projectFile does not match an active context. The promise does not wait for the language client or for the index. */
+    setClangdContext(projectFile: string): Promise<void>;
     /** Return current VS Code window tools-environment YAML, waiting for an in-progress Arm Tools activation. No solution or output file is required. Multi-root workspaces share one environment, not isolated per-folder tools. Arm Tools owns activation and its prompts. */
     getToolsEnvironment(): Promise<string>;
     /** Exact debugger adapter names from debug-adapters.yml, in declaration order, excluding aliases. No solution required. Rejects if the catalog cannot be loaded. */
@@ -104,6 +112,15 @@ export namespace CsolutionApiV3 {
             info?: string[];
         };
         toolsOutputMessages?: string[];
+    }
+
+    export interface ClangdContext {
+        /** Absolute path to the project file (*.cproject.yml). */
+        projectFile: string;
+        /** Context name (project[.build]+target). */
+        context: string;
+        /** Absolute folder of its compile_commands.json. */
+        compileCommandsDir: string;
     }
 
     export interface Toolchain {

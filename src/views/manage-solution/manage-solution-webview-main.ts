@@ -21,7 +21,7 @@ import { URI } from 'vscode-uri';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import * as manifest from '../../manifest';
 import { SolutionLoadStateChangeEvent, SolutionManager } from '../../solutions/solution-manager';
-import { backToForwardSlashes } from '../../utils/path-utils';
+import { backToForwardSlashes, pathsEqual } from '../../utils/path-utils';
 import { CommandsProvider } from '../../vscode-api/commands-provider';
 import { ConfigurationProvider } from '../../vscode-api/configuration-provider';
 import { WebviewManager, WebviewManagerOptions } from '../webview-manager';
@@ -56,6 +56,7 @@ export class ManageSolutionWebviewMain {
 
     protected _controller?: ManageSolutionController;
     private wasDirty: boolean = false;
+    private documentUri?: vscode.Uri;
 
     private readonly absolutePath = (inputPath: string, baseDir: string) =>
         path.isAbsolute(inputPath) ? inputPath : path.resolve(baseDir, inputPath);
@@ -91,7 +92,15 @@ export class ManageSolutionWebviewMain {
         const { solutionPath: newPath, converted: newConverted, loaded: newLoaded, activated: newActivated } = e.newState;
         const { solutionPath: prevPath, converted: prevConverted, loaded: prevLoaded, activated: prevActivated } = e.previousState;
 
-        if (!this.webviewManager.isPanelActive || (newPath === prevPath && newConverted !== prevConverted && !newConverted)) {
+        if (!this.webviewManager.isPanelActive) {
+            return;
+        }
+
+        if (newPath && this.documentUri && !pathsEqual(newPath, this.documentUri.fsPath)) {
+            return;
+        }
+
+        if (newPath === prevPath && !newConverted && newConverted !== prevConverted) {
             return;
         }
 
@@ -180,7 +189,8 @@ export class ManageSolutionWebviewMain {
         return dirname(this.controller?.solutionPath ?? '');
     }
 
-    public attachToPanel(panel: vscode.WebviewPanel): void {
+    public attachToPanel(panel: vscode.WebviewPanel, documentUri: vscode.Uri): void {
+        this.documentUri = documentUri;
         this.webviewManager.attachPanel(panel);
     }
 
@@ -375,6 +385,8 @@ export class ManageSolutionWebviewMain {
             if (saved) {
                 this.wasDirty = false;
                 await this.sendContextData();
+            } else {
+                throw new Error('Failed to save Manage Solution changes.');
             }
         } finally {
             await this.setBusyState(false);
@@ -400,6 +412,9 @@ export class ManageSolutionWebviewMain {
      */
     protected async loadSolution(): Promise<ETextFileResult> {
         const globalSolution = this.solutionManager.getCsolution(); // get global csolution
+        if (globalSolution && this.documentUri && !pathsEqual(globalSolution.solutionPath, this.documentUri.fsPath)) {
+            return ETextFileResult.NotExists;
+        }
         if (this.controller.solutionPath !== globalSolution?.solutionPath) {
             this._controller = this.createController(); // todo: use clear instead
         }

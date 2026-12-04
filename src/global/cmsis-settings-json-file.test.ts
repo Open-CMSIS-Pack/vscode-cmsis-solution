@@ -93,6 +93,77 @@ describe('WorkspaceSettingsService', () => {
         });
     });
 
+    it('keeps state and solution keys independent when switching workspace folders', async () => {
+        const firstFolder = path.join(testDir, 'first');
+        const secondFolder = path.join(testDir, 'second');
+        jest.mocked(vscodeUtils.getWorkspaceFolder).mockImplementation(solutionPath =>
+            solutionPath?.startsWith(secondFolder) ? secondFolder : firstFolder);
+        const settings = new CmsisSettingsJsonFile();
+        const firstSolution = path.join(firstFolder, 'solutions', 'App.csolution.yml');
+        const secondSolution = path.join(secondFolder, 'solutions', 'App.csolution.yml');
+        try {
+            settings.solutionPath = firstSolution;
+            settings.activeTargetTypeName = 'FirstTarget';
+            settings.setActiveSolution();
+            expect(await settings.save()).toBe(ETextFileResult.Success);
+
+            settings.solutionPath = secondSolution;
+            expect(settings.fileName).toBe(path.join(secondFolder, '.vscode', 'cmsis.json'));
+            expect(settings.solutionDisplayName).toBe('solutions/App');
+            expect(settings.activeTargetTypeName).toBeUndefined();
+            settings.activeTargetTypeName = 'SecondTarget';
+            settings.setActiveSolution();
+            expect(await settings.save()).toBe(ETextFileResult.Success);
+
+            settings.solutionPath = firstSolution;
+            expect(await settings.load()).toBe(ETextFileResult.Success);
+            expect(settings.activeTargetTypeName).toBe('FirstTarget');
+            expect(settings.get('activeSolution')).toBe('../solutions/App.csolution.yml');
+            settings.solutionPath = secondSolution;
+            expect(await settings.load()).toBe(ETextFileResult.Success);
+            expect(settings.activeTargetTypeName).toBe('SecondTarget');
+        } finally {
+            jest.mocked(vscodeUtils.getWorkspaceFolder).mockReturnValue(testDir);
+        }
+    });
+
+    it('persists a nested solution under its owning workspace folder with folder-relative keys', () => {
+        const owningFolder = path.join(testDir, 'B');
+        jest.mocked(vscodeUtils.getWorkspaceFolder).mockReturnValue(owningFolder);
+        try {
+            const settings = new CmsisSettingsJsonFile();
+            settings.solutionPath = path.join(owningFolder, 'examples', 'Blinky', 'Blinky.csolution.yml');
+
+            expect(settings.fileName).toBe(path.join(owningFolder, '.vscode', 'cmsis.json'));
+            expect(settings.solutionDisplayName).toBe('examples/Blinky/Blinky');
+
+            settings.activeTargetTypeName = 'Target';
+            expect(settings.get('targetSet.examples/Blinky/Blinky.activeTargetType')).toBe('Target');
+        } finally {
+            jest.mocked(vscodeUtils.getWorkspaceFolder).mockReturnValue(testDir);
+        }
+    });
+
+    it('falls back to the solution directory outside every workspace folder', () => {
+        jest.mocked(vscodeUtils.getWorkspaceFolder).mockImplementation(filePath => filePath ? '' : testDir);
+        try {
+            const settings = new CmsisSettingsJsonFile();
+            const solutionDir = path.join(testDir, 'standalone', 'App');
+            settings.solutionPath = path.join(solutionDir, 'App.csolution.yml');
+
+            expect(settings.fileName).toBe(path.join(solutionDir, '.vscode', 'cmsis.json'));
+            expect(settings.solutionDisplayName).toBe('App');
+        } finally {
+            jest.mocked(vscodeUtils.getWorkspaceFolder).mockReturnValue(testDir);
+        }
+    });
+
+    it('preserves an explicitly supplied settings path for a solution in another folder', () => {
+        cmsisJson.solutionPath = path.join(testDir, 'other', 'App.csolution.yml');
+
+        expect(cmsisJson.fileName).toBe(testFilePath);
+    });
+
     it('validates persisted target selections against the CMSIS settings schema', () => {
         cmsisJson.setSettings({
             activeSolution: '../solutions/MySolution.csolution.yml',
