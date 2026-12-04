@@ -40,6 +40,8 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
     private finished = false;
     private opened = false;
     private shutdownTimer?: ReturnType<typeof setTimeout>;
+    private outputDrainTimer?: ReturnType<typeof setTimeout>;
+    private closeOutputStreams?: () => void;
 
     constructor(
         private readonly definition: PyocdTaskDefinition,
@@ -79,11 +81,20 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
                 windowsHide: true,
                 stdio: ['pipe', 'pipe', 'pipe'],
             });
-            for (const stream of [this.child.stdout, this.child.stderr]) {
+            const closeOutputStreams = [this.child.stdout, this.child.stderr].map(stream => {
                 const decoder = new StringDecoder('utf8');
-                stream?.on('data', (data: Buffer) => this.writeEmitter.fire(decoder.write(data).replace(/\r?\n/g, '\r\n')));
-                stream?.on('end', () => this.writeEmitter.fire(decoder.end()));
-            }
+                const onData = (data: Buffer) => this.writeEmitter.fire(decoder.write(data).replace(/\r?\n/g, '\r\n'));
+                const onEnd = () => this.writeEmitter.fire(decoder.end());
+                stream?.on('data', onData);
+                stream?.on('end', onEnd);
+                return () => {
+                    stream?.removeListener('data', onData);
+                    stream?.removeListener('end', onEnd);
+                    stream?.destroy();
+                    onEnd();
+                };
+            });
+            this.closeOutputStreams = () => { closeOutputStreams.forEach(close => close()); };
             const child = this.child;
             this.child.on('error', (error: NodeJS.ErrnoException) => {
                 if (this.canFallBack(command, error)) {
@@ -101,6 +112,7 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
                     this.writeEmitter.fire(`Warning: configured executable '${this.definition.command}' was not found; using '${command}'.\r\n`);
                 }
             });
+            this.child.on('exit', () => { if (this.child === child) this.startOutputDrainTimeout(); });
             this.child.on('close', code => { if (this.child === child) this.finish(code ?? 1); });
             // A failed control pipe must never become an unhandled EPIPE exception.
             this.child.stdin?.on('error', () => {});
@@ -143,9 +155,14 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
         if (!this.child) {
             return; // VS Code may cancel between CustomExecution creation and open.
         }
+        if ((this.platform === 'linux' || this.platform === 'darwin') &&
+            (this.child.exitCode != null || this.child.signalCode != null)) {
+            this.startOutputDrainTimeout();
+            return;
+        }
         this.shutdownTimer = setTimeout(() => {
             if (this.child?.exitCode != null || this.child?.signalCode != null) {
-                // Process exit can precede pipe drainage. Only close completes the task.
+                // Process exit can precede pipe drainage.
                 return;
             }
             this.writeEmitter.fire('\r\npyOCD shutdown timed out; forcing termination.\r\n');
@@ -168,12 +185,27 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
         }
     }
 
+    private startOutputDrainTimeout(): void {
+        if ((this.platform !== 'linux' && this.platform !== 'darwin') ||
+            !this.cancelled || this.finished || this.outputDrainTimer !== undefined) {
+            return;
+        }
+        clearTimeout(this.shutdownTimer);
+        this.outputDrainTimer = setTimeout(() => {
+            this.closeOutputStreams?.();
+            this.writeEmitter.fire('\r\npyOCD output collection timed out; a child process may still hold the probe.\r\n');
+            this.finish(130);
+        }, 2000);
+    }
+
     private finish(code: number): void {
         if (this.finished) {
             return;
         }
         this.finished = true;
         clearTimeout(this.shutdownTimer);
+        clearTimeout(this.outputDrainTimer);
+        this.closeOutputStreams = undefined;
         // pyOCD may catch KeyboardInterrupt and return zero. A cancelled Load must
         // still fail its sequential dependency so that Run cannot start.
         const exitCode = this.cancelled ? 130 : code;
