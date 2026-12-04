@@ -99,6 +99,15 @@ cannot recover text pyOCD has not emitted or flushed and can interrupt forwardin
 through the Windows helper. Collection waits for stream closure; a descendant
 holding an inherited pipe open can delay completion.
 
+### Start a debugger
+
+`await api.loadAndDebug()` starts the active launch configuration. `await api.attachDebugger()`
+uses the active attach configuration instead. Both wait for any in-progress configuration
+update and then for VS Code's startup decision. They resolve to `true` when VS Code starts
+debugging, or `false` when startup fails. If the workspace folder or the applicable configuration
+is missing, they resolve to `false` without requesting a session. The result describes startup,
+not how long the session runs or how it ends.
+
 ### Await a build result
 
 `build()` returns the same VS Code `TaskExecution` as V2. Use `getBuildResult()` to
