@@ -401,7 +401,7 @@ describe('CsolutionApiV3Impl', () => {
 
         it('serializes overlapping selections across API instances through refresh', async () => {
             const otherApi = new CsolutionApiV3Impl(existingApi, dataManagerFactory(), solutionManager,
-                            csolutionService, toolsEnvironment, commandsProvider, solutionConverter,
+                csolutionService, toolsEnvironment, commandsProvider, solutionConverter,
                 buildTaskProvider, pyocdTaskProvider, clangdManager, debugActions);
             commandsProvider.executeCommand.mockImplementation(async () => {
                 const refreshed = new CSolution();
