@@ -32,6 +32,7 @@ import { DebugHardwareCommands } from '../solutions/hardware/debug-hardware-comm
 import { loadDebugAdaptersYml } from '../debug/debug-adapters-yaml-file';
 import type { SolutionConverter } from '../solutions/solution-converter';
 import type { BuildTaskProvider } from '../tasks/build/build-task-provider';
+import type { PyocdTaskProvider } from '../debug/pyocd-task-provider';
 import type { ClangdManager } from '../solutions/clangd-manager';
 import type { CmsisCommands } from '../tasks/commands/cmsis-commands';
 
@@ -47,6 +48,7 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
         private readonly commandsProvider: Pick<CommandsProvider, 'executeCommand'>,
         private readonly solutionConverter: Pick<SolutionConverter, 'convertSolution'>,
         private readonly buildTaskProvider: Pick<BuildTaskProvider, 'getBuildResult'>,
+        private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getTaskResult'>,
         private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
         private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
     ) {}
@@ -331,6 +333,10 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
 
     public build(...args: Parameters<CsolutionApiV2['build']>) {
         return this.existingApi.build(...args);
+    }
+
+    public getTaskResult(execution: TaskExecution): Promise<CsolutionApiV3.TaskResult> {
+        return this.pyocdTaskProvider.getTaskResult(execution);
     }
 
     public getBuildResult(execution: TaskExecution): Promise<CsolutionApiV3.BuildResult>;
