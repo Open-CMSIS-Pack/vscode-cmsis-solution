@@ -23,6 +23,9 @@ import path from 'path';
 import { ETextFileResult, TextFile } from '@open-cmsis-pack/cmsis-common/text-file';
 import { stripTwoExtensions } from '@open-cmsis-pack/cmsis-common/string-utils';
 import { solutionManagerFactory } from '../../solutions/solution-manager.factories';
+import { csolutionFactory } from '../../solutions/csolution.factory';
+import { CmsisSettingsJsonFile } from '../../global/cmsis-settings-json-file';
+import { ProjectFileUpdaterImpl } from '../../solutions/edit/project-file-updater';
 import * as fsUtils from '../../utils/fs-utils';
 import * as vscodeUtils from '../../utils/vscode-utils';
 import { csolutionServiceFactory } from '../../json-rpc/csolution-rpc-client.factory';
@@ -37,7 +40,9 @@ import * as vscode from 'vscode';
  */
 async function getSolutionDataStrings(solutionDir: string, solutionName: string): Promise<{ generated: string; reference: string; }> {
     const solutionPath = path.join(solutionDir, solutionName);
-    const solutionManager = solutionManagerFactory();
+    const solutionManager = solutionManagerFactory({
+        getCsolution: jest.fn().mockReturnValue(csolutionFactory({ solutionPath })),
+    });
 
     const controller = new ManageSolutionController();
     const res = await controller.loadSolution(solutionPath);
@@ -57,7 +62,7 @@ async function getSolutionDataStrings(solutionDir: string, solutionName: string)
     refFile.load();
     const reference = refFile.text;
 
-    controller.saveSolution(solutionManager);
+    await controller.saveSolution(solutionManager);
 
     // save modified YAML for further testing
     controller.csolutionYml.save(stripTwoExtensions(solutionPath) + 'Gen.csolution.yml');
@@ -71,6 +76,10 @@ describe('manage-solution-controller', () => {
     let tmpSolutionDir: string;
     let cmsisJsonFilePath: string;
     let autoRefreshOnFileChange: boolean | undefined;
+
+    const activeSimpleSolutionManager = () => solutionManagerFactory({
+        getCsolution: jest.fn().mockReturnValue(csolutionFactory({ solutionPath: path.join(tmpSolutionDir, 'simple/test.csolution.yml') })),
+    });
 
     beforeAll(async () => {
         tmpSolutionDir = testDataHandler.copyTestDataToTmp('solutions');
@@ -127,7 +136,7 @@ describe('manage-solution-controller', () => {
     it('creates cmsis.json when the target selections are unchanged defaults', async () => {
         const controller = new ManageSolutionController();
         const solutionPath = path.join(tmpSolutionDir, 'simple/test.csolution.yml');
-        const solutionManager = solutionManagerFactory();
+        const solutionManager = activeSimpleSolutionManager();
         await controller.loadSolution(solutionPath);
 
         expect(fsUtils.fileExists(cmsisJsonFilePath)).toBe(false);
@@ -147,7 +156,7 @@ describe('manage-solution-controller', () => {
 
     it('leaves modified solution conversion to the watcher in automatic mode', async () => {
         const controller = new ManageSolutionController();
-        const solutionManager = solutionManagerFactory();
+        const solutionManager = activeSimpleSolutionManager();
         await controller.loadSolution(path.join(tmpSolutionDir, 'simple/test.csolution.yml'));
         controller.csolutionYml.text = controller.csolutionYml.text + '\n';
 
@@ -158,10 +167,74 @@ describe('manage-solution-controller', () => {
         expect(solutionManager.refresh).not.toHaveBeenCalled();
     });
 
+    it('saves a previous solution without overwriting the current solution or its settings', async () => {
+        const oldPath = path.join(tmpSolutionDir, 'simple/test.csolution.yml');
+        const newPath = path.join(tmpSolutionDir, 'simple/testNoBuildType.csolution.yml');
+        const controller = new ManageSolutionController();
+        await controller.loadSolution(oldPath);
+        controller.activeTargetSetWrap.addImage('unsaved.axf');
+        controller.cmsisJsonFile.activeTargetTypeName = 'OLD_TARGET';
+
+        const currentSettings = new CmsisSettingsJsonFile(cmsisJsonFilePath);
+        currentSettings.solutionPath = newPath;
+        currentSettings.setActiveSelection('NEW_TARGET');
+        expect(await currentSettings.save()).not.toBe(ETextFileResult.Error);
+
+        const currentSolution = csolutionFactory({ solutionPath: newPath });
+        const copySolution = jest.spyOn(currentSolution.csolutionYml, 'copyFrom');
+        const copySettings = jest.spyOn(currentSolution.cmsisJsonFile, 'copyFrom');
+        const solutionManager = solutionManagerFactory({ getCsolution: jest.fn().mockReturnValue(currentSolution) });
+        autoRefreshOnFileChange = false;
+
+        expect(await controller.saveSolution(solutionManager)).toBe(true);
+        const savedSettings = new CmsisSettingsJsonFile(cmsisJsonFilePath);
+        savedSettings.solutionPath = oldPath;
+        expect(await savedSettings.load()).toBe(ETextFileResult.Success);
+        expect(savedSettings.activeTargetTypeName).toBe('OLD_TARGET');
+        expect(savedSettings.get('activeTarget')).toBe('NEW_TARGET');
+        expect(savedSettings.get('activeSolution')).toBe(path.relative(path.dirname(cmsisJsonFilePath), newPath).replaceAll('\\', '/'));
+        const savedSolution = new TextFile(oldPath);
+        expect(await savedSolution.load()).toBe(ETextFileResult.Success);
+        expect(savedSolution.text).toContain('unsaved.axf');
+        expect(copySolution).not.toHaveBeenCalled();
+        expect(copySettings).not.toHaveBeenCalled();
+        expect(solutionManager.refresh).not.toHaveBeenCalled();
+    });
+
+    it('preserves both pack and target edits when VS Code saves both editors together', async () => {
+        const data = new TestDataHandler();
+        try {
+            const directory = data.copyTestDataToTmp('solutions/simple');
+            const solutionPath = path.join(directory, 'test.csolution.yml');
+            const projectPath = path.join(directory, 'project.cproject.yml');
+            const solutionManager = solutionManagerFactory({
+                getCsolution: jest.fn().mockReturnValue(csolutionFactory({ solutionPath })),
+            });
+            const controller = new ManageSolutionController();
+            await controller.loadSolution(solutionPath);
+            controller.activeTargetSetWrap.addImage('target-image.axf');
+            const updater = new ProjectFileUpdaterImpl(solutionManager);
+
+            expect(await Promise.all([
+                updater.updateUsedItems('project.Debug+TEST_TARGET', projectPath, {
+                    success: true, components: [], packs: [{ pack: 'ARM::CMSIS', origin: solutionPath, selected: true }],
+                }),
+                controller.saveSolution(solutionManager),
+            ])).toEqual([true, true]);
+
+            const savedSolution = new TextFile(solutionPath);
+            expect(await savedSolution.load()).toBe(ETextFileResult.Success);
+            expect(savedSolution.text).toContain('pack: ARM::CMSIS');
+            expect(savedSolution.text).toContain('target-image.axf');
+        } finally {
+            data.dispose();
+        }
+    });
+
     it('refreshes after a modified solution save in dirty-only mode', async () => {
         autoRefreshOnFileChange = false;
         const controller = new ManageSolutionController();
-        const solutionManager = solutionManagerFactory();
+        const solutionManager = activeSimpleSolutionManager();
         await controller.loadSolution(path.join(tmpSolutionDir, 'simple/test.csolution.yml'));
         controller.csolutionYml.text += '\n';
 
@@ -174,7 +247,7 @@ describe('manage-solution-controller', () => {
 
     it('refreshes when only cmsis.json changes in automatic mode', async () => {
         const controller = new ManageSolutionController();
-        const solutionManager = solutionManagerFactory();
+        const solutionManager = activeSimpleSolutionManager();
         await controller.loadSolution(path.join(tmpSolutionDir, 'simple/test.csolution.yml'));
         jest.spyOn(controller.csolutionYml, 'save').mockResolvedValue(ETextFileResult.Unchanged);
         controller.cmsisJsonFile.activeTargetTypeName = 'TEST_TARGET';
@@ -187,7 +260,7 @@ describe('manage-solution-controller', () => {
     it('refreshes when only cmsis.json changes in dirty-only mode', async () => {
         autoRefreshOnFileChange = false;
         const controller = new ManageSolutionController();
-        const solutionManager = solutionManagerFactory();
+        const solutionManager = activeSimpleSolutionManager();
         await controller.loadSolution(path.join(tmpSolutionDir, 'simple/test.csolution.yml'));
         jest.spyOn(controller.csolutionYml, 'save').mockResolvedValue(ETextFileResult.Unchanged);
         controller.cmsisJsonFile.activeTargetTypeName = 'TEST_TARGET';
@@ -198,7 +271,7 @@ describe('manage-solution-controller', () => {
 
     it('leaves mixed solution and cmsis.json saves to the watcher in automatic mode', async () => {
         const controller = new ManageSolutionController();
-        const solutionManager = solutionManagerFactory();
+        const solutionManager = activeSimpleSolutionManager();
         await controller.loadSolution(path.join(tmpSolutionDir, 'simple/test.csolution.yml'));
         controller.csolutionYml.text += '\n';
         controller.cmsisJsonFile.activeTargetTypeName = 'TEST_TARGET';
@@ -210,7 +283,7 @@ describe('manage-solution-controller', () => {
     it('does not write an empty active target', async () => {
         const controller = new ManageSolutionController();
         const solutionPath = path.join(tmpSolutionDir, 'simple/test.csolution.yml');
-        const solutionManager = solutionManagerFactory();
+        const solutionManager = activeSimpleSolutionManager();
         await controller.loadSolution(solutionPath);
         jest.spyOn(controller, 'activeTargetTypeName', 'get').mockReturnValue(undefined);
 
@@ -226,7 +299,7 @@ describe('manage-solution-controller', () => {
         const solutionPath = path.join(tmpSolutionDir, 'simple/test.csolution.yml');
 
         await controller.loadSolution(solutionPath);
-        await controller.saveSolution(solutionManagerFactory());
+        await controller.saveSolution(activeSimpleSolutionManager());
 
         expect(fsUtils.readTextFile(cmsisJsonFilePath)).toBe(invalidSettings);
     });
@@ -239,7 +312,7 @@ describe('manage-solution-controller', () => {
         fsUtils.writeTextFile(cmsisJsonFilePath, '{ "external": true }');
         jest.spyOn(controller.cmsisJsonFile, 'save').mockResolvedValue(ETextFileResult.Error);
 
-        const solutionManager = solutionManagerFactory();
+        const solutionManager = activeSimpleSolutionManager();
         expect(await controller.saveSolution(solutionManager)).toBe(false);
 
         expect(controller.hasExternalFileChanges()).toBe(true);

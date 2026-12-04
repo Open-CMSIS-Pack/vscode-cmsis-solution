@@ -20,9 +20,10 @@ import * as Messages from './messages';
 import path, { dirname } from 'path';
 import { ComponentInstance, CsolutionService, CtAggregate, CtRoot, Pack, PackReference, PacksInfo, Results, UsedItems } from '../../json-rpc/csolution-rpc-client';
 import { IOpenFileExternal } from '../../open-file-external-if';
+import { CSolution } from '../../solutions/csolution';
 import { ProjectFileUpdater, ProjectFileUpdaterImpl } from '../../solutions/edit/project-file-updater';
 import { isAutoRefreshOnFileChangeEnabled, SolutionLoadStateChangeEvent, SolutionManager } from '../../solutions/solution-manager';
-import { backToForwardSlashes, getFileNameNoExt } from '../../utils/path-utils';
+import { backToForwardSlashes, getFileNameNoExt, pathsEqual } from '../../utils/path-utils';
 import { CommandsProvider } from '../../vscode-api/commands-provider';
 import { MessageProvider } from '../../vscode-api/message-provider';
 import { COutlineItem } from '../solution-outline/tree-structure/solution-outline-item';
@@ -40,6 +41,7 @@ import { isDeepStrictEqual } from 'util';
 import { openFileWithPolicy } from '../file-open-policy';
 import { FileOpenGroupOrchestrator, FileOpenGroupOrchestratorImpl } from '../file-open-group-orchestrator';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
+import { Mutex } from 'async-mutex';
 
 export const MANAGE_COMPONENTS_WEBVIEW_OPTIONS: Readonly<WebviewManagerOptions> = {
     title: 'Software Components',
@@ -96,6 +98,10 @@ export class ComponentsPacksWebviewMain {
     private validations!: Results;
     private selectedContext: TargetSetData | undefined;
     public usedItems: UsedItems | undefined; // loaded after load solution and after apply calls. need to use this data
+    private usedItemsContext?: { solutionPath?: string; context: string; dirty: boolean };
+    private readonly operations = new Mutex();
+    private pendingConfirmation?: Promise<boolean>;
+    private panelDisposalPending = false;
     private cachedTargetSetData?: TargetSetData[];
 
     private readonly projectFileUpdater: ProjectFileUpdater;
@@ -148,24 +154,41 @@ export class ComponentsPacksWebviewMain {
     }
 
     private async disposeInternal(): Promise<void> {
-        const discardView = () => {
-            this.currentProject = undefined;
-            this.componentTree = { success: false, classes: [] };
-            this.validations = { success: false, result: 'UNDEFINED', validation: [] };
-            this.usedItems = undefined;
-            this.cachedTargetSetData = undefined;
-            this.availablePacksCache = {};
-            this.availablePacksCacheLoaded = false;
-            this.availablePacksIndexTimestamp = undefined;
-            this.unlinkRequests.clear();
-            this.isLoading = false;
-            this.scope = ComponentScope.Solution;
-            this.pendingFocusPackId = undefined;
-        };
+        this.panelDisposalPending = true;
+        await this.requestConfirmation();
+    }
 
-        const hasBaseline = this.usedItems !== undefined;
+    public async confirmPendingChanges(currentPath: string): Promise<boolean> {
+        return !pathsEqual(this.currentProject?.solutionPath, currentPath) || this.requestConfirmation();
+    }
 
-        if (hasBaseline && await this.isDirty()) {
+    private requestConfirmation(): Promise<boolean> {
+        return this.pendingConfirmation ??= this.operations.runExclusive(async () => {
+            try {
+                const confirmed = await this.confirmSaveOrDiscard();
+                if (this.panelDisposalPending) {
+                    if (confirmed) {
+                        this.resetSolutionData();
+                        this.scope = ComponentScope.Solution;
+                    } else {
+                        this.webviewManager.createOrShowPanel();
+                    }
+                }
+                return confirmed;
+            } finally {
+                this.panelDisposalPending = false;
+                this.pendingConfirmation = undefined;
+            }
+        });
+    }
+
+    private async confirmSaveOrDiscard(): Promise<boolean> {
+        try {
+            if (!await this.isModifiedBeforeBuild()) {
+                return true;
+            }
+
+            const solutionPath = this.solutionManager.getCsolution()?.solutionPath;
             const buttonOptions = [
                 { title: 'Save' },
                 { title: 'Don\'t Save' },
@@ -173,40 +196,58 @@ export class ComponentsPacksWebviewMain {
             ];
             const messageOptions: vscode.MessageOptions = { modal: true, detail: 'Your changes will be lost if you don\'t save them.\nPress cancel to continue editing.' };
 
-            const pick = (await vscode.window.showWarningMessage(
+            const pick = await vscode.window.showWarningMessage(
                 'Do you want to save the changes you made in the \'Software Components\' view?',
                 messageOptions,
                 ...buttonOptions,
-            )) || { title: 'Cancel' };
+            );
 
-            switch (pick.title) {
-                case 'Save':
-                    await this.handleApplyComponentSet();
-                    discardView();
-                    break;
-                case 'Cancel':
-                    this.webviewManager.createOrShowPanel();
-                    break;
-                case 'Don\'t Save':
-                default: {
-                    const csolution = this.solutionManager.getCsolution();
-                    if (csolution) {
-                        const result = await this.csolutionService.loadSolution({
-                            solution: csolution.solutionPath,
-                            activeTarget: csolution.getActiveTargetType() ?? '',
-                        });
-                        if (!result.success) {
-                            this.webviewManager.createOrShowPanel();
-                            await this.messageProvider.showErrorMessage(result.message ?? 'Failed to discard Software Components changes.');
-                            return;
-                        }
-                    }
-                    discardView();
-                    break;
-                }
+            const csolution = this.solutionManager.getCsolution();
+            if (!csolution || !pathsEqual(csolution.solutionPath, solutionPath)) {
+                return false;
             }
-        } else {
-            discardView();
+            switch (pick?.title) {
+                case 'Save':
+                    if (!await this.handleApplyComponentSet()) {
+                        throw new Error('Failed to save Software Components changes.');
+                    }
+                    return true;
+                case 'Don\'t Save':
+                    await this.discardChanges(csolution);
+                    return true;
+                default:
+                    return false;
+            }
+        } catch (error) {
+            void this.messageProvider.showErrorMessage(error instanceof Error ? error.message : String(error));
+            return false;
+        }
+    }
+
+    private async discardChanges(csolution: CSolution): Promise<void> {
+        const result = await this.csolutionService.loadSolution({
+            solution: csolution.solutionPath,
+            activeTarget: csolution.getActiveTargetType() ?? '',
+        });
+        if (!result.success) {
+            throw new Error(result.message ?? 'Failed to discard Software Components changes.');
+        }
+
+        const packFile = csolution.cbuildPackFile;
+        if (packFile.isModified()) {
+            const loadResult = await packFile.load();
+            if (loadResult === ETextFileResult.Error) {
+                throw new Error('Failed to reload the saved pack selections.');
+            }
+            if (loadResult === ETextFileResult.NotExists) {
+                packFile.clear();
+            }
+        }
+
+        this.unlinkRequests.clear();
+        if (this.webviewManager.isPanelActive) {
+            this.usedItemsContext = undefined;
+            await this.loadSolution(this.getActiveContext(), true);
         }
     }
 
@@ -378,11 +419,8 @@ export class ComponentsPacksWebviewMain {
     }
 
     public async saveChangesBeforeBuild(): Promise<boolean> {
-        if (!await this.isModifiedBeforeBuild()) {
-            return true;
-        }
-
-        return this.handleApplyComponentSet();
+        return this.operations.runExclusive(async () =>
+            !await this.isModifiedBeforeBuild() || this.handleApplyComponentSet());
     }
 
     public async isModifiedBeforeBuild(): Promise<boolean> {
@@ -405,7 +443,10 @@ export class ComponentsPacksWebviewMain {
             return true;
         }
 
-        const componentMapper = (c: ComponentInstance) => ({ id: c.id, variant: c.resolvedComponent?.pack, selectedCount: c.selectedCount });
+        const componentMapper = (c: ComponentInstance) => ({
+            id: c.id, resolvedId: c.resolvedComponent?.id, pack: c.resolvedComponent?.pack,
+            selectedCount: c.selectedCount, options: c.options,
+        });
         const packMapper = (p: PackReference) => ({ pack: p.pack, origin: normalizeForCompare(p.origin) });
         const localUsedItemsSorted = {
             components: [...(this.usedItems?.components ?? [])].sort((a, b) => a.id.localeCompare(b.id)).map(componentMapper),
@@ -426,6 +467,9 @@ export class ComponentsPacksWebviewMain {
         }
 
         const isDirty = await this.isDirty(options?.usedItems);
+        if (this.usedItemsContext) {
+            this.usedItemsContext.dirty = isDirty;
+        }
         await this.webviewManager.sendMessage({ type: 'IS_DIRTY', isDirty: isDirty });
     }
 
@@ -472,7 +516,12 @@ export class ComponentsPacksWebviewMain {
                 this.availablePacksIndexTimestamp = undefined;
                 this.unlinkRequests.clear();
                 await this.webviewManager.sendMessage({ type: 'SET_SOLUTION_STATE', stateMessage: 'Loading Solution data...' });
-                this.usedItems = await this.csolutionService.getUsedItems({ context: activeContext });
+                const solutionPath = this.currentProject?.solutionPath;
+                if (!this.usedItems || !this.usedItemsContext?.dirty || this.usedItemsContext.context !== activeContext
+                    || !pathsEqual(this.usedItemsContext.solutionPath, solutionPath)) {
+                    this.usedItems = await this.csolutionService.getUsedItems({ context: activeContext });
+                    this.usedItemsContext = { solutionPath, context: activeContext, dirty: false };
+                }
             }
             await this.webviewManager.sendMessage({ type: 'SET_UNLINKREQUESTS_STACK', unlinkRequests: Array.from(this.unlinkRequests) });
             await this.sendSolutionData();
@@ -623,8 +672,8 @@ export class ComponentsPacksWebviewMain {
 
         const activeContext = this.getActiveContext();
         const state = await this.csolutionService.apply({ context: activeContext });
-        this.usedItems = await this.csolutionService.getUsedItems({ context: activeContext });
-        const usedItemsForProjectFileUpdate = cloneDeep(this.usedItems);
+        const usedItems = await this.csolutionService.getUsedItems({ context: activeContext });
+        const usedItemsForProjectFileUpdate = cloneDeep(usedItems);
         const projectFileName = this.project?.project.projectId ?? '';
         const requestAll = this.scope === ComponentScope.All;
         this.componentTree = this.manageComponentsActions.mapComponentsFromService(await this.csolutionService.getComponentsTree({ context: activeContext, all: requestAll }));
@@ -632,6 +681,10 @@ export class ComponentsPacksWebviewMain {
         const projectFilesChanged = state.success !== false
             && await this.projectFileUpdater.updateUsedItems(activeContext, projectFileName, usedItemsForProjectFileUpdate);
         const saved = state.success !== false;
+        if (saved) {
+            this.usedItems = usedItems;
+            this.usedItemsContext = { solutionPath: this.currentProject?.solutionPath, context: activeContext, dirty: false };
+        }
         if (saved && wasDirty && (packFileChanged || projectFilesChanged)) {
             if (!isAutoRefreshOnFileChangeEnabled() || (packFileChanged && !projectFilesChanged)) {
                 await this.solutionManager.refresh();
@@ -649,7 +702,7 @@ export class ComponentsPacksWebviewMain {
             this.webviewManager.sendMessage({ type: 'SET_SOLUTION_STATE', stateMessage: state.message ?? 'Unspecified error when writing solution information' });
         }
         if (saved) {
-            await this.sendDirtyState({ skipApply: true, usedItems: usedItemsForProjectFileUpdate });
+            await this.sendDirtyState({ skipApply: true, usedItems });
         } else {
             await this.webviewManager.sendMessage({ type: 'IS_DIRTY', isDirty: true });
         }
@@ -753,7 +806,11 @@ export class ComponentsPacksWebviewMain {
         }
     }
 
-    private async handleMessage(message: Messages.OutgoingMessage): Promise<void> {
+    private handleMessage(message: Messages.OutgoingMessage): Promise<void> {
+        return this.operations.runExclusive(() => this.dispatchMessage(message));
+    }
+
+    private async dispatchMessage(message: Messages.OutgoingMessage): Promise<void> {
         // Block mutation messages while conversion is in progress; allow read-only/navigation messages through
         if (message.type !== 'REQUEST_INITIAL_DATA' &&
             message.type !== 'OPEN_FILE' &&
@@ -961,19 +1018,23 @@ export class ComponentsPacksWebviewMain {
         await this.sendDirtyState();
     };
 
-    private async clearSolutionData(): Promise<void> {
+    private resetSolutionData(): void {
         this.currentProject = undefined;
         this.componentTree = { success: false, classes: [] };
         this.validations = { success: false, result: 'UNDEFINED', validation: [] };
         this.selectedContext = undefined;
         this.cachedTargetSetData = undefined;
         this.usedItems = undefined;
+        this.usedItemsContext = undefined;
         this.unlinkRequests.clear();
         this.availablePacksCache = {};
         this.availablePacksCacheLoaded = false;
         this.availablePacksIndexTimestamp = undefined;
         this.pendingFocusPackId = undefined;
+    }
 
+    private async clearSolutionData(): Promise<void> {
+        this.resetSolutionData();
         await this.webviewManager.sendMessage({ type: 'CLEAR_SOLUTION_DATA' });
     }
 

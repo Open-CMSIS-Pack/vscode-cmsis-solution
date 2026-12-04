@@ -96,6 +96,7 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
     private _activeSolution: string | undefined;
     private _solutions: string[] = [];
     private workspaceState: vscode.Memento | undefined;
+    private solutionChangePending = false;
 
     public constructor(
         protected readonly commandsProvider: CommandsProvider,
@@ -108,7 +109,10 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
         this.debouncedRefresh = debounce(this.refresh, this.debounceMillis);
     }
 
-    public async activate(context: vscode.ExtensionContext): Promise<void> {
+    public async activate(
+        context: vscode.ExtensionContext,
+        confirmSolutionChange?: (currentPath: string) => Promise<boolean>,
+    ): Promise<void> {
         this.workspaceState = context.workspaceState;
 
         context.subscriptions.push(
@@ -129,9 +133,9 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
             this.fileWatcherProvider.watchFiles(dbgconfFileWatchPattern, {
                 onChange: this.handleActiveSolutionFileChange,
             }, this),
-            this.commandsProvider.registerCommand(COMMAND_OPEN_SOLUTION, this.handleActivateSolution, this),
-            this.commandsProvider.registerCommand(COMMAND_ACTIVATE_SOLUTION, this.handleActivateSolution, this),
-            this.commandsProvider.registerCommand(COMMAND_DEACTIVATE_SOLUTION, this.handleDeactivateSolution, this),
+            this.commandsProvider.registerCommand(COMMAND_OPEN_SOLUTION, input => this.handleActivateSolution(input, confirmSolutionChange), this),
+            this.commandsProvider.registerCommand(COMMAND_ACTIVATE_SOLUTION, input => this.handleActivateSolution(input, confirmSolutionChange), this),
+            this.commandsProvider.registerCommand(COMMAND_DEACTIVATE_SOLUTION, () => this.changeSolution(undefined, confirmSolutionChange), this),
             this.commandsProvider.registerCommand(COMMAND_GET_SOLUTION_FILE, this.handleGetSolutionFile, this),
             this.commandsProvider.registerCommand(COMMAND_GET_SOLUTION_NAME, this.handleGetSolutionName, this),
             this.commandsProvider.registerCommand(COMMAND_GET_SOLUTION_DIR, this.handleGetSolutionDir, this),
@@ -263,16 +267,41 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
         return { displayName, path: solutionPath };
     }
 
-    private async handleActivateSolution(inputSolution: unknown): Promise<void> {
+    private async handleActivateSolution(
+        inputSolution: unknown,
+        confirmSolutionChange?: (currentPath: string) => Promise<boolean>,
+    ): Promise<boolean> {
         const newSolution = await this.readSolutionPathFromCommandInput(inputSolution) ?? await this.promptUserToSelectSolution();
-
-        if (newSolution) {
-            this.activeSolution = newSolution;
-        }
+        return !!newSolution && this.changeSolution(newSolution, confirmSolutionChange);
     }
 
-    private async handleDeactivateSolution(): Promise<void> {
-        this.activeSolution = undefined;
+    private async changeSolution(
+        nextPath: string | undefined,
+        confirmSolutionChange?: (currentPath: string) => Promise<boolean>,
+    ): Promise<boolean> {
+        const currentPath = this.activeSolution;
+        if (currentPath === nextPath) {
+            return true;
+        }
+        if (this.solutionChangePending) {
+            return false;
+        }
+        this.solutionChangePending = true;
+        try {
+            if (currentPath && confirmSolutionChange && !await confirmSolutionChange(currentPath)) {
+                return false;
+            }
+            if (this.activeSolution !== currentPath) {
+                return false;
+            }
+            this.activeSolution = nextPath;
+            return this.activeSolution === nextPath;
+        } catch (error) {
+            void vscode.window.showErrorMessage(`Could not change the active solution: ${error}`);
+            return false;
+        } finally {
+            this.solutionChangePending = false;
+        }
     }
 
     // Using unknown here rather than Uri | string because VS Code can call the command handler with objects other than URIs on Windows
