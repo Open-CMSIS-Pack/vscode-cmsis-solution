@@ -667,6 +667,8 @@ describe('ComponentsPacksWebviewMain', () => {
         });
 
         it('sends error state message when apply fails', async () => {
+            const baseline = { success: true, components: [], packs: [] };
+            componentsPacksWebviewMain.usedItems = baseline;
             applyMock.mockResolvedValue({ success: false, message: 'Failed to apply' });
 
             const result = await (componentsPacksWebviewMain as any).handleApplyComponentSet();
@@ -681,6 +683,43 @@ describe('ComponentsPacksWebviewMain', () => {
                 'Failed to apply'
             ]);
             expect(result).toBe(false);
+            expect(componentsPacksWebviewMain.usedItems).toBe(baseline);
+            await expect(componentsPacksWebviewMain.isModifiedBeforeBuild()).resolves.toBe(true);
+        });
+
+        it('waits for the dialog and the file write before confirming a solution change', async () => {
+            componentsPacksWebviewMain.usedItems = { success: true, components: [], packs: [] };
+            let choose!: (choice: vscode.MessageItem) => void;
+            let showDialog!: () => void;
+            const dialogShown = new Promise<void>(resolve => { showDialog = resolve; });
+            jest.spyOn(vscode.window, 'showWarningMessage').mockImplementation(() => {
+                showDialog();
+                return new Promise<vscode.MessageItem>(resolve => { choose = resolve; });
+            });
+            let finishWrite!: (changed: boolean) => void;
+            let startWrite!: () => void;
+            const writing = new Promise<void>(resolve => { startWrite = resolve; });
+            updateUsedItemsMock.mockImplementation(() => {
+                startWrite();
+                return new Promise<boolean>(resolve => { finishWrite = resolve; });
+            });
+            const continueSwitch = jest.fn();
+            const confirmation = componentsPacksWebviewMain.confirmPendingChanges('sol').then(confirmed => {
+                if (confirmed) {
+                    continueSwitch();
+                }
+                return confirmed;
+            });
+
+            await dialogShown;
+            expect(applyMock).not.toHaveBeenCalled();
+            expect(continueSwitch).not.toHaveBeenCalled();
+            choose({ title: 'Save' });
+            await writing;
+            expect(continueSwitch).not.toHaveBeenCalled();
+            finishWrite(true);
+            await expect(confirmation).resolves.toBe(true);
+            expect(continueSwitch).toHaveBeenCalledTimes(1);
         });
 
         it('uses default error message when apply fails without message', async () => {
@@ -850,6 +889,27 @@ describe('ComponentsPacksWebviewMain', () => {
 
             // usedItems is not refreshed in reload=false path
             expect((componentsPacksWebviewMain as any).usedItems).toBe(usedItemsReturn);
+        });
+
+        it('keeps a layer assignment dirty across a reload of the same context', async () => {
+            const svc = setupCsolutionServiceMocks();
+            const baseline = {
+                success: true, packs: [], components: [{ id: 'Device:Startup', selectedCount: 1 }],
+            };
+            svc.getUsedItems.mockResolvedValue(baseline);
+            jest.spyOn(componentsPacksWebviewMain as any, 'getActiveContext').mockReturnValue('activeCtx');
+            const view = componentsPacksWebviewMain as any;
+            await view.loadSolution('activeCtx', true);
+            svc.getUsedItems.mockResolvedValue({
+                ...baseline,
+                components: [{ ...baseline.components[0], options: { layer: 'board.clayer.yml' } }],
+            });
+
+            await view.sendDirtyState({ skipApply: true });
+            expect(webviewManager.sendMessage).toHaveBeenLastCalledWith({ type: 'IS_DIRTY', isDirty: true });
+            await view.loadSolution('activeCtx', true);
+            expect(webviewManager.sendMessage).toHaveBeenLastCalledWith({ type: 'IS_DIRTY', isDirty: true });
+            expect(componentsPacksWebviewMain.usedItems).toBe(baseline);
         });
 
         it('handles errors and sends error messages', async () => {
@@ -1196,7 +1256,7 @@ describe('ComponentsPacksWebviewMain', () => {
 
         it('saves and then disposes when user picks Save on unsaved changes', async () => {
             jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
-            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(undefined);
+            const applySpy = jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(true);
             jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Save' } as any);
 
             (componentsPacksWebviewMain as any).currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
@@ -1207,6 +1267,51 @@ describe('ComponentsPacksWebviewMain', () => {
 
             expect(applySpy).toHaveBeenCalledTimes(1);
             expect((componentsPacksWebviewMain as any).project).toBeUndefined();
+        });
+
+        it('reopens the panel and rejects a simultaneous solution change when Save fails', async () => {
+            jest.spyOn(componentsPacksWebviewMain as any, 'isDirty').mockResolvedValue(true);
+            jest.spyOn(componentsPacksWebviewMain as any, 'handleApplyComponentSet').mockResolvedValue(false);
+            const warning = jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Save' });
+            componentsPacksWebviewMain.currentProject = { solutionPath: 'sol', project: { projectId: 'proj', projectName: 'proj' } };
+            componentsPacksWebviewMain.usedItems = { success: true, components: [], packs: [] };
+
+            const confirmation = componentsPacksWebviewMain.confirmPendingChanges('sol');
+            await (componentsPacksWebviewMain as any).disposeInternal();
+
+            await expect(confirmation).resolves.toBe(false);
+            expect(warning).toHaveBeenCalledTimes(1);
+            expect(webviewManager.createOrShowPanel).toHaveBeenCalledTimes(1);
+            expect(await componentsPacksWebviewMain.isModifiedBeforeBuild()).toBe(true);
+            expect(csolutionService.loadSolution).not.toHaveBeenCalled();
+        });
+
+        it('waits for an in-flight edit before checking whether to prompt on tab close', async () => {
+            Object.assign(solutionManager.loadState, { converted: true });
+            const view = componentsPacksWebviewMain as any;
+            const baseline = { success: true, components: [], packs: [] };
+            componentsPacksWebviewMain.usedItems = baseline;
+            jest.mocked(csolutionService.getUsedItems).mockResolvedValue(baseline);
+            const warning = jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: 'Cancel' });
+            let finishEdit!: () => void;
+            let startEdit!: () => void;
+            const editing = new Promise<void>(resolve => { startEdit = resolve; });
+            jest.spyOn(view, 'handleChangeComponentValue').mockImplementation(async () => {
+                startEdit();
+                await new Promise<void>(resolve => { finishEdit = resolve; });
+                jest.mocked(csolutionService.getUsedItems).mockResolvedValue({
+                    ...baseline, components: [{ id: 'Device:Startup', selectedCount: 1 }],
+                });
+            });
+
+            const edit = view.handleMessage({ type: 'CHANGE_COMPONENT_VALUE' });
+            await editing;
+            const close = view.disposeInternal();
+            expect(warning).not.toHaveBeenCalled();
+            finishEdit();
+            await Promise.all([edit, close]);
+            expect(warning).toHaveBeenCalledTimes(1);
+            expect(webviewManager.createOrShowPanel).toHaveBeenCalledTimes(1);
         });
 
         it('disposes without saving when user picks Don\'t Save on unsaved changes', async () => {
@@ -1228,6 +1333,36 @@ describe('ComponentsPacksWebviewMain', () => {
                 activeTarget: 'CM3',
             });
             expect((componentsPacksWebviewMain as any).project).toBeUndefined();
+        });
+
+        it('waits for the outgoing solution reload and restores pack selections when discarding before a switch', async () => {
+            const csolution = solutionManager.getCsolution()!;
+            componentsPacksWebviewMain.currentProject = {
+                solutionPath: csolution.solutionPath, project: { projectId: 'proj', projectName: 'proj' },
+            };
+            componentsPacksWebviewMain.usedItems = { success: true, components: [], packs: [] };
+            const packFile = csolution.cbuildPackFile;
+            jest.spyOn(packFile, 'isModified').mockReturnValue(true);
+            const loadPackFile = jest.spyOn(packFile, 'load').mockResolvedValue(ETextFileResult.NotExists);
+            const clearPackFile = jest.spyOn(packFile, 'clear');
+            const warning = jest.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue({ title: "Don't Save" });
+            let finishReload!: () => void;
+            let startReload!: () => void;
+            const reloading = new Promise<void>(resolve => { startReload = resolve; });
+            jest.mocked(csolutionService.loadSolution).mockImplementation(() => {
+                expect(warning).toHaveBeenCalledTimes(1);
+                startReload();
+                return new Promise(resolve => { finishReload = () => resolve({ success: true }); });
+            });
+
+            const confirmation = componentsPacksWebviewMain.confirmPendingChanges(csolution.solutionPath);
+            await reloading;
+            expect(csolutionService.loadSolution).toHaveBeenCalledWith(expect.objectContaining({ solution: csolution.solutionPath }));
+            expect(loadPackFile).not.toHaveBeenCalled();
+            finishReload();
+            await expect(confirmation).resolves.toBe(true);
+            expect(loadPackFile).toHaveBeenCalledTimes(1);
+            expect(clearPackFile).toHaveBeenCalledTimes(1);
         });
 
         it('keeps the view state when reloading the saved solution fails during discard', async () => {

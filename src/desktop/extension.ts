@@ -350,7 +350,10 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         solutionRootsWatcher.activate(context),
         openArmExamplesCommand.activate(context),
         // activeSolutionTracker triggers an event by activation that can be consumed only if the receiver is already activated ,
-        activeSolutionTracker.activate(context, manageSolutionEditors.confirmSolutionChange),
+        // Saving Manage Solution can reload the RPC server's active solution.
+        activeSolutionTracker.activate(context, async currentPath =>
+            await componentsManager.confirmPendingChanges(currentPath)
+            && manageSolutionEditors.confirmSolutionChange(currentPath)),
     ];
 
     await Promise.all(activations);
