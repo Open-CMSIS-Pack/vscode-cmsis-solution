@@ -89,6 +89,7 @@ timeouts unchanged. It preserves received diagnostics, but forced termination
 cannot recover text pyOCD has not emitted or flushed and can interrupt forwarding
 through the Windows helper. Collection waits for stream closure; a descendant
 holding an inherited pipe open can delay completion.
+
 ### Start a debugger
 
 `await api.loadAndDebug()` starts the active launch configuration. `await api.attachDebugger()`
