@@ -186,8 +186,10 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
     }
 
     private startOutputDrainTimeout(): void {
-        if ((this.platform !== 'linux' && this.platform !== 'darwin') ||
-            !this.cancelled || this.finished || this.outputDrainTimer !== undefined) {
+        if (this.platform !== 'linux' && this.platform !== 'darwin') {
+            return;
+        }
+        if (!this.cancelled || this.finished || this.outputDrainTimer !== undefined) {
             return;
         }
         clearTimeout(this.shutdownTimer);
