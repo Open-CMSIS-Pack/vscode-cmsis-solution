@@ -146,8 +146,8 @@ describe('managed pyOCD lifecycle', () => {
         expect(child.kill).toHaveBeenCalledTimes(1);
     });
 
-    it('waits for stream closure when the shutdown timer observes process exit', () => {
-        const terminal = new PyocdTerminal(definition, {}, complete, 'linux');
+    it.each(['linux', 'darwin'] as const)('retains final output when streams drain within two seconds on %s', platform => {
+        const terminal = new PyocdTerminal(definition, {}, complete, platform);
         const write = jest.fn();
         const close = jest.fn();
         terminal.onDidWrite(write);
@@ -156,7 +156,7 @@ describe('managed pyOCD lifecycle', () => {
         terminal.close();
         Object.assign(child, { exitCode: 0 });
         child.emit('exit', 0);
-        jest.advanceTimersByTime(6000);
+        jest.advanceTimersByTime(1999);
         expect(complete).not.toHaveBeenCalled();
         expect(close).not.toHaveBeenCalled();
         child.stderr!.emit('data', Buffer.from('final shutdown diagnostic\n'));
@@ -164,6 +164,94 @@ describe('managed pyOCD lifecycle', () => {
         expect(write).toHaveBeenCalledWith('final shutdown diagnostic\r\n');
         expect(complete.mock.calls).toEqual([[130]]);
         expect(close).toHaveBeenCalledWith(130);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each(['linux', 'darwin'] as const)('bounds inherited output pipes after cancellation and exit on %s', platform => {
+        const terminal = new PyocdTerminal(definition, {}, complete, platform);
+        const output: string[] = [];
+        const close = jest.fn();
+        terminal.onDidWrite(message => output.push(message));
+        terminal.onDidClose(close);
+        terminal.open();
+        terminal.close();
+        // The drainage deadline starts at exit, not at the stop request.
+        jest.advanceTimersByTime(5900);
+        Object.assign(child, { exitCode: 0 });
+        child.emit('exit', 0);
+        child.stdout!.emit('data', Buffer.from('final stdout\n'));
+        child.stderr!.emit('data', Buffer.from('final stderr\n'));
+        // Both decoders must flush incomplete characters when the pipes are destroyed.
+        child.stdout!.emit('data', Buffer.from([0xe2]));
+        child.stderr!.emit('data', Buffer.from([0xe2]));
+        jest.advanceTimersByTime(1999);
+        expect(complete).not.toHaveBeenCalled();
+        expect(child.stdout!.destroyed).toBe(false);
+        jest.advanceTimersByTime(1);
+        expect(child.stdout!.destroyed).toBe(true);
+        expect(child.stderr!.destroyed).toBe(true);
+        expect(output.join('')).toBe('final stdout\r\nfinal stderr\r\n\uFFFD\uFFFD\r\n' +
+            'pyOCD output collection timed out; a child process may still hold the probe.\r\n');
+        const captured = output.join('');
+        child.stdout!.emit('data', Buffer.from('too late'));
+        child.emit('close', 0);
+        child.emit('exit', 0);
+        terminal.close();
+        jest.runAllTimers();
+        expect(output.join('')).toBe(captured);
+        expect(complete.mock.calls).toEqual([[130]]);
+        expect(close.mock.calls).toEqual([[130]]);
+        expect(child.kill).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each(['linux', 'darwin'] as const)('bounds pipe drainage after SIGKILL on %s', platform => {
+        const terminal = new PyocdTerminal(definition, {}, complete, platform);
+        terminal.open();
+        terminal.close();
+        jest.advanceTimersByTime(6000);
+        expect(child.kill).toHaveBeenLastCalledWith('SIGKILL');
+        jest.advanceTimersByTime(3000);
+        expect(complete).not.toHaveBeenCalled();
+        Object.assign(child, { signalCode: 'SIGKILL' });
+        child.emit('exit', null, 'SIGKILL');
+        jest.advanceTimersByTime(1999);
+        expect(complete).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(complete.mock.calls).toEqual([[130]]);
+        child.emit('close', null, 'SIGKILL');
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each(['linux', 'darwin'] as const)('starts the drainage deadline when stopped after exit on %s', platform => {
+        const terminal = new PyocdTerminal(definition, {}, complete, platform);
+        terminal.open();
+        Object.assign(child, { exitCode: 0 });
+        child.emit('exit', 0);
+        jest.advanceTimersByTime(10000);
+        expect(complete).not.toHaveBeenCalled();
+        expect(jest.getTimerCount()).toBe(0);
+        terminal.close();
+        jest.advanceTimersByTime(1999);
+        expect(complete).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(complete.mock.calls).toEqual([[130]]);
+        expect(child.kill).not.toHaveBeenCalled();
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('preserves Windows drainage after cancellation and host exit', () => {
+        const terminal = new PyocdTerminal(definition, {}, complete, 'win32');
+        terminal.open();
+        terminal.close();
+        Object.assign(child, { exitCode: 130 });
+        child.emit('exit', 130);
+        jest.advanceTimersByTime(10000);
+        expect(complete).not.toHaveBeenCalled();
+        expect(child.stdout!.destroyed).toBe(false);
+        child.emit('close', 130);
+        expect(complete.mock.calls).toEqual([[130]]);
         expect(jest.getTimerCount()).toBe(0);
     });
 
@@ -391,6 +479,7 @@ describe('managed pyOCD task results', () => {
     let active: vscode.TaskExecution[];
     let subscriptions: vscode.Disposable[];
     let originalTasks: typeof vscode.tasks;
+    let originalPlatform: PropertyDescriptor;
     const definition = { type: PYOCD_TASK_TYPE, args: ['load'], options: { cwd: '/project' } };
 
     async function createTask(name = 'CMSIS Load', startFirst = false, taskDefinition = definition) {
@@ -410,6 +499,7 @@ describe('managed pyOCD task results', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
+        originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
         jest.mocked(spawn).mockReset();
         start = new vscode.EventEmitter();
         end = new vscode.EventEmitter();
@@ -432,6 +522,7 @@ describe('managed pyOCD task results', () => {
         Object.assign(vscode.tasks, originalTasks);
         start.dispose();
         end.dispose();
+        Object.defineProperty(process, 'platform', originalPlatform);
         jest.useRealTimers();
         jest.restoreAllMocks();
     });
@@ -485,7 +576,7 @@ describe('managed pyOCD task results', () => {
         end.fire({ execution });
         Object.assign(child, { exitCode: code });
         child.emit('exit', code);
-        jest.advanceTimersByTime(6000);
+        jest.advanceTimersByTime(1999);
         await Promise.resolve();
         expect(settled).toBe(false);
         child.stderr!.emit('data', Buffer.from('shutdown complete\n'));
@@ -493,6 +584,35 @@ describe('managed pyOCD task results', () => {
         child.stdout!.emit('end');
         child.emit('close', code);
         await expect(result).resolves.toEqual({ exitCode: 130, output: 'shutdown complete\r\n' });
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each(['CMSIS Load', 'CMSIS Run'])('captures the drainage timeout for early and late %s result lookups', async name => {
+        Object.defineProperty(process, 'platform', { value: 'linux' });
+        const { execution, terminal, child } = await createTask(name);
+        const earlyResult = provider.getTaskResult(execution);
+        const complete = jest.fn();
+        const output: string[] = [];
+        provider.onDidEndTask(complete);
+        terminal.onDidWrite(message => output.push(message));
+        terminal.open();
+        provider.stopTask(execution.task);
+        Object.assign(child, { exitCode: 0 });
+        child.emit('exit', 0);
+        child.stderr!.emit('data', Buffer.from('received before cutoff\n'));
+        jest.advanceTimersByTime(2000);
+        const expected = {
+            exitCode: 130,
+            output: 'received before cutoff\r\n\r\n' +
+                'pyOCD output collection timed out; a child process may still hold the probe.\r\n',
+        };
+        await expect(earlyResult).resolves.toEqual(expected);
+        const lateResult = provider.getTaskResult(execution);
+        expect(lateResult).toBe(earlyResult);
+        await expect(lateResult).resolves.toEqual(expected);
+        expect(output.join('')).toBe(expected.output);
+        child.emit('close', 0);
+        expect(complete).toHaveBeenCalledTimes(1);
         expect(jest.getTimerCount()).toBe(0);
     });
 
