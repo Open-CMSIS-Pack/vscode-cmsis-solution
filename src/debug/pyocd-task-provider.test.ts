@@ -146,7 +146,7 @@ describe('managed pyOCD lifecycle', () => {
         expect(child.kill).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['linux', 'darwin'] as const)('retains final output when streams drain within two seconds on %s', platform => {
+    it.each(['linux', 'darwin', 'win32'] as const)('retains final output when streams drain within two seconds on %s', platform => {
         const terminal = new PyocdTerminal(definition, {}, complete, platform);
         const write = jest.fn();
         const close = jest.fn();
@@ -205,17 +205,17 @@ describe('managed pyOCD lifecycle', () => {
         expect(jest.getTimerCount()).toBe(0);
     });
 
-    it.each(['linux', 'darwin'] as const)('bounds pipe drainage after SIGKILL on %s', platform => {
+    it.each(['linux', 'darwin', 'win32'] as const)('bounds pipe drainage after forced termination on %s', platform => {
         const terminal = new PyocdTerminal(definition, {}, complete, platform);
         terminal.open();
         terminal.close();
         jest.advanceTimersByTime(6000);
-        expect(child.kill).toHaveBeenLastCalledWith('SIGKILL');
-        jest.advanceTimersByTime(3000);
+        if (platform !== 'win32') expect(child.kill).toHaveBeenLastCalledWith('SIGKILL');
+        jest.advanceTimersByTime(500);
         expect(complete).not.toHaveBeenCalled();
         Object.assign(child, { signalCode: 'SIGKILL' });
         child.emit('exit', null, 'SIGKILL');
-        jest.advanceTimersByTime(1999);
+        jest.advanceTimersByTime(1499);
         expect(complete).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
         expect(complete.mock.calls).toEqual([[130]]);
@@ -224,7 +224,7 @@ describe('managed pyOCD lifecycle', () => {
         expect(jest.getTimerCount()).toBe(0);
     });
 
-    it.each(['linux', 'darwin'] as const)('starts the drainage deadline when stopped after exit on %s', platform => {
+    it.each(['linux', 'darwin', 'win32'] as const)('starts the drainage deadline when stopped after exit on %s', platform => {
         const terminal = new PyocdTerminal(definition, {}, complete, platform);
         terminal.open();
         Object.assign(child, { exitCode: 0 });
@@ -241,17 +241,61 @@ describe('managed pyOCD lifecycle', () => {
         expect(jest.getTimerCount()).toBe(0);
     });
 
-    it('preserves Windows drainage after cancellation and host exit', () => {
+    it('completes Windows cancellation at six seconds if inherited pipes delay close', () => {
         const terminal = new PyocdTerminal(definition, {}, complete, 'win32');
+        const write = jest.fn();
+        const close = jest.fn();
+        terminal.onDidWrite(write);
+        terminal.onDidClose(close);
         terminal.open();
         terminal.close();
+        jest.advanceTimersByTime(5000);
         Object.assign(child, { exitCode: 130 });
         child.emit('exit', 130);
-        jest.advanceTimersByTime(10000);
+        child.stdout!.emit('data', Buffer.from('final stdout\n'));
+        child.stderr!.emit('data', Buffer.from('final stderr\n'));
+        jest.advanceTimersByTime(999);
         expect(complete).not.toHaveBeenCalled();
+        expect(close).not.toHaveBeenCalled();
         expect(child.stdout!.destroyed).toBe(false);
-        child.emit('close', 130);
+        jest.advanceTimersByTime(1);
         expect(complete.mock.calls).toEqual([[130]]);
+        expect(close.mock.calls).toEqual([[130]]);
+        expect(write.mock.calls.flat().join('')).toBe('final stdout\r\nfinal stderr\r\n\r\n' +
+            'pyOCD output collection timed out; a child process may still hold the probe.\r\n');
+        expect(spawn).toHaveBeenCalledTimes(1);
+        child.emit('close', 130);
+        terminal.close();
+        jest.runAllTimers();
+        expect(complete.mock.calls).toEqual([[130]]);
+        expect(close.mock.calls).toEqual([[130]]);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('bounds Windows drainage to two seconds when the helper exits early', () => {
+        const terminal = new PyocdTerminal(definition, {}, complete, 'win32');
+        const output: string[] = [];
+        terminal.onDidWrite(message => output.push(message));
+        terminal.open();
+        terminal.close();
+        jest.advanceTimersByTime(1000);
+        Object.assign(child, { exitCode: 0 });
+        child.emit('exit', 0);
+        child.stdout!.emit('data', Buffer.from('final output\n'));
+        child.stderr!.emit('data', Buffer.from([0xe2]));
+        terminal.close();
+        jest.advanceTimersByTime(1999);
+        expect(complete).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(complete.mock.calls).toEqual([[130]]);
+        expect(output.join('')).toBe('final output\r\n\uFFFD\r\n' +
+            'pyOCD output collection timed out; a child process may still hold the probe.\r\n');
+        child.stdout!.emit('data', Buffer.from('too late'));
+        child.emit('exit', 0);
+        child.emit('close', 0);
+        jest.runAllTimers();
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(output.join('')).not.toContain('too late');
         expect(jest.getTimerCount()).toBe(0);
     });
 
@@ -268,6 +312,60 @@ describe('managed pyOCD lifecycle', () => {
         expect(child.kill).not.toHaveBeenCalled();
         child.emit('close', 0);
         expect(complete).toHaveBeenCalledWith(130);
+    });
+
+    it.each(['linux', 'darwin', 'win32'] as const)('finishes after failed termination without an exit event on %s', platform => {
+        const terminal = new PyocdTerminal(definition, {}, complete, platform);
+        const output: string[] = [];
+        const close = jest.fn();
+        terminal.onDidWrite(message => output.push(message));
+        terminal.onDidClose(close);
+        terminal.open();
+        terminal.close();
+        child.stdout!.emit('data', Buffer.from('before force\n'));
+        const killer = childProcess(456);
+        if (platform === 'win32') jest.mocked(spawn).mockReturnValueOnce(killer);
+        else jest.mocked(child.kill).mockImplementation(() => { throw new Error('kill denied'); });
+        jest.advanceTimersByTime(6000);
+        if (platform === 'win32') killer.emit('error', new Error('kill denied'));
+        child.stderr!.emit('data', Buffer.from('after force\n'));
+        terminal.close();
+        jest.advanceTimersByTime(1999);
+        expect(complete).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(complete.mock.calls).toEqual([[130]]);
+        expect(close.mock.calls).toEqual([[130]]);
+        expect(output.join('')).toContain('before force\r\n');
+        expect(output.join('')).toContain('after force\r\n');
+        expect(output.join('')).toContain('kill denied');
+        expect(output.join('')).toContain('process exit could not be confirmed after forced termination; a surviving process may still hold the probe.');
+        expect(child.stdout!.destroyed).toBe(true);
+        child.emit('exit', 0);
+        child.emit('close', 0);
+        terminal.close();
+        jest.runAllTimers();
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each(['linux', 'darwin', 'win32'] as const)('bounds a successful force request with no exit event on %s', platform => {
+        const terminal = new PyocdTerminal(definition, {}, complete, platform);
+        terminal.open();
+        terminal.close();
+        jest.advanceTimersByTime(8000);
+        expect(complete.mock.calls).toEqual([[130]]);
+        expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('retains the final deadline when Windows taskkill cannot be spawned', () => {
+        const terminal = new PyocdTerminal(definition, {}, complete, 'win32');
+        terminal.open();
+        terminal.close();
+        jest.mocked(spawn).mockImplementationOnce(() => { throw new Error('spawn denied'); });
+        jest.advanceTimersByTime(8000);
+        expect(complete.mock.calls).toEqual([[130]]);
+        expect(jest.getTimerCount()).toBe(0);
     });
 
     it.each(['linux', 'win32'] as const)('forces only the owned process after the %s shutdown timeout', platform => {
@@ -630,6 +728,36 @@ describe('managed pyOCD task results', () => {
             exitCode: 130,
             output: 'running\r\n\r\npyOCD shutdown timed out; forcing termination.\r\nreceived before close\r\n',
         });
+    });
+
+    it.each(['linux', 'darwin', 'win32'] as const)('captures the final unconfirmed-exit result for both child tasks on %s', async platform => {
+        Object.defineProperty(process, 'platform', { value: platform });
+        for (const name of ['CMSIS Load', 'CMSIS Run']) {
+            const { execution, terminal, child } = await createTask(name);
+            const early = provider.getTaskResult(execution);
+            const settled = jest.fn();
+            void early.then(settled);
+            terminal.open();
+            provider.stopTask(execution.task);
+            if (platform === 'win32') jest.mocked(spawn).mockReturnValueOnce(childProcess(456));
+            jest.advanceTimersByTime(6000);
+            end.fire({ execution }); // UI detachment cannot prematurely resolve a started capture.
+            child.stderr!.emit('data', Buffer.from(`${name} final diagnostic\n`));
+            provider.stopTask(execution.task);
+            jest.advanceTimersByTime(1999);
+            expect(settled).not.toHaveBeenCalled();
+            jest.advanceTimersByTime(1);
+            const result = await early;
+            expect(result.exitCode).toBe(130);
+            expect(result.output).toContain(`${name} final diagnostic\r\n`);
+            expect(result.output).toContain('process exit could not be confirmed after forced termination; a surviving process may still hold the probe.');
+            expect(provider.getTaskResult(execution)).toBe(early);
+            child.emit('exit', 0);
+            child.emit('close', 0);
+            expect(settled).toHaveBeenCalledTimes(1);
+            await expect(provider.getTaskResult(execution)).resolves.toEqual(result);
+            expect(jest.getTimerCount()).toBe(0);
+        }
     });
 
     it('captures startup exceptions before publishing provider completion', async () => {

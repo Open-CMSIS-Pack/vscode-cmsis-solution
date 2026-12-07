@@ -23,6 +23,8 @@ import { pyocdWindowsHost } from './pyocd-windows';
 import type { CsolutionApiV3 } from '../../api/csolution-api-v3';
 
 export const PYOCD_TASK_TYPE = 'cmsis-csolution.pyocd';
+const STOP_TIMEOUT = 6000;
+const OUTPUT_DRAIN_TIMEOUT = 2000;
 
 export interface PyocdTaskDefinition extends vscode.TaskDefinition {
     command?: string;
@@ -39,9 +41,12 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
     private cancelled = false;
     private finished = false;
     private opened = false;
+    private shutdownPhase?: 'stopping' | 'draining';
+    private processExited = false;
+    private terminationAttempted = false;
     private shutdownTimer?: ReturnType<typeof setTimeout>;
     private outputDrainTimer?: ReturnType<typeof setTimeout>;
-    private closeOutputStreams?: () => void;
+    private closeOutputStreams?: (destroy?: boolean) => void;
 
     constructor(
         private readonly definition: PyocdTaskDefinition,
@@ -84,17 +89,21 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
             const closeOutputStreams = [this.child.stdout, this.child.stderr].map(stream => {
                 const decoder = new StringDecoder('utf8');
                 const onData = (data: Buffer) => this.writeEmitter.fire(decoder.write(data).replace(/\r?\n/g, '\r\n'));
-                const onEnd = () => this.writeEmitter.fire(decoder.end());
+                let ended = false;
+                const onEnd = () => {
+                    if (!ended) this.writeEmitter.fire(decoder.end());
+                    ended = true;
+                };
                 stream?.on('data', onData);
                 stream?.on('end', onEnd);
-                return () => {
+                return (destroy: boolean) => {
                     stream?.removeListener('data', onData);
                     stream?.removeListener('end', onEnd);
-                    stream?.destroy();
+                    if (destroy) stream?.destroy();
                     onEnd();
                 };
             });
-            this.closeOutputStreams = () => { closeOutputStreams.forEach(close => close()); };
+            this.closeOutputStreams = (destroy = true) => { closeOutputStreams.forEach(close => close(destroy)); };
             const child = this.child;
             this.child.on('error', (error: NodeJS.ErrnoException) => {
                 if (this.canFallBack(command, error)) {
@@ -112,7 +121,11 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
                     this.writeEmitter.fire(`Warning: configured executable '${this.definition.command}' was not found; using '${command}'.\r\n`);
                 }
             });
-            this.child.on('exit', () => { if (this.child === child) this.startOutputDrainTimeout(); });
+            this.child.on('exit', () => {
+                if (this.child !== child) return;
+                this.processExited = true;
+                this.startOutputDrainTimeout();
+            });
             this.child.on('close', code => { if (this.child === child) this.finish(code ?? 1); });
             // A failed control pipe must never become an unhandled EPIPE exception.
             this.child.stdin?.on('error', () => {});
@@ -152,52 +165,77 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
             return;
         }
         this.cancelled = true;
+        this.shutdownPhase = 'stopping';
         if (!this.child) {
             return; // VS Code may cancel between CustomExecution creation and open.
         }
-        if ((this.platform === 'linux' || this.platform === 'darwin') &&
-            (this.child.exitCode != null || this.child.signalCode != null)) {
-            this.startOutputDrainTimeout();
-            return;
-        }
         this.shutdownTimer = setTimeout(() => {
-            if (this.child?.exitCode != null || this.child?.signalCode != null) {
-                // Process exit can precede pipe drainage.
+            if (this.hasExited()) {
+                // Preserve the Windows deadline if inherited pipes delay close.
+                if (this.platform === 'win32') this.finishCancellation(false);
+                else this.startOutputDrainTimeout();
                 return;
             }
             this.writeEmitter.fire('\r\npyOCD shutdown timed out; forcing termination.\r\n');
-            if (this.platform === 'win32' && this.child?.pid) {
-                // Use the host environment, never task overrides or executable search.
-                // System32 also works under WOW64: redirection selects the system's 32-bit utility.
-                const windowsRoot = [process.env.SystemRoot, process.env.windir]
-                    .find(root => root !== undefined && /^[a-z]:[\\/]/i.test(root)) ?? 'C:\\Windows';
-                const executable = path.win32.join(windowsRoot, 'System32', 'taskkill.exe');
-                const killer = spawn(executable, ['/PID', String(this.child.pid), '/T', '/F'], { windowsHide: true });
-                killer.on('error', error => this.writeEmitter.fire(`pyOCD termination failed: ${error.message}\r\n`));
-            } else {
-                this.child?.kill('SIGKILL');
+            this.terminationAttempted = true;
+            // Arm before attempting termination: kill can throw or never produce exit.
+            this.startOutputDrainTimeout();
+            try {
+                if (this.platform === 'win32' && this.child?.pid) {
+                    // Use the host environment, never task overrides or executable search.
+                    // System32 also works under WOW64: redirection selects the system's 32-bit utility.
+                    const windowsRoot = [process.env.SystemRoot, process.env.windir]
+                        .find(root => root !== undefined && /^[a-z]:[\\/]/i.test(root)) ?? 'C:\\Windows';
+                    const executable = path.win32.join(windowsRoot, 'System32', 'taskkill.exe');
+                    const killer = spawn(executable, ['/PID', String(this.child.pid), '/T', '/F'], { windowsHide: true });
+                    killer.on('error', error => {
+                        if (!this.finished) this.writeEmitter.fire(`pyOCD termination failed: ${error.message}\r\n`);
+                    });
+                } else {
+                    this.child?.kill('SIGKILL');
+                }
+            } catch (error) {
+                this.writeEmitter.fire(`pyOCD termination failed: ${error}\r\n`);
             }
-        }, 6000);
-        if (this.platform === 'win32') {
-            this.child.stdin?.write('stop\n');
-        } else {
-            this.child.kill('SIGINT');
+        }, STOP_TIMEOUT);
+        if (this.hasExited()) {
+            this.startOutputDrainTimeout();
+            return;
+        }
+        try {
+            if (this.platform === 'win32') {
+                this.child.stdin?.write('stop\n');
+            } else {
+                this.child.kill('SIGINT');
+            }
+        } catch (error) {
+            this.writeEmitter.fire(`pyOCD interrupt failed: ${error}\r\n`);
         }
     }
 
+    private hasExited(): boolean {
+        return this.processExited || this.child?.exitCode != null || this.child?.signalCode != null;
+    }
+
     private startOutputDrainTimeout(): void {
-        if (this.platform !== 'linux' && this.platform !== 'darwin') {
+        if (!this.shutdownPhase || this.finished || this.outputDrainTimer !== undefined) {
             return;
         }
-        if (!this.cancelled || this.finished || this.outputDrainTimer !== undefined) {
-            return;
-        }
-        clearTimeout(this.shutdownTimer);
-        this.outputDrainTimer = setTimeout(() => {
-            this.closeOutputStreams?.();
-            this.writeEmitter.fire('\r\npyOCD output collection timed out; a child process may still hold the probe.\r\n');
-            this.finish(130);
-        }, 2000);
+        this.shutdownPhase = 'draining';
+        // Keep the Windows Stop deadline as a cap on drainage after helper exit.
+        const keepWindowsCap = this.platform === 'win32' && !this.terminationAttempted;
+        if (!keepWindowsCap) clearTimeout(this.shutdownTimer);
+        this.outputDrainTimer = setTimeout(() => this.finishCancellation(!keepWindowsCap), OUTPUT_DRAIN_TIMEOUT);
+    }
+
+    private finishCancellation(destroyStreams = true): void {
+        if (this.finished) return;
+        this.closeOutputStreams?.(destroyStreams);
+        const diagnostic = this.hasExited()
+            ? 'output collection timed out; a child process may still hold the probe.'
+            : 'process exit could not be confirmed after forced termination; a surviving process may still hold the probe.';
+        this.writeEmitter.fire(`\r\npyOCD ${diagnostic}\r\n`);
+        this.finish(130);
     }
 
     private finish(code: number): void {
@@ -205,6 +243,7 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
             return;
         }
         this.finished = true;
+        this.shutdownPhase = undefined;
         clearTimeout(this.shutdownTimer);
         clearTimeout(this.outputDrainTimer);
         this.closeOutputStreams = undefined;
