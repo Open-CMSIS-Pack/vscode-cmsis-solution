@@ -26,6 +26,10 @@ import { ComponentsState } from '../state/reducer';
 import { SolutionInfo } from '../../messages';
 
 export const getValidationMessage = (record: ComponentRowDataType, state: { componentScope: string }): string => {
+    const requestedVersion = record.aggregate.activeVersion;
+    if (record.validation?.result === 'MISSING' && requestedVersion && record.parsed.version !== requestedVersion) {
+        return `component version ${requestedVersion} is not available`;
+    }
     const message = ValidationResultCodes[record.validation?.result as keyof typeof ValidationResultCodes] || 'Unknown validation result';
     return message
         .replaceAll('<id>', componentNiceName(record.data.id))
