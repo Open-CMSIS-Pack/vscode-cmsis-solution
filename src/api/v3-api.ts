@@ -50,7 +50,7 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
         private readonly buildTaskProvider: Pick<BuildTaskProvider, 'getBuildResult'>,
         private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getTaskResult'>,
         private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
-        private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,        
+        private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
     ) {}
 
     public loadAndDebug(): Promise<boolean> {

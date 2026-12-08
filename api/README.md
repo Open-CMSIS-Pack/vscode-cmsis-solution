@@ -48,66 +48,6 @@ debugging, or `false` when startup fails. If the workspace folder or the applica
 is missing, they resolve to `false` without requesting a session. The result describes startup,
 not how long the session runs or how it ends.
 
-### Await a managed pyOCD task result
-
-V3 exposes `getTaskResult(execution)` for extension-managed pyOCD tasks named
-`CMSIS Load` and `CMSIS Run` (task type `cmsis-csolution.pyocd`). Obtain their
-individual execution handles through VS Code task events, or from `executeTask()`:
-
-```typescript
-const execution = await vscode.tasks.executeTask(managedLoadTask);
-const result = await api.getTaskResult(execution);
-console.log(result.exitCode, result.output);
-```
-
-Capture starts automatically, including for tasks launched from the UI. Calls made
-while a task is running wait for process completion and output-stream closure;
-calls made after completion return its retained result. Repeated lookups return
-the same promise while retained, including through different V3 API instances.
-Capture continues if the task terminal is hidden or its UI is closed. Stopped tasks
-report **130**, even when pyOCD handles the interrupt and exits with zero. Warnings
-are retained on successful executions too; exit code zero does not mean no warnings.
-
-`TaskResult` contains only `exitCode?: number` and `output: string`. Output combines
-stdout, stderr and extension/helper messages in observed delivery order, with the
-same formatting sent to the terminal. Separate pipes cannot establish an exact
-global ordering of writes within pyOCD. If execution ends before a capture can
-start, the exit code can be unavailable.
-
-To bound long-running Run tasks, capture keeps the last **262,144 UTF-16 code
-units** (256 Ki code units) per execution. It may drop a leading low surrogate to
-avoid splitting a character. If earlier text was discarded, the returned output
-starts with `[Earlier pyOCD output truncated]\r\n`; this notice is additional
-metadata in the output text, not text written to the terminal. All original output
-continues to the terminal, regardless of truncation. This fixed tail retains final
-shutdown diagnostics without growing with task duration; no new setting is needed.
-
-The shared provider retains the **20 most recently completed executions**, in
-completion order, plus active executions. This bounds provider-owned completed
-text to approximately 10 MiB of UTF-16 payload plus notices and bookkeeping.
-New lookups reject unknown, unsupported or evicted handles with
-`No captured task result is available for this task execution`. Already returned
-promises remain valid after eviction; callers retaining promises/results retain
-their own memory. Results are in memory only and do not survive extension reload.
-There is no latest-task lookup. The compound `CMSIS Load+Run` parent, CMSIS Erase,
-CMSIS TargetInfo and ordinary shell tasks are unsupported; use each managed child
-execution handle instead.
-
-Result capture leaves the existing graceful shutdown and forced-termination
-timeouts unchanged. It preserves received diagnostics, but forced termination
-cannot recover text pyOCD has not emitted or flushed and can interrupt forwarding
-through the Windows helper. Collection waits for stream closure; a descendant
-holding an inherited pipe open can delay completion.
-
-### Start a debugger
-
-`await api.loadAndDebug()` starts the active launch configuration. `await api.attachDebugger()`
-uses the active attach configuration instead. Both wait for any in-progress configuration
-update and then for VS Code's startup decision. They resolve to `true` when VS Code starts
-debugging, or `false` when startup fails. If the workspace folder or the applicable configuration
-is missing, they resolve to `false` without requesting a session. The result describes startup,
-not how long the session runs or how it ends.
-
 ### Await a build result
 
 `build()` returns the same VS Code `TaskExecution` as V2. Use `getBuildResult()` to
@@ -752,3 +692,39 @@ Consider using `APIv2::getBoards()` instead.
 
 The `APIv1::getDevices()` call now returns only devices found in locally installed packs instead of all indexed packs.
 Consider using `APIv2::getDevices()` instead.
+
+### Await a managed pyOCD task result
+
+Use API V3 `getTaskResult(execution)` to retrieve the result of a managed
+**CMSIS Load** or **CMSIS Run** task (`cmsis-csolution.pyocd`). Get the execution
+handle from a VS Code task event or `executeTask()`. For **CMSIS Load+Run**, use
+each child’s handle.
+
+```typescript
+const execution = await vscode.tasks.executeTask(managedLoadTask);
+const result = await api.getTaskResult(execution);
+console.log(result.exitCode, result.output);
+```
+
+Capture starts automatically and continues if the terminal UI closes. The promise
+resolves when the task finishes. Repeated lookups return the same promise while
+the result is retained, including across API V3 instances.
+
+- **`exitCode?: number`** reports `130` for stopped tasks, even if pyOCD exits
+  with `0`. It can be unavailable if the execution ends before capture starts.
+- **`output: string`** includes stdout, stderr, warnings, and extension or helper
+  diagnostics in the order received, with the same formatting as the terminal.
+
+The provider keeps the last **256 Ki UTF-16 code units** per execution and retains
+active executions plus the **20 most recently completed results** in memory.
+Truncated results start with `[Earlier pyOCD output truncated]\r\n`. Terminal
+forwarding continues independently. Lookups for unknown, unsupported, or evicted
+handles reject. Promises already returned remain valid after eviction.
+
+During cancellation, output streams have up to **two seconds** to close after
+process exit. On Windows, the **six-second deadline from Stop** caps this wait if
+the helper has already exited. The helper also bounds its own wait for pyOCD’s
+output streams. If forced termination is attempted, the task allows up to **two
+more seconds** for output, even if no `exit` event arrives. If a deadline
+expires, the result preserves the output received so far and includes a
+diagnostic.
