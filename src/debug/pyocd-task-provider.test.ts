@@ -238,6 +238,8 @@ describe('managed pyOCD lifecycle', () => {
         jest.advanceTimersByTime(1);
         expect(complete.mock.calls).toEqual([[130]]);
         expect(child.kill).not.toHaveBeenCalled();
+        expect(child.stdout!.destroyed).toBe(true);
+        expect(child.stderr!.destroyed).toBe(true);
         expect(jest.getTimerCount()).toBe(0);
     });
 
@@ -259,6 +261,8 @@ describe('managed pyOCD lifecycle', () => {
         expect(close).not.toHaveBeenCalled();
         expect(child.stdout!.destroyed).toBe(false);
         jest.advanceTimersByTime(1);
+        expect(child.stdout!.destroyed).toBe(true);
+        expect(child.stderr!.destroyed).toBe(true);
         expect(complete.mock.calls).toEqual([[130]]);
         expect(close.mock.calls).toEqual([[130]]);
         expect(write.mock.calls.flat().join('')).toBe('final stdout\r\nfinal stderr\r\n\r\n' +
@@ -287,6 +291,8 @@ describe('managed pyOCD lifecycle', () => {
         jest.advanceTimersByTime(1999);
         expect(complete).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
+        expect(child.stdout!.destroyed).toBe(true);
+        expect(child.stderr!.destroyed).toBe(true);
         expect(complete.mock.calls).toEqual([[130]]);
         expect(output.join('')).toBe('final output\r\n\uFFFD\r\n' +
             'pyOCD output collection timed out; a child process may still hold the probe.\r\n');

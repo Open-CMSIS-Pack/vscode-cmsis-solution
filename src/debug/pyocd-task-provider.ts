@@ -46,7 +46,7 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
     private terminationAttempted = false;
     private shutdownTimer?: ReturnType<typeof setTimeout>;
     private outputDrainTimer?: ReturnType<typeof setTimeout>;
-    private closeOutputStreams?: (destroy?: boolean) => void;
+    private closeOutputStreams?: () => void;
 
     constructor(
         private readonly definition: PyocdTaskDefinition,
@@ -96,14 +96,14 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
                 };
                 stream?.on('data', onData);
                 stream?.on('end', onEnd);
-                return (destroy: boolean) => {
+                return () => {
                     stream?.removeListener('data', onData);
                     stream?.removeListener('end', onEnd);
-                    if (destroy) stream?.destroy();
+                    stream?.destroy();
                     onEnd();
                 };
             });
-            this.closeOutputStreams = (destroy = true) => { closeOutputStreams.forEach(close => close(destroy)); };
+            this.closeOutputStreams = () => { closeOutputStreams.forEach(close => close()); };
             const child = this.child;
             this.child.on('error', (error: NodeJS.ErrnoException) => {
                 if (this.canFallBack(command, error)) {
@@ -172,7 +172,7 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
         this.shutdownTimer = setTimeout(() => {
             if (this.hasExited()) {
                 // Preserve the Windows deadline if inherited pipes delay close.
-                if (this.platform === 'win32') this.finishCancellation(false);
+                if (this.platform === 'win32') this.finishCancellation();
                 else this.startOutputDrainTimeout();
                 return;
             }
@@ -225,12 +225,12 @@ export class PyocdTerminal implements vscode.Pseudoterminal {
         // Keep the Windows Stop deadline as a cap on drainage after helper exit.
         const keepWindowsCap = this.platform === 'win32' && !this.terminationAttempted;
         if (!keepWindowsCap) clearTimeout(this.shutdownTimer);
-        this.outputDrainTimer = setTimeout(() => this.finishCancellation(!keepWindowsCap), OUTPUT_DRAIN_TIMEOUT);
+        this.outputDrainTimer = setTimeout(() => this.finishCancellation(), OUTPUT_DRAIN_TIMEOUT);
     }
 
-    private finishCancellation(destroyStreams = true): void {
+    private finishCancellation(): void {
         if (this.finished) return;
-        this.closeOutputStreams?.(destroyStreams);
+        this.closeOutputStreams?.();
         const diagnostic = this.hasExited()
             ? 'output collection timed out; a child process may still hold the probe.'
             : 'process exit could not be confirmed after forced termination; a surviving process may still hold the probe.';
