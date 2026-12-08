@@ -322,8 +322,9 @@ describe('CmsisCommands', () => {
             return new CsolutionExtensionImpl({} as SolutionCreator, {} as BuildTaskProvider,
                 dataManagerFactory(), solutionManager, { getPacksInfo: jest.fn() },
                 { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() }, commandsProvider,
-                { convertSolution: jest.fn() }, { getClangdContext: jest.fn(), setClangdContext: jest.fn() },
-                cmsisCommands).getApi(3);
+                { convertSolution: jest.fn() },
+                { getClangdContext: jest.fn(), setClangdContext: jest.fn() },
+                cmsisCommands, { getPyocdTaskResult: jest.fn() }).getApi(3);
         }
 
         const configName = action === 'loadAndDebug' ? 'launch' : 'attach';
