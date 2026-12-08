@@ -47,6 +47,24 @@ describe('CsolutionService pack catalog readiness', () => {
         expect(transceive).toHaveBeenCalledWith('LoadSolution', args);
     });
 
+    it('returns failed pack initialization without loading the solution', async () => {
+        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, new SolutionEventHub());
+        const internal = service as unknown as {
+            initializePacks(): Promise<LoadPacksResult>;
+            transceive(method: string, args?: unknown): Promise<unknown>;
+        };
+        let finishLoading!: (result: LoadPacksResult) => void;
+        jest.spyOn(internal, 'initializePacks').mockReturnValue(new Promise(resolve => { finishLoading = resolve; }));
+        const transceive = jest.spyOn(internal, 'transceive').mockResolvedValue({ success: true });
+        const pending = service.loadPacks();
+        const request = service.loadSolution({ solution: 'HelloWorld.csolution.yml', activeTarget: 'DualCore' });
+        const failure = { success: false, message: 'Pack index failed' };
+        finishLoading(failure);
+        await pending;
+        await expect(request).resolves.toEqual(failure);
+        expect(transceive).not.toHaveBeenCalled();
+    });
+
     it('waits for packs before GetPacksInfo without loading a solution', async () => {
         const eventHub = new SolutionEventHub();
         const listener = jest.fn();
