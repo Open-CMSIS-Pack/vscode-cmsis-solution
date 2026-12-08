@@ -38,7 +38,7 @@ export interface CsolutionApiV3 extends CsolutionApiV2 {
      * Captures warnings even on exit code 0. Forced termination cannot recover unflushed
      * output and may interrupt Windows helper forwarding. Results are in memory only.
      */
-    getTaskResult(execution: vscode.TaskExecution): Promise<CsolutionApiV3.TaskResult>;
+    getPyocdTaskResult(execution: vscode.TaskExecution): Promise<CsolutionApiV3.TaskResult>;
     /** Convert the loaded solution's active target without emitting conversion/configuration events. updateRte defaults to false. Rejects if no solution is loaded or an unexpected error occurs. */
     convertSolution(options?: { updateRte?: boolean }): Promise<CsolutionApiV3.ConvertResult>;
     /** Activate a solution file or directory in the current workspace using the existing command. */

@@ -106,6 +106,42 @@ changes to sources, configuration, dependencies, or artifacts can make a success
 out of date. The provider retains one latest result per observed solution/target until it
 is replaced or the provider is disposed; these cached results outlive their execution handles.
 
+### Await a managed pyOCD task result
+
+Use API V3 `getPyocdTaskResult(execution)` to retrieve the result of a managed
+**CMSIS Load** or **CMSIS Run** task (`cmsis-csolution.pyocd`). Get the execution
+handle from a VS Code task event or `executeTask()`. For **CMSIS Load+Run**, use
+each child’s handle.
+
+```typescript
+const execution = await vscode.tasks.executeTask(managedLoadTask);
+const result = await api.getPyocdTaskResult(execution);
+console.log(result.exitCode, result.output);
+```
+
+Capture starts automatically and continues if the terminal UI closes. The promise
+resolves when the task finishes. Repeated lookups return the same promise while
+the result is retained, including across API V3 instances.
+
+- **`exitCode?: number`** reports `130` for stopped tasks, even if pyOCD exits
+  with `0`. It can be unavailable if the execution ends before capture starts.
+- **`output: string`** includes stdout, stderr, warnings, and extension or helper
+  diagnostics in the order received, with the same formatting as the terminal.
+
+The provider keeps the last **256 Ki UTF-16 code units** per execution and retains
+active executions plus the **20 most recently completed results** in memory.
+Truncated results start with `[Earlier pyOCD output truncated]\r\n`. Terminal
+forwarding continues independently. Lookups for unknown, unsupported, or evicted
+handles reject. Promises already returned remain valid after eviction.
+
+During cancellation, output streams have up to **two seconds** to close after
+process exit. On Windows, the **six-second deadline from Stop** caps this wait if
+the helper has already exited. The helper also bounds its own wait for pyOCD’s
+output streams. If forced termination is attempted, the task allows up to **two
+more seconds** for output, even if no `exit` event arrives. If a deadline
+expires, the result preserves the output received so far and includes a
+diagnostic.
+
 ### Solution and Hardware Getters
 
 ```typescript
@@ -692,39 +728,3 @@ Consider using `APIv2::getBoards()` instead.
 
 The `APIv1::getDevices()` call now returns only devices found in locally installed packs instead of all indexed packs.
 Consider using `APIv2::getDevices()` instead.
-
-### Await a managed pyOCD task result
-
-Use API V3 `getTaskResult(execution)` to retrieve the result of a managed
-**CMSIS Load** or **CMSIS Run** task (`cmsis-csolution.pyocd`). Get the execution
-handle from a VS Code task event or `executeTask()`. For **CMSIS Load+Run**, use
-each child’s handle.
-
-```typescript
-const execution = await vscode.tasks.executeTask(managedLoadTask);
-const result = await api.getTaskResult(execution);
-console.log(result.exitCode, result.output);
-```
-
-Capture starts automatically and continues if the terminal UI closes. The promise
-resolves when the task finishes. Repeated lookups return the same promise while
-the result is retained, including across API V3 instances.
-
-- **`exitCode?: number`** reports `130` for stopped tasks, even if pyOCD exits
-  with `0`. It can be unavailable if the execution ends before capture starts.
-- **`output: string`** includes stdout, stderr, warnings, and extension or helper
-  diagnostics in the order received, with the same formatting as the terminal.
-
-The provider keeps the last **256 Ki UTF-16 code units** per execution and retains
-active executions plus the **20 most recently completed results** in memory.
-Truncated results start with `[Earlier pyOCD output truncated]\r\n`. Terminal
-forwarding continues independently. Lookups for unknown, unsupported, or evicted
-handles reject. Promises already returned remain valid after eviction.
-
-During cancellation, output streams have up to **two seconds** to close after
-process exit. On Windows, the **six-second deadline from Stop** caps this wait if
-the helper has already exited. The helper also bounds its own wait for pyOCD’s
-output streams. If forced termination is attempted, the task allows up to **two
-more seconds** for output, even if no `exit` event arrives. If a deadline
-expires, the result preserves the output received so far and includes a
-diagnostic.

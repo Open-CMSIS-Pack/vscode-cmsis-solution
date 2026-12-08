@@ -42,7 +42,7 @@ describe('CsolutionApiV3Impl', () => {
     const buildTaskProvider = { getBuildResult: jest.fn() };
     const clangdManager = { getClangdContext: jest.fn(), setClangdContext: jest.fn() };
     const debugActions = { loadAndDebug: jest.fn(), attachDebugger: jest.fn() };
-    const pyocdTaskProvider = { getTaskResult: jest.fn() };
+    const pyocdTaskProvider = { getPyocdTaskResult: jest.fn() };
 
     beforeEach(() => {
         existingApi = {
@@ -72,9 +72,9 @@ describe('CsolutionApiV3Impl', () => {
     it('delegates task result lookup without wrapping the completion promise', () => {
         const execution = { task: {} as import('vscode').Task, terminate: jest.fn() };
         const result = Promise.resolve({ exitCode: 0, output: 'warning: example\r\n' });
-        pyocdTaskProvider.getTaskResult.mockReturnValue(result);
-        expect(api.getTaskResult(execution)).toBe(result);
-        expect(pyocdTaskProvider.getTaskResult).toHaveBeenCalledWith(execution);
+        pyocdTaskProvider.getPyocdTaskResult.mockReturnValue(result);
+        expect(api.getPyocdTaskResult(execution)).toBe(result);
+        expect(pyocdTaskProvider.getPyocdTaskResult).toHaveBeenCalledWith(execution);
     });
 
     describe('convertSolution', () => {

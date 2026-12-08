@@ -631,7 +631,7 @@ describe('managed pyOCD task results', () => {
         [0, '', 'warning: target mismatch\n'],
     ])('captures completion %s, stdout %j and stderr %j', async (exitCode, stdout, stderr) => {
         const { execution, terminal, child } = await createTask();
-        const result = provider.getTaskResult(execution);
+        const result = provider.getPyocdTaskResult(execution);
         let settled = false;
         void result.then(() => { settled = true; });
         terminal.open();
@@ -642,8 +642,8 @@ describe('managed pyOCD task results', () => {
         child.emit('close', exitCode);
         const expected = { exitCode, output: (stdout + stderr).replace(/\n/g, '\r\n') };
         await expect(result).resolves.toEqual(expected);
-        expect(provider.getTaskResult(execution)).toBe(result);
-        await expect(provider.getTaskResult(execution)).resolves.toEqual(expected);
+        expect(provider.getPyocdTaskResult(execution)).toBe(result);
+        await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual(expected);
     });
 
     it('captures interleaved output after terminal listener disposal and flushes split UTF-8', async () => {
@@ -660,12 +660,12 @@ describe('managed pyOCD task results', () => {
         child.stdout!.emit('end');
         child.stderr!.emit('end');
         child.emit('close', 0);
-        await expect(provider.getTaskResult(execution)).resolves.toEqual({ exitCode: 0, output: 'stdout stderr €�' });
+        await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual({ exitCode: 0, output: 'stdout stderr €�' });
     });
 
     it.each([0, 130])('waits for trailing output after process exit (child code %s)', async code => {
         const { execution, terminal, child } = await createTask();
-        const result = provider.getTaskResult(execution);
+        const result = provider.getPyocdTaskResult(execution);
         let settled = false;
         void result.then(() => { settled = true; });
         terminal.open();
@@ -688,7 +688,7 @@ describe('managed pyOCD task results', () => {
     it.each(['CMSIS Load', 'CMSIS Run'])('captures the drainage timeout for early and late %s result lookups', async name => {
         Object.defineProperty(process, 'platform', { value: 'linux' });
         const { execution, terminal, child } = await createTask(name);
-        const earlyResult = provider.getTaskResult(execution);
+        const earlyResult = provider.getPyocdTaskResult(execution);
         const complete = jest.fn();
         const output: string[] = [];
         provider.onDidEndTask(complete);
@@ -705,7 +705,7 @@ describe('managed pyOCD task results', () => {
                 'pyOCD output collection timed out; a child process may still hold the probe.\r\n',
         };
         await expect(earlyResult).resolves.toEqual(expected);
-        const lateResult = provider.getTaskResult(execution);
+        const lateResult = provider.getPyocdTaskResult(execution);
         expect(lateResult).toBe(earlyResult);
         await expect(lateResult).resolves.toEqual(expected);
         expect(output.join('')).toBe(expected.output);
@@ -724,7 +724,7 @@ describe('managed pyOCD task results', () => {
         jest.advanceTimersByTime(6000);
         child.stderr!.emit('data', Buffer.from('received before close\n'));
         child.emit('close', null);
-        await expect(provider.getTaskResult(execution)).resolves.toEqual({
+        await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual({
             exitCode: 130,
             output: 'running\r\n\r\npyOCD shutdown timed out; forcing termination.\r\nreceived before close\r\n',
         });
@@ -734,7 +734,7 @@ describe('managed pyOCD task results', () => {
         Object.defineProperty(process, 'platform', { value: platform });
         for (const name of ['CMSIS Load', 'CMSIS Run']) {
             const { execution, terminal, child } = await createTask(name);
-            const early = provider.getTaskResult(execution);
+            const early = provider.getPyocdTaskResult(execution);
             const settled = jest.fn();
             void early.then(settled);
             terminal.open();
@@ -751,11 +751,11 @@ describe('managed pyOCD task results', () => {
             expect(result.exitCode).toBe(130);
             expect(result.output).toContain(`${name} final diagnostic\r\n`);
             expect(result.output).toContain('process exit could not be confirmed after forced termination; a surviving process may still hold the probe.');
-            expect(provider.getTaskResult(execution)).toBe(early);
+            expect(provider.getPyocdTaskResult(execution)).toBe(early);
             child.emit('exit', 0);
             child.emit('close', 0);
             expect(settled).toHaveBeenCalledTimes(1);
-            await expect(provider.getTaskResult(execution)).resolves.toEqual(result);
+            await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual(result);
             expect(jest.getTimerCount()).toBe(0);
         }
     });
@@ -764,7 +764,7 @@ describe('managed pyOCD task results', () => {
         const { execution, terminal } = await createTask();
         jest.mocked(spawn).mockReset().mockImplementation(() => { throw new Error('spawn failed'); });
         const seen: Array<Promise<CsolutionApiV3.TaskResult>> = [];
-        provider.onDidEndTask(() => seen.push(provider.getTaskResult(execution)));
+        provider.onDidEndTask(() => seen.push(provider.getPyocdTaskResult(execution)));
         terminal.open();
         await expect(seen[0]).resolves.toEqual({ exitCode: 1, output: 'pyOCD: Error: spawn failed\r\n' });
     });
@@ -774,7 +774,7 @@ describe('managed pyOCD task results', () => {
         terminal.open();
         child.stderr!.emit('data', Buffer.from('pyOCD: PyocdConsoleHost.Run: launch failed\n'));
         child.emit('close', 1);
-        await expect(provider.getTaskResult(execution)).resolves.toEqual({
+        await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual({
             exitCode: 1, output: 'pyOCD: PyocdConsoleHost.Run: launch failed\r\n',
         });
     });
@@ -788,7 +788,7 @@ describe('managed pyOCD task results', () => {
         child.stdout!.emit('data', Buffer.from('x'.repeat(limit)));
         child.stderr!.emit('data', Buffer.from('final warning'));
         child.emit('close', 0);
-        await expect(provider.getTaskResult(execution)).resolves.toEqual({
+        await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual({
             exitCode: 0, output: '[Earlier pyOCD output truncated]\r\n' + 'x'.repeat(limit - 13) + 'final warning',
         });
         expect(write.mock.calls.flat().join('')).toBe('x'.repeat(limit) + 'final warning');
@@ -799,7 +799,7 @@ describe('managed pyOCD task results', () => {
         terminal.open();
         child.stdout!.emit('data', Buffer.from('discard😀' + 'x'.repeat(256 * 1024 - 1)));
         child.emit('close', 0);
-        await expect(provider.getTaskResult(execution)).resolves.toEqual({
+        await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual({
             exitCode: 0, output: '[Earlier pyOCD output truncated]\r\n' + 'x'.repeat(256 * 1024 - 1),
         });
     });
@@ -816,16 +816,16 @@ describe('managed pyOCD task results', () => {
         const third = await createTask('CMSIS Load', startFirst);
         third.terminal.open();
         third.child.emit('close', 0);
-        await expect(provider.getTaskResult(first.execution)).resolves.toEqual({ exitCode: 0, output: 'first' });
-        await expect(provider.getTaskResult(second.execution)).resolves.toEqual({ exitCode: 7, output: 'second' });
-        await expect(provider.getTaskResult(third.execution)).resolves.toEqual({ exitCode: 0, output: '' });
+        await expect(provider.getPyocdTaskResult(first.execution)).resolves.toEqual({ exitCode: 0, output: 'first' });
+        await expect(provider.getPyocdTaskResult(second.execution)).resolves.toEqual({ exitCode: 7, output: 'second' });
+        await expect(provider.getPyocdTaskResult(third.execution)).resolves.toEqual({ exitCode: 0, output: '' });
     });
 
     it('allows lookup before the custom execution callback and start event', async () => {
         const task = provider.resolveTask(new vscode.Task(definition, vscode.TaskScope.Workspace, 'CMSIS Load', 'Workspace'))!;
         const execution = { task, terminate: jest.fn() };
         active.push(execution);
-        const result = provider.getTaskResult(execution);
+        const result = provider.getPyocdTaskResult(execution);
         const child = childProcess();
         jest.mocked(spawn).mockReturnValueOnce(child);
         const callback = (task.execution as unknown as { callback: (definition: vscode.TaskDefinition) => Promise<PyocdTerminal> }).callback;
@@ -839,7 +839,7 @@ describe('managed pyOCD task results', () => {
 
     it('settles cancellation before terminal open and leaves no timer', async () => {
         const { execution, terminal } = await createTask();
-        const result = provider.getTaskResult(execution);
+        const result = provider.getPyocdTaskResult(execution);
         terminal.close();
         end.fire({ execution });
         await expect(result).resolves.toEqual({ exitCode: 130, output: '' });
@@ -859,21 +859,43 @@ describe('managed pyOCD task results', () => {
         child.emit('close', 0);
         const execution = { task, terminate: jest.fn() };
         start.fire({ execution });
-        await expect(provider.getTaskResult(execution)).resolves.toEqual({ exitCode: 0, output: 'completed before start event' });
+        await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual({ exitCode: 0, output: 'completed before start event' });
     });
 
     it('settles an execution that ends without invoking its custom callback', async () => {
         const task = provider.resolveTask(new vscode.Task(definition, vscode.TaskScope.Workspace, 'CMSIS Load', 'Workspace'))!;
         const execution = { task, terminate: jest.fn() };
         active.push(execution);
-        const result = provider.getTaskResult(execution);
+        const result = provider.getPyocdTaskResult(execution);
         end.fire({ execution });
         await expect(result).resolves.toEqual({ output: '' });
     });
 
+    it.each([false, true])('does not attach a later identical capture to an ended execution (start first: %s)', async startFirst => {
+        const task = provider.resolveTask(new vscode.Task(definition, vscode.TaskScope.Workspace, 'CMSIS Load', 'Workspace'))!;
+        const execution = { task, terminate: jest.fn() };
+        active.push(execution);
+        start.fire({ execution });
+        const firstResult = provider.getPyocdTaskResult(execution);
+        end.fire({ execution });
+        active.splice(active.indexOf(execution), 1);
+        await expect(firstResult).resolves.toEqual({ output: '' });
+
+        const second = await createTask('CMSIS Load', startFirst);
+        const secondResult = provider.getPyocdTaskResult(second.execution);
+        second.terminal.open();
+        second.child.stdout!.emit('data', Buffer.from('second execution output'));
+        second.child.emit('close', 7);
+        end.fire({ execution: second.execution });
+
+        expect(provider.getPyocdTaskResult(execution)).toBe(firstResult);
+        await expect(firstResult).resolves.toEqual({ output: '' });
+        await expect(secondResult).resolves.toEqual({ exitCode: 7, output: 'second execution output' });
+    });
+
     it('settles pre-open cancellation on provider disposal', async () => {
         const { execution } = await createTask();
-        const result = provider.getTaskResult(execution);
+        const result = provider.getPyocdTaskResult(execution);
         provider.dispose();
         await expect(result).resolves.toEqual({ exitCode: 130, output: '' });
         expect(spawn).not.toHaveBeenCalled();
@@ -901,7 +923,7 @@ describe('managed pyOCD task results', () => {
             terminal.open();
             child.stdout!.emit('data', Buffer.from(output));
             child.emit('close', 0);
-            await expect(provider.getTaskResult(execution)).resolves.toEqual({ exitCode: 0, output });
+            await expect(provider.getPyocdTaskResult(execution)).resolves.toEqual({ exitCode: 0, output });
         }
     });
 
@@ -910,23 +932,23 @@ describe('managed pyOCD task results', () => {
         running.terminal.open();
         const first = await createTask();
         first.terminal.open();
-        const result = provider.getTaskResult(first.execution);
+        const result = provider.getPyocdTaskResult(first.execution);
         first.child.emit('close', 0);
         for (let index = 0; index < 20; index++) {
             const next = await createTask();
             next.terminal.open();
             next.child.emit('close', 0);
-            await expect(provider.getTaskResult(next.execution)).resolves.toEqual({ exitCode: 0, output: '' });
+            await expect(provider.getPyocdTaskResult(next.execution)).resolves.toEqual({ exitCode: 0, output: '' });
         }
-        await expect(provider.getTaskResult(first.execution)).rejects.toThrow('No captured task result');
+        await expect(provider.getPyocdTaskResult(first.execution)).rejects.toThrow('No captured task result');
         await expect(result).resolves.toEqual({ exitCode: 0, output: '' });
         running.child.emit('close', 0);
-        await expect(provider.getTaskResult(running.execution)).resolves.toEqual({ exitCode: 0, output: '' });
+        await expect(provider.getPyocdTaskResult(running.execution)).resolves.toEqual({ exitCode: 0, output: '' });
     });
 
     it.each(['CMSIS Erase', 'CMSIS TargetInfo', 'CMSIS Load+Run', 'other'])('rejects unsupported managed task %s', async name => {
         const { execution, terminal, child } = await createTask(name);
-        await expect(provider.getTaskResult(execution)).rejects.toThrow('No captured task result');
+        await expect(provider.getPyocdTaskResult(execution)).rejects.toThrow('No captured task result');
         terminal.open();
         child.emit('close', 0);
     });
@@ -936,9 +958,9 @@ describe('managed pyOCD task results', () => {
         terminal.open();
         child.emit('close', 0);
         active.length = 0;
-        await expect(provider.getTaskResult({ ...execution })).rejects.toThrow('No captured task result');
+        await expect(provider.getPyocdTaskResult({ ...execution })).rejects.toThrow('No captured task result');
         const shell = { task: new vscode.Task({ type: 'shell' }, vscode.TaskScope.Workspace, 'CMSIS Load', 'Workspace'), terminate: jest.fn() };
         active.push(shell);
-        await expect(provider.getTaskResult(shell)).rejects.toThrow('No captured task result');
+        await expect(provider.getPyocdTaskResult(shell)).rejects.toThrow('No captured task result');
     });
 });

@@ -48,7 +48,7 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
         private readonly commandsProvider: Pick<CommandsProvider, 'executeCommand'>,
         private readonly solutionConverter: Pick<SolutionConverter, 'convertSolution'>,
         private readonly buildTaskProvider: Pick<BuildTaskProvider, 'getBuildResult'>,
-        private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getTaskResult'>,
+        private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getPyocdTaskResult'>,
         private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
         private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
     ) {}
@@ -335,8 +335,8 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
         return this.existingApi.build(...args);
     }
 
-    public getTaskResult(execution: TaskExecution): Promise<CsolutionApiV3.TaskResult> {
-        return this.pyocdTaskProvider.getTaskResult(execution);
+    public getPyocdTaskResult(execution: TaskExecution): Promise<CsolutionApiV3.TaskResult> {
+        return this.pyocdTaskProvider.getPyocdTaskResult(execution);
     }
 
     public getBuildResult(execution: TaskExecution): Promise<CsolutionApiV3.BuildResult>;

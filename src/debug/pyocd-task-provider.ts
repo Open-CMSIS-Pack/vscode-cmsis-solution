@@ -306,7 +306,7 @@ export class PyocdTaskProvider implements vscode.TaskProvider, vscode.Disposable
             }));
     }
 
-    public getTaskResult(execution: vscode.TaskExecution): Promise<CsolutionApiV3.TaskResult> {
+    public getPyocdTaskResult(execution: vscode.TaskExecution): Promise<CsolutionApiV3.TaskResult> {
         const entry = this.results.get(execution) ??
             ((vscode.tasks.taskExecutions ?? []).includes(execution) ? this.trackExecution(execution) : undefined);
         return entry?.result ?? Promise.reject(new Error('No captured task result is available for this task execution'));
@@ -331,7 +331,8 @@ export class PyocdTaskProvider implements vscode.TaskProvider, vscode.Disposable
             entry = { result, resolve, key: this.taskKey(execution.task) };
             this.results.set(execution, entry);
         }
-        if (!entry.capture) {
+        // Retained executions that ended without a callback cannot claim a later capture.
+        if (!entry.capture && !this.completed.has(execution)) {
             const pending = this.pendingCaptures.get(entry.key);
             const capture = pending?.shift();
             if (!pending?.length) this.pendingCaptures.delete(entry.key);

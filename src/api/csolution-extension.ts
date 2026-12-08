@@ -44,7 +44,7 @@ export class CsolutionExtensionImpl implements CsolutionExtension {
         private readonly solutionConverter: Pick<SolutionConverter, 'convertSolution'>,
         private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
         private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
-        private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getTaskResult'>,
+        private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getPyocdTaskResult'>,
     ) { }
 
     public async activate(context: ExtensionContext): Promise<void> {

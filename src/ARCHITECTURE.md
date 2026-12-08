@@ -225,7 +225,7 @@ are reported in the task terminal. Explicit task termination or closing the
 terminal can disconnect its UI early.
 
 The provider independently captures `PyocdTerminal.onDidWrite` for API V3
-`getTaskResult(execution)` on managed CMSIS Load and CMSIS Run tasks. Execution
+`getPyocdTaskResult(execution)` on managed CMSIS Load and CMSIS Run tasks. Execution
 handles identify results; callback/start event matching includes workspace scope,
 task name and command arguments/options. Capture continues after terminal UI
 detachment and settles before managed completion is published. It retains a tail

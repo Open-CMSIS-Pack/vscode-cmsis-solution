@@ -324,7 +324,7 @@ describe('CmsisCommands', () => {
                 { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() }, commandsProvider,
                 { convertSolution: jest.fn() },
                 { getClangdContext: jest.fn(), setClangdContext: jest.fn() },
-                cmsisCommands, { getTaskResult: jest.fn() }).getApi(3);
+                cmsisCommands, { getPyocdTaskResult: jest.fn() }).getApi(3);
         }
 
         const configName = action === 'loadAndDebug' ? 'launch' : 'attach';

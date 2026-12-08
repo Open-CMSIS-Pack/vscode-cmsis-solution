@@ -103,7 +103,7 @@ describe('Csolution Extension APIv2', () => {
             { convertSolution: jest.fn() },
             { getClangdContext: jest.fn(), setClangdContext: jest.fn() },
             { loadAndDebug: jest.fn(), attachDebugger: jest.fn() },
-            { getTaskResult: jest.fn() },
+            { getPyocdTaskResult: jest.fn() },
         );
     });
 
