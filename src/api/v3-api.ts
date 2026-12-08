@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { Disposable, TaskExecution } from 'vscode';
+import { Disposable, Event, TaskExecution, window, env, Uri } from 'vscode';
 import { Mutex } from 'async-mutex';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CmsisSettingsJsonFile } from '../global/cmsis-settings-json-file';
@@ -35,6 +35,9 @@ import type { BuildTaskProvider } from '../tasks/build/build-task-provider';
 import type { PyocdTaskProvider } from '../debug/pyocd-task-provider';
 import type { ClangdManager } from '../solutions/clangd-manager';
 import type { CmsisCommands } from '../tasks/commands/cmsis-commands';
+import { documentInfo, DocumentFailure } from '../doc-manager/document-info';
+import { cbuildCore } from '../doc-manager/arm-docs';
+import { pickDocument } from '../views/solution-outline/commands/document-command';
 
 export class CsolutionApiV3Impl implements CsolutionApiV3 {
     private static readonly targetSelectionMutex = new Mutex();
@@ -42,7 +45,7 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
     constructor(
         private readonly existingApi: CsolutionApiV2 & Disposable,
         private readonly dataManager: DataManager,
-        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState'>,
+        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState' | 'getDocManager' | 'onDidChangeLoadState'>,
         private readonly csolutionService: Pick<CsolutionService, 'getPacksInfo'>,
         private readonly toolsEnvironment: Pick<ToolsEnvironment, 'getToolsEnvironment' | 'getToolchains'>,
         private readonly commandsProvider: Pick<CommandsProvider, 'executeCommand'>,
@@ -52,6 +55,69 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
         private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
         private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
     ) {}
+
+    public get onDidChangeDocuments() { return this.solutionManager.getDocManager().onDidChangeDocuments; }
+
+    public readonly onDidChangeActiveTarget: Event<void> = (listener, thisArgs, disposables) =>
+        this.solutionManager.onDidChangeLoadState(() => listener.call(thisArgs), undefined, disposables);
+
+    public async getDocuments(target?: CsolutionApiV3.DocumentTarget) {
+        if (!target) {
+            const solution = this.solutionManager.getCsolution();
+            if (!solution || !this.solutionManager.loadState.loaded) {
+                return [];
+            }
+            target = {
+                device: solution.getDeviceNameWithVendor(), board: solution.getBoardName(),
+                cores: Array.from(solution.cbuildYmlRoot.values(), build => cbuildCore(build.getChildItem())),
+            };
+        }
+        return this.solutionManager.getDocManager().getDocuments(target);
+    }
+
+    public async addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions) {
+        return documentInfo(await this.solutionManager.getDocManager().addDocument(parent, source, options));
+    }
+
+    public async downloadDocument(key: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions) {
+        return documentInfo(await this.solutionManager.getDocManager().downloadDocument(key, options));
+    }
+
+    public async importDocument(key: CsolutionApiV3.DocumentKey, localPath?: string, options?: { overwrite?: boolean }) {
+        const source = localPath ?? await pickDocument('Select the downloaded document');
+        if (!source) {
+            throw new DocumentFailure('cancelled', 'Document selection cancelled.');
+        }
+        return documentInfo(await this.solutionManager.getDocManager().importDocument(key, source, options));
+    }
+
+    public async requestDocument(key: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest) {
+        const info = documentInfo(await this.solutionManager.getDocManager().requestDocument(key, request));
+        if (info.path) {
+            return info;
+        }
+        const url = info.error?.url || info.name;
+        const open = 'Open Document Page';
+        const select = 'Select Local File';
+        const action = await window.showInformationMessage(`A local copy of "${info.title}" is requested.`,
+            { modal: true, detail: [request.reason, url].join('\n') }, open, select);
+        if (action === open) {
+            const uri = Uri.parse(url.startsWith('www.') ? `https://${url}` : url);
+            if (!['http', 'https'].includes(uri.scheme) || !await env.openExternal(uri)) {
+                throw new DocumentFailure('blocked', 'Could not open the document page.', url);
+            }
+            if (await window.showInformationMessage(`Select "${info.title}" when the download has finished.`, select) !== select) {
+                throw new DocumentFailure('cancelled', 'Document request dismissed.');
+            }
+        } else if (action !== select) {
+            throw new DocumentFailure('cancelled', 'Document request dismissed.');
+        }
+        return this.importDocument(key);
+    }
+
+    public clearDocumentRequest(key: CsolutionApiV3.DocumentKey) { return this.solutionManager.getDocManager().clearDocumentRequest(key); }
+    public removeLocalCopy(key: CsolutionApiV3.DocumentKey) { return this.solutionManager.getDocManager().removeLocalCopy(key); }
+    public removeDocument(key: CsolutionApiV3.DocumentKey) { return this.solutionManager.getDocManager().removeDocument(key); }
 
     public loadAndDebug(): Promise<boolean> {
         return this.debugActions.loadAndDebug();

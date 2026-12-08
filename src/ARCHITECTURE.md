@@ -53,97 +53,32 @@ The Data Manager abstracts access.
 
 [Design Documentation](data-manager/DESIGN.md)
 
-### Document Download
+### Target documents
 
-[`DocManager`](doc-manager/doc-manager.ts) orchestrates downloads for common Arm
-PDFs and board/device web files from [`IDocRef`](doc-manager/docs-yaml-file.ts)
-references. Each reference calculates its `downloadUrl` and destination through
-`getDestinationPath()` without I/O or inventory mutation. The destination is
-always a filename inside the reference's `indexDir`. The managed root is `docs`
-beside the inventory file, normally `~/.cmsis/docs`.
+The outline and V3 API share the document manager and its `DocsYamlFile` inventory.
+The document key contains the parent and the original URL or local source name.
+Managed copies and derived files live under `~/.cmsis/docs`, grouped by hardware
+and filename or by Arm document ID and requested version.
 
-- Common documents use `<root>/<id>-<version>/<id>-<version>[.<format>]`, preserving
-  the requested version token. For example, `100230/latest` in PDF format uses
-  `100230-latest/100230-latest.pdf`.
-- Board and device downloads require `isWebDoc()` and an HTTP(S) URL. They use
-  `<root>/<Vendor>/<Name>/<basename>/<FileName.ext>`, excluding hardware revision
-  or processor suffixes and URL query parameters and fragments. Local user files
-  use the same structure, deriving the basename and filename from the selected file.
-- HTML links (`H`) cannot be imported or downloaded.
-- Missing or unsafe path components are rejected rather than rewritten.
+- Device and board documents use `<vendor>/<hardware>/<basename>/<filename>`.
+  The inventory retains the original URL, including its query and fragment.
+- Common Arm documents use `<id>-<version>/<id>-<version>.<format>`.
+  For example, the local copy of `100230/latest` is `100230-latest/100230-latest.pdf`.
+  The requested version stays in the path when the service resolves a specific edition.
 
-For common PDF documents, the reference's `downloadUrl` constructs a metadata URL
-under `https://documentation-service.arm.com/documentation/<id>/<version>`.
-The manager calls [`DocDownload.downloadDoc`](doc-manager/doc-download.ts) with
-`(doc.downloadUrl, destination, requirePdf, armDocId)`. The downloader resolves the metadata to
-a PDF resource, preferring a filename matching the document ID. The resolved
-resource URL is transient: the reference retains its canonical name and requested
-version. Documents without a downloadable PDF are rejected.
+`downloadDocument` validates the downloaded PDF before publishing it. Arm URLs
+resolve through the Arm documentation metadata service. Simultaneous callers share
+the transfer. `importDocument` associates a user-selected local file with an existing
+URL. Both operations clear a pending request on success. A failed refresh keeps the
+previous copy and records the failure. The outline owns its overwrite prompts, and
+V3's `requestDocument` owns the prompt to obtain a document manually.
 
-The downloader owns a single two-minute timeout shared by metadata lookup and
-file transfer. Requests follow at most five HTTP(S) redirects.
-Downloads stream to a unique temporary sibling, reject empty responses, validate
-the `%PDF-` header for common Arm PDFs, then rename to the final destination.
-The downloader never receives or mutates a document reference. Successful
-completion lets the manager set the reference's absolute `path` and clear its
-`error`. The manager catches preparation and transfer errors, clears `path`, and
-sets `error`. Failed transfers remove temporary files without deleting a previous
-destination file.
+`removeLocalCopy` deletes the managed folder and keeps the URL. `removeDocument`
+removes a user entry and its managed folder. Inventory saves and external file
+changes notify consumers. [V3 document API](../api/README.md#target-documents)
 
-Board and device web documents download directly from their HTTP(S) URLs, without
-Arm metadata lookup or PDF-only restrictions. URLs are used without host-specific
-rewriting, and the reference retains its original URL and title. Callers must supply
-a direct file URL rather than a hosting service's HTML viewer URL. Local files and
-HTML-only references cannot be downloaded.
-
-The outline's Download Document command delegates to `DocManager.downloadDocument`.
-Import and Download are available only for non-user `W` references. The outline
-uses `webDoc` for `W` and `webLink` for `H`; both commands require `webDoc` and
-the `W` location type, excluding user documents and local or pack files. The
-manager also checks the current inventory record before transferring files.
-
-Add Document and Import share synchronous copying in `DocManager`, using
-`fs-utils` where available. They validate the source and managed destination,
-request Overwrite confirmation for an existing file, and copy directly to the
-destination. Selecting the destination itself skips copying. Cancellation leaves
-files and inventory unchanged. Copy failures are reported without assigning a new
-path. A successful copy sets the absolute `path` and clears its error.
-Import changes only the selected reference and retains its identity and metadata;
-re-adding a same-filename user document reuses its entry within its hardware parent.
-Inventory updates use `DocsYamlFile` and notify the outline after a successful save.
-
-Remove Local Copy is available only for non-user `W` references with an existing
-regular file at their managed destination. `DocManager.hasLocalCopy` checks the
-expected path and containment inside the inventory's `docs` directory. The outline
-exposes eligible references through its `localCopy` feature, and the manager
-rechecks eligibility when removing the copy.
-Removal deletes the selected file, clears `path` and `error`, saves the inventory,
-and notifies the outline. The reference's URL and metadata, source files, and
-companion files are retained. Deletion failures retain the inventory state and are
-reported. Imports, downloads, and local-copy removals for the same reference run
-in order, so removing a copy during a download waits for that download to finish.
-
-Remove Document deletes a selected user document's entire managed `indexDir`
-before removing its inventory entry. The manager validates containment and the
-expected destination. External legacy paths are retained.
-A missing directory permits entry removal; deletion errors retain the entry and
-are reported through the manager's error reporter.
-
-Open Documentation checks the current inventory and
-opens `path` only when the destination exists, otherwise falling back to `name`.
-Web documents, including downloaded Markdown files, use this open command.
-
-Manager tests cover request preparation, persisted success and failure state, and
-records replaced or removed during a transfer. The downloader tests include an
-offline invalid-URL regression, a mocked-fetch check of the shared timeout, and
-real network downloads of `100230/latest` and the repository's GitHub `README.md`.
-The live downloads use real temporary directories managed by `TestDataHandler`,
-without mocks. File assertions use only filesystem
-metadata to verify regular files larger than 100 bytes, without reading contents
-or listing directories. Run them with
-`npx jest --runInBand --runTestsByPath src/doc-manager/doc-download.test.ts --collectCoverage=false`.
-They require network access to Arm's documentation service and GitHub's raw content
-host.
+Open Documentation reads the current inventory and opens the local file when it
+exists. Otherwise it opens the original document URL.
 
 ### Solar Search Client
 

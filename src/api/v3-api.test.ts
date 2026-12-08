@@ -24,13 +24,16 @@ import { CmsisSettingsJsonFile } from '../global/cmsis-settings-json-file';
 import { CsolutionApiV2, CsolutionApiV3 } from '../../api/csolution';
 import { dataManagerFactory, draftProjectDataFactory } from '../data-manager/data-manager.factories';
 import { SolutionManager } from '../solutions/solution-manager';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { TestDataHandler } from '../__test__/test-data';
+import { DocManager } from '../doc-manager/doc-manager';
 import { CsolutionApiV3Impl } from './v3-api';
 import * as debugAdapters from '../debug/debug-adapters-yaml-file';
 
 describe('CsolutionApiV3Impl', () => {
     let existingApi: jest.Mocked<CsolutionApiV2 & Disposable>;
     let api: CsolutionApiV3Impl;
-    const solutionManager: { getCsolution: jest.Mock; loadState: SolutionManager['loadState'] } = { getCsolution: jest.fn(), loadState: {} };
+    const solutionManager = { getCsolution: jest.fn(), getDocManager: jest.fn(), onDidChangeLoadState: jest.fn(), loadState: {} as SolutionManager['loadState'] };
     const csolutionService = { getPacksInfo: jest.fn() };
     const toolsEnvironment = { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() };
     const solutionWithContexts = (contexts: string[]) => ({
@@ -68,6 +71,57 @@ describe('CsolutionApiV3Impl', () => {
     });
 
     afterEach(() => jest.restoreAllMocks());
+
+    describe('documents', () => {
+        const files = new TestDataHandler();
+        const parent = { device: 'NXP::LPC4300' };
+        let manager: DocManager;
+
+        beforeEach(async () => {
+            jest.mocked(window.showOpenDialog).mockClear();
+            manager = new DocManager(path.join(__dirname, '../doc-manager/arm-docs.json'));
+            await manager.initialize(files.tmpDir);
+            solutionManager.getDocManager.mockReturnValue(manager);
+            const solution = new CSolution();
+            jest.spyOn(solution, 'getDeviceNameWithVendor').mockReturnValue(parent.device);
+            solutionManager.getCsolution.mockReturnValue(solution);
+        });
+        afterEach(() => { manager.dispose(); files.dispose(); });
+
+        it.each([false, true])('returns the local copy to the original request (open vendor page: %s)', async openPage => {
+            const key = await api.addDocument(parent, 'https://example.com/manual', { title: 'Device manual' });
+            const source = path.join(files.tmpDir, 'manual.pdf');
+            writeFileSync(source, '%PDF-user copy');
+            const changed = jest.fn();
+            const subscription = api.onDidChangeDocuments(changed);
+            const prompt = jest.mocked(window.showInformationMessage) as jest.Mock;
+            const browser = jest.spyOn(vscode.env, 'openExternal').mockResolvedValue(true);
+            if (openPage) { prompt.mockResolvedValueOnce('Open Document Page'); }
+            prompt.mockResolvedValueOnce('Select Local File');
+            jest.spyOn(window, 'showOpenDialog').mockResolvedValueOnce([vscode.Uri.file(source)]);
+            const result = await api.requestDocument(key, { reason: 'Read the memory map' });
+            expect(readFileSync(result.path!, 'utf8')).toBe('%PDF-user copy');
+            expect(result.requested).toBeUndefined();
+            expect(await api.getDocuments()).toEqual([result]);
+            expect(changed).toHaveBeenCalledWith({ documents: [expect.objectContaining({ parent, name: key.name })] });
+            expect((await api.requestDocument(key, { reason: 'Read again' })).path).toBe(result.path);
+            expect(window.showOpenDialog).toHaveBeenCalledTimes(1);
+            expect(browser).toHaveBeenCalledTimes(openPage ? 1 : 0);
+            subscription.dispose();
+        });
+
+        it('keeps a dismissed request visible until it is cleared', async () => {
+            const doc = await api.addDocument(parent, 'https://example.com/login');
+            jest.spyOn(window, 'showInformationMessage').mockResolvedValueOnce(undefined);
+            await expect(api.requestDocument(doc, { reason: 'Sign in' })).rejects.toMatchObject({ error: { kind: 'cancelled' } });
+            expect((await api.getDocuments())[0].requested?.reason).toBe('Sign in');
+            await api.clearDocumentRequest(doc);
+            expect((await api.getDocuments())[0].requested).toBeUndefined();
+            solutionManager.loadState = { loaded: false };
+            expect(await api.getDocuments()).toEqual([]);
+            expect((await api.getDocuments(parent))[0].name).toBe(doc.name);
+        });
+    });
 
     it('delegates task result lookup without wrapping the completion promise', () => {
         const execution = { task: {} as import('vscode').Task, terminate: jest.fn() };

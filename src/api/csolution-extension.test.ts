@@ -34,7 +34,7 @@ describe('CsolutionExtension', () => {
             {} as SolutionCreator,
             { getBuildResult } as unknown as BuildTaskProvider,
             {} as DataManager,
-            { getCsolution: jest.fn(), loadState: {} },
+            { getCsolution: jest.fn(), getDocManager: jest.fn(), onDidChangeLoadState: jest.fn(), loadState: {} },
             { getPacksInfo: jest.fn() },
             { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() },
             { executeCommand: jest.fn() },
@@ -48,6 +48,7 @@ describe('CsolutionExtension', () => {
     });
 
     const commandGetters = [
+        'getDocuments', 'addDocument', 'downloadDocument', 'requestDocument', 'importDocument', 'removeLocalCopy', 'removeDocument', 'clearDocumentRequest',
         'convertSolution', 'getSolutionFile', 'getActiveTarget', 'getDeviceName', 'getBoardName',
         'getDfpName', 'getBspName', 'getDfpPath', 'getBspPath', 'getPackRootPath', 'getCbuildRunFile',
         'getClangdContext', 'setClangdContext', 'loadAndDebug', 'attachDebugger',

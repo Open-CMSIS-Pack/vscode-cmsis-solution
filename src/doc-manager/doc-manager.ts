@@ -17,49 +17,50 @@
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
-import { ETextFileResult, TextFileErrorReporter } from '@open-cmsis-pack/cmsis-common/text-file';
+import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { Event, EventEmitter } from 'vscode';
 import { expandRootVars, pathIsAncestor, pathsEqual } from '../utils/path-utils';
 import * as fsUtils from '../utils/fs-utils';
 import { DocsYamlFile, getDocParentId, getWebLocationType, IDocRef } from './docs-yaml-file';
-import { ArmDocs, armDocName, cbuildCore } from './arm-docs';
+import { ArmDocs, armDocName, armDocRef, cbuildCore } from './arm-docs';
 import { DocDownload } from './doc-download';
+import type { CsolutionApiV3 } from '../../api/csolution';
+import { documentKey, documentInfo, DocumentFailure } from './document-info';
 
 export type DocumentConfirmation = (existingPaths: readonly string[]) => Promise<boolean>;
 
 export interface DocManager {
     readonly file: DocsYamlFile;
-    readonly onDidChange: Event<void>;
+    readonly onDidChangeDocuments: Event<CsolutionApiV3.DocumentsChangeEvent>;
     dispose(): void;
     initialize(docsDirectory: string): Promise<ETextFileResult>;
     addBooks(cbuild: CTreeItem): Promise<void>;
     getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem): readonly IDocRef[];
     getArmBooks(cbuild?: CTreeItem): readonly IDocRef[];
-    addUserBook(parentId: string, parentTag: string, name: string, title: string, category?: string, confirmOverwrite?: DocumentConfirmation): Promise<IDocRef | undefined | null>;
-    downloadDocument(parentId: string, parentTag: string, name: string, confirmOverwrite?: DocumentConfirmation): Promise<void>;
-    importDocument(parentId: string, parentTag: string, name: string, localPath: string, confirmOverwrite?: DocumentConfirmation): Promise<boolean | null>;
+    getDocuments(target: CsolutionApiV3.DocumentTarget): Promise<CsolutionApiV3.DocumentInfo[]>;
+    refreshDocuments(changedPath?: string): Promise<void>;
+    addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions, confirm?: DocumentConfirmation): Promise<IDocRef>;
+    downloadDocument(key: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions, confirm?: DocumentConfirmation): Promise<IDocRef>;
+    importDocument(key: CsolutionApiV3.DocumentKey, localPath: string, options?: { overwrite?: boolean }, confirm?: DocumentConfirmation): Promise<IDocRef>;
+    requestDocument(key: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest): Promise<IDocRef>;
+    clearDocumentRequest(key: CsolutionApiV3.DocumentKey): Promise<void>;
     hasLocalCopy(doc: IDocRef): boolean;
-    removeLocalCopy(parentId: string, parentTag: string, name: string): Promise<boolean>;
-    removeDocument(parentId: string, parentTag: string, name: string): Promise<boolean>;
+    removeLocalCopy(key: CsolutionApiV3.DocumentKey): Promise<boolean>;
+    removeDocument(key: CsolutionApiV3.DocumentKey): Promise<boolean>;
 }
 
 class DocManagerImpl implements DocManager {
-    protected static errorReporter: TextFileErrorReporter = () => {};
     public readonly file = new DocsYamlFile();
-    private readonly changeEmitter = new EventEmitter<void>();
-    public readonly onDidChange = this.changeEmitter.event;
+    private readonly changeEmitter = new EventEmitter<CsolutionApiV3.DocumentsChangeEvent>();
+    public readonly onDidChangeDocuments = this.changeEmitter.event;
     private pendingUpdate: Promise<unknown> = Promise.resolve();
-    private readonly pendingDocumentOperations = new Map<string, Promise<unknown>>();
+    private readonly downloads = new Map<string, Promise<IDocRef>>();
 
     private readonly armDocs: ArmDocs;
 
     constructor(catalogFileName?: string, private readonly downloader = new DocDownload()) {
         this.armDocs = new ArmDocs(catalogFileName);
-    }
-
-    static setErrorReporter(reporter?: TextFileErrorReporter): void {
-        DocManagerImpl.errorReporter = reporter ?? (() => {});
     }
 
     dispose(): void {
@@ -75,7 +76,9 @@ class DocManagerImpl implements DocManager {
             this.file.clear();
             this.file.fileName = fileName;
         }
-        await this.file.load();
+        if (await this.file.load() === ETextFileResult.Error) {
+            return ETextFileResult.Error;
+        }
         this.addArmBooks();
         for (const parent of this.file.getDocParents()) {
             for (const doc of parent.docs) {
@@ -96,10 +99,10 @@ class DocManagerImpl implements DocManager {
         if (!cbuild.getValue('device') && !cbuild.getValue('board')) {
             return;
         }
-        await this.update(async () => {
+        await this.update(() => {
             this.addCbuildBooks(cbuild, 'device');
             this.addCbuildBooks(cbuild, 'board');
-        }, false);
+        });
     }
 
     private addCbuildBooks(cbuild: CTreeItem, parentTag: string): void {
@@ -120,6 +123,9 @@ class DocManagerImpl implements DocManager {
     private addArmBooks(): void {
         for (const entry of this.armDocs.all()) {
             const doc = this.file.ensureDoc(armDocName(entry), 'arm-docs', 'common');
+            if (doc.mode === 'user') {
+                continue;
+            }
             doc.title = entry.title;
             doc.category = entry.kind;
             doc.id = entry.docId;
@@ -144,166 +150,248 @@ class DocManagerImpl implements DocManager {
     }
 
     getArmBooks(cbuild?: CTreeItem): readonly IDocRef[] {
-        const stored = this.file.getDocs('arm-docs', 'common');
-        return this.armDocs.getDockIDs(cbuildCore(cbuild)).flatMap(id => {
-            const doc = stored.find(candidate => candidate.id === id);
-            return doc ? [doc] : [];
-        });
+        return this.armBooksForCores([cbuildCore(cbuild)]);
     }
 
-    private update<T>(operation: () => Promise<T>, notify = true): Promise<T | undefined> {
+    private armBooksForCores(cores: string[]): readonly IDocRef[] {
+        const stored = this.file.getDocs('arm-docs', 'common');
+        const ids = new Set(cores.flatMap(core => this.armDocs.getDocumentIds(core)));
+        return stored.filter(doc => doc.mode === 'user' || (doc.id && ids.has(doc.id)));
+    }
+
+    private async loadDocuments(): Promise<void> {
+        const result = await this.file.load();
+        if (result === ETextFileResult.Error) {
+            throw new DocumentFailure('unknown', this.file.errors.join('; '));
+        }
+        if (result === ETextFileResult.NotExists) {
+            this.file.clear();
+        }
+    }
+
+    async refreshDocuments(changedPath?: string): Promise<void> {
+        await this.pendingUpdate;
+        if (!changedPath || pathsEqual(changedPath, this.file.fileName)) {
+            await this.loadDocuments();
+            this.changeEmitter.fire({});
+            return;
+        }
+        const documents = this.file.getDocParents().flatMap(parent => parent.docs
+            .filter(doc => doc.path && pathsEqual(changedPath, doc.path))
+            .map(doc => documentKey(doc.parentId, doc.parentTag, doc.name)));
+        if (documents.length) {
+            this.changeEmitter.fire({ documents });
+        }
+    }
+
+    async getDocuments(target: CsolutionApiV3.DocumentTarget): Promise<CsolutionApiV3.DocumentInfo[]> {
+        await this.pendingUpdate;
+        await this.loadDocuments();
+        return [
+            ...this.file.getDocs(target.device ?? '', 'device'),
+            ...this.file.getDocs(target.board ?? '', 'board'),
+            ...this.armBooksForCores(target.cores ?? []),
+        ].map(documentInfo);
+    }
+
+    private update<T>(operation: () => T | Promise<T>, key?: CsolutionApiV3.DocumentKey, copyChanged = false): Promise<T> {
         const result = this.pendingUpdate.then(async () => {
-            if (await this.file.load() === ETextFileResult.Error) {
-                return undefined;
-            }
+            await this.loadDocuments();
             const value = await operation();
-            if (value === null || value === false) {
-                return value;
-            }
             const saved = await this.file.save();
             if (saved === ETextFileResult.Error) {
-                return undefined;
+                throw new DocumentFailure('unknown', this.file.errors.join('; '));
             }
-            if (notify && saved === ETextFileResult.Success) {
-                this.changeEmitter.fire();
+            if (saved === ETextFileResult.Success || copyChanged) {
+                this.changeEmitter.fire(key ? { documents: [{ parent: key.parent, name: key.name }] } : {});
             }
             return value;
         });
         this.pendingUpdate = result.catch(() => {});
-        return result;
-    }
-
-    async addUserBook(parentId: string, parentTag: string, name: string, title: string, category?: string, confirmOverwrite?: DocumentConfirmation): Promise<IDocRef | undefined | null> {
-        return this.update(async () => {
-            const docParentId = getDocParentId(parentId, parentTag);
-
-            if (!docParentId || !name) {
-                return;
+        return result.catch(error => {
+            if (error instanceof DocumentFailure) {
+                throw error;
             }
-            if (getWebLocationType(name)) {
-                const doc = this.addBook(docParentId, parentTag, name, title, category, undefined, 'user');
-                if (doc) {
-                    doc.mode = 'user';
-                }
-                return doc;
-            }
-            let source: string;
-            try {
-                source = path.resolve(expandRootVars(name.startsWith('file://') ? fileURLToPath(name) : name));
-            } catch (error) {
-                DocManagerImpl.errorReporter(`Import failed: ${name}: ${String(error)}`);
-                return undefined;
-            }
-            const existing = this.file.getDocs(docParentId, parentTag).find(doc => doc.mode === 'user' && !doc.isWeb()
-                && pathsEqual(path.basename(doc.name), path.basename(source)));
-            // Calculate a new record's destination without changing the live inventory before copying succeeds.
-            const candidate = existing ?? new DocsYamlFile(this.file.fileName).ensureDoc(source, docParentId, parentTag);
-            candidate.mode = 'user';
-            const destination = await this.copyDocument(candidate, source, confirmOverwrite);
-            if (destination === null || destination === undefined) {
-                return destination;
-            }
-            const doc = existing ?? this.addBook(docParentId, parentTag, source, title, category, undefined, 'user')!;
-            doc.mode = 'user';
-            doc.path = destination;
-            return doc;
+            throw new DocumentFailure('unknown', error instanceof Error ? error.message : String(error));
         });
     }
 
-    private async runDocumentOperation<T>(parentId: string, parentTag: string, name: string, operation: () => Promise<T>): Promise<T> {
-        const key = JSON.stringify([parentId, parentTag, name]);
-        const previous = this.pendingDocumentOperations.get(key) ?? Promise.resolve();
-        const result = previous.catch(() => {}).then(operation);
-        this.pendingDocumentOperations.set(key, result);
-        try {
-            return await result;
-        } finally {
-            if (this.pendingDocumentOperations.get(key) === result) {
-                this.pendingDocumentOperations.delete(key);
-            }
+    private findDocument({ parent, name }: CsolutionApiV3.DocumentKey): IDocRef | undefined {
+        const [[tag, id]] = Object.entries(parent);
+        return this.file.getDoc(name, id, tag);
+    }
+
+    private requireDocument(key: CsolutionApiV3.DocumentKey): IDocRef {
+        const doc = this.findDocument(key);
+        if (!doc) {
+            throw new DocumentFailure('missing-file', `Unknown document: ${key.name}`);
         }
+        return doc;
     }
 
-    downloadDocument(parentId: string, parentTag: string, name: string, confirmOverwrite?: DocumentConfirmation): Promise<void> {
-        return this.runDocumentOperation(parentId, parentTag, name, () => this.download(parentId, parentTag, name, confirmOverwrite));
+    async addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options: CsolutionApiV3.AddDocumentOptions = {}, confirm?: DocumentConfirmation): Promise<IDocRef> {
+        const [[tag, id]] = Object.entries(parent);
+        const parentId = getDocParentId(id, tag);
+        if (!parentId || !source) {
+            throw new DocumentFailure('unknown', 'A document parent and source are required.');
+        }
+        const web = !!getWebLocationType(source);
+        const name = web ? source : path.resolve(expandRootVars(source.startsWith('file://') ? fileURLToPath(source) : source));
+        const key = documentKey(parentId, tag, name);
+        return this.update(async () => {
+            let doc: IDocRef;
+            if (web) {
+                const arm = tag === 'common' ? armDocRef(name) : undefined;
+                if (tag === 'common' && !arm) {
+                    throw new DocumentFailure('unknown', 'Expected an Arm documentation URL.');
+                }
+                doc = this.file.ensureDoc(name, parentId, tag);
+                if (arm) {
+                    doc.id = arm.id;
+                    doc.version = arm.version;
+                    doc.metadataUrl = this.armDocs.metadataUrl(name);
+                    doc.format = 'pdf';
+                }
+                if (options.format) {
+                    doc.format = options.format;
+                }
+            } else {
+                if (tag === 'common') {
+                    throw new DocumentFailure('unknown', 'Expected an Arm documentation URL.');
+                }
+                const existing = this.file.getDocs(parentId, tag).find(item => item.mode === 'user' && !item.isWeb()
+                    && pathsEqual(path.basename(item.name), path.basename(name)));
+                const candidate = existing ?? new DocsYamlFile(this.file.fileName).ensureDoc(name, parentId, tag);
+                candidate.mode = 'user';
+                const sameSource = existing && pathsEqual(existing.name, name) && fsUtils.fileExists(existing.path);
+                const destination = sameSource && !options.overwrite && !confirm ? existing.path
+                    : await this.copyDocument(candidate, name, !!options.overwrite, confirm);
+                doc = existing ?? this.file.ensureDoc(name, parentId, tag);
+                key.name = doc.name;
+                doc.path = destination;
+            }
+            doc.mode = 'user';
+            if (options.title !== undefined) {
+                doc.title = options.title;
+            }
+            if (options.category !== undefined) {
+                doc.category = options.category;
+            }
+            return doc;
+        }, key, !web);
     }
 
-    private async download(parentId: string, parentTag: string, name: string, confirmOverwrite?: DocumentConfirmation): Promise<void> {
-        let downloadError: string | undefined;
+    downloadDocument(key: CsolutionApiV3.DocumentKey, options: CsolutionApiV3.DownloadOptions = {}, confirm?: DocumentConfirmation): Promise<IDocRef> {
+        const id = JSON.stringify([key.parent, key.name]);
+        const active = this.downloads.get(id);
+        if (active) {
+            return active;
+        }
+        const transfer = this.download(key, options, confirm).finally(() => this.downloads.delete(id));
+        this.downloads.set(id, transfer);
+        return transfer;
+    }
+
+    private async download(key: CsolutionApiV3.DocumentKey, options: CsolutionApiV3.DownloadOptions, confirm?: DocumentConfirmation): Promise<IDocRef> {
+        await this.pendingUpdate;
+        await this.loadDocuments();
+        const doc = this.requireDocument(key);
         try {
-            await this.file.load();
-            const doc = this.file.getDoc(name, parentId, parentTag);
-            if (!doc || doc.mode === 'user' || doc.locationType !== 'W') {
-                return;
+            if (!doc.isPdf()) {
+                throw new DocumentFailure('not-pdf', 'Automatic download requires a PDF URL.', doc.name);
             }
             const destination = doc.getDestinationPath();
-            if (confirmOverwrite && fsUtils.fileExists(destination) && !await confirmOverwrite([destination])) {
-                return;
+            if (confirm && fsUtils.fileExists(destination)) {
+                if (!await confirm([destination])) {
+                    throw new DocumentFailure('cancelled', 'Download cancelled.');
+                }
+            } else if (!options.overwrite) {
+                if (documentInfo(doc).path) {
+                    return doc;
+                }
+                if (fsUtils.fileExists(destination) && fsUtils.getFileStats(destination).isFile()) {
+                    return this.update(() => {
+                        const current = this.requireDocument(key);
+                        current.path = destination;
+                        return current;
+                    }, key);
+                }
             }
-            doc.path = destination;
-            const isCommon = doc.parentTag === 'common';
-            await this.downloader.downloadDoc(doc.downloadUrl, destination, isCommon, isCommon ? doc.id : undefined);
+            const edition = await this.downloader.downloadDocument(doc.downloadUrl, destination, true, doc.parentTag === 'common' ? doc.id : undefined, options);
+            return await this.update(() => {
+                const current = this.requireDocument(key);
+                current.path = destination;
+                current.setValue('resolved-version', edition?.resolvedVersion).setValue('version-label', edition?.versionLabel);
+                return current;
+            }, key, true);
         } catch (error) {
-            const reason = error instanceof Error ? error.message : error ? String(error) : 'Error downloading file';
-            downloadError = 'Download failed';
-            DocManagerImpl.errorReporter(`Error : download failed ${name} : ${reason}`);
+            const failure = error instanceof DocumentFailure ? error : new DocumentFailure(
+                error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : 'network',
+                error instanceof Error ? error.message : String(error ?? 'Download failed'), doc.name);
+            if (failure.error.kind !== 'cancelled') {
+                await this.update(() => {
+                    const current = this.findDocument(key);
+                    if (current) {
+                        current.documentError = failure.error;
+                    }
+                }, key);
+            }
+            throw failure;
         }
-        await this.update(async () => {
-            const doc = this.file.getDoc(name, parentId, parentTag);
-            if (!doc) {
-                return;
-            }
-            if (downloadError !== undefined) {
-                doc.error = downloadError;
-            }
-        });
     }
 
-    async importDocument(parentId: string, parentTag: string, name: string, localPath: string, confirmOverwrite?: DocumentConfirmation): Promise<boolean | null> {
-        if (!localPath) {
-            return false;
-        }
-
-        const result = await this.runDocumentOperation(parentId, parentTag, name, () => this.update(async () => {
-            const doc = this.file.getDoc(name, parentId, parentTag);
-            if (!doc || doc.mode === 'user' || doc.locationType !== 'W') {
-                return false;
+    async importDocument(key: CsolutionApiV3.DocumentKey, localPath: string, options: { overwrite?: boolean } = {}, confirm?: DocumentConfirmation): Promise<IDocRef> {
+        await this.waitForDownload(key);
+        return this.update(async () => {
+            const doc = this.requireDocument(key);
+            if (!doc.isWeb()) {
+                throw new DocumentFailure('unknown', 'Import requires a document URL.');
             }
-            const destination = await this.copyDocument(doc, localPath, confirmOverwrite);
-            if (destination === null || destination === undefined) {
-                return destination;
-            }
-            doc.path = destination;
-            return true;
-        }));
-        return result === undefined ? false : result;
+            doc.path = await this.copyDocument(doc, localPath, !!options.overwrite, confirm);
+            return doc;
+        }, key, true);
     }
 
-    private async copyDocument(doc: IDocRef, localPath: string, confirmOverwrite?: DocumentConfirmation): Promise<string | undefined | null> {
-        try {
-            const source = path.resolve(expandRootVars(localPath.startsWith('file://') ? fileURLToPath(localPath) : localPath));
-            if (!fsUtils.getFileStats(source).isFile()) {
-                throw new Error('The selected document must be a file.');
-            }
-            const destination = doc.getDestinationPath(source);
-            if (pathsEqual(source, destination)) {
-                return destination;
-            }
-            if (fsUtils.fileExists(destination)) {
-                if (!fsUtils.getFileStats(destination).isFile()) {
-                    throw new Error('The document destination must be a file.');
-                }
-                if (!confirmOverwrite || !await confirmOverwrite([destination])) {
-                    return null;
-                }
-            }
-            fsUtils.createDirectory(path.dirname(destination));
-            fsUtils.copyFile(source, destination);
+    private async copyDocument(doc: IDocRef, localPath: string, overwrite: boolean, confirm?: DocumentConfirmation): Promise<string> {
+        const source = path.resolve(expandRootVars(localPath.startsWith('file://') ? fileURLToPath(localPath) : localPath));
+        if (!fsUtils.fileExists(source) || !fsUtils.getFileStats(source).isFile()) {
+            throw new DocumentFailure('missing-file', `Expected a local file: ${localPath}`);
+        }
+        const destination = doc.getDestinationPath(doc.path ?? source);
+        if (pathsEqual(source, destination)) {
             return destination;
-        } catch (error) {
-            DocManagerImpl.errorReporter(`Import failed: ${localPath}: ${String(error)}`);
-            return undefined;
         }
+        if (!overwrite && fsUtils.fileExists(destination)) {
+            if (!confirm) {
+                throw new DocumentFailure('exists', `File already exists: ${destination}`);
+            }
+            if (!await confirm([destination])) {
+                throw new DocumentFailure('cancelled', 'Import cancelled.');
+            }
+        }
+        fsUtils.createDirectory(path.dirname(destination));
+        fsUtils.copyFile(source, destination);
+        return destination;
+    }
+
+    requestDocument(key: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest): Promise<IDocRef> {
+        return this.update(() => {
+            const doc = this.requireDocument(key);
+            if (!documentInfo(doc).path) {
+                if (!doc.isWeb()) {
+                    throw new DocumentFailure('missing-file', 'A document URL is required to request a copy.');
+                }
+                doc.requested = { by: request.by ?? 'agent', reason: request.reason, at: new Date().toISOString() };
+                if (request.error) {
+                    doc.documentError = request.error;
+                }
+            }
+            return doc;
+        }, key);
+    }
+
+    async clearDocumentRequest(key: CsolutionApiV3.DocumentKey): Promise<void> {
+        await this.update(() => { this.requireDocument(key).requested = undefined; }, key);
     }
 
     private get managedRoot(): string {
@@ -311,57 +399,51 @@ class DocManagerImpl implements DocManager {
     }
 
     hasLocalCopy(doc: IDocRef): boolean {
-        const localPath = doc.path;
-        if (doc.mode === 'user' || doc.locationType !== 'W' || !localPath) {
+        if (!doc.isWeb() || !fsUtils.fileExists(doc.path)) {
             return false;
         }
         try {
-            return pathIsAncestor(this.managedRoot, localPath)
-                && pathsEqual(localPath, doc.getDestinationPath())
-                && fsUtils.getFileStats(localPath).isFile();
+            return pathIsAncestor(this.managedRoot, doc.path) && pathsEqual(doc.path, doc.getDestinationPath())
+                && fsUtils.getFileStats(doc.path).isFile();
         } catch {
             return false;
         }
     }
 
-    async removeLocalCopy(parentId: string, parentTag: string, name: string): Promise<boolean> {
-        return await this.runDocumentOperation(parentId, parentTag, name, () => this.update(async () => {
-            const doc = this.file.getDoc(name, parentId, parentTag);
+    private async waitForDownload(key: CsolutionApiV3.DocumentKey): Promise<void> {
+        await this.downloads.get(JSON.stringify([key.parent, key.name]))?.catch(() => {});
+    }
+
+    async removeLocalCopy(key: CsolutionApiV3.DocumentKey): Promise<boolean> {
+        await this.waitForDownload(key);
+        return this.update(() => {
+            const doc = this.findDocument(key);
             if (!doc || !this.hasLocalCopy(doc)) {
                 return false;
             }
-            try {
-                fsUtils.deleteFileIfExists(doc.path);
-            } catch (error) {
-                DocManagerImpl.errorReporter(`Remove local copy failed: ${name}: ${String(error)}`);
-                return false;
-            }
+            fsUtils.deleteDirectory(path.dirname(doc.path!));
             doc.path = undefined;
-            doc.error = undefined;
+            doc.documentError = undefined;
             return true;
-        })) ?? false;
+        }, key);
     }
 
-    async removeDocument(parentId: string, parentTag: string, name: string): Promise<boolean> {
-        return await this.update(async () => {
-            const doc = this.file.getDoc(name, parentId, parentTag);
+    async removeDocument(key: CsolutionApiV3.DocumentKey): Promise<boolean> {
+        await this.waitForDownload(key);
+        return this.update(() => {
+            const doc = this.findDocument(key);
             if (doc?.mode !== 'user') {
                 return false;
             }
-            try {
-                if (doc.path && pathIsAncestor(this.managedRoot, doc.path)) {
-                    const destination = doc.getDestinationPath();
-                    if (pathsEqual(doc.path, destination)) {
-                        fsUtils.deleteDirectory(path.dirname(destination));
-                    }
-                }
-            } catch (error) {
-                DocManagerImpl.errorReporter(`Remove document failed: ${name}: ${String(error)}`);
-                return false;
+            const folder = doc.indexDir;
+            if (folder && pathIsAncestor(this.managedRoot, folder) && fsUtils.fileExists(folder)
+                && pathsEqual(folder, path.dirname(doc.getDestinationPath(doc.path ?? 'document.pdf')))
+                && (!doc.path || pathsEqual(doc.path, doc.getDestinationPath()))) {
+                fsUtils.deleteDirectory(folder);
             }
             doc.remove();
             return true;
-        }) ?? false;
+        }, key);
     }
 
     private addBook(
@@ -371,7 +453,6 @@ class DocManagerImpl implements DocManager {
         title: string | undefined,
         category?: string,
         docPath?: string,
-        mode?: 'user',
     ): IDocRef | undefined {
         if (!parentId || !name) {
             return undefined;
@@ -391,10 +472,8 @@ class DocManagerImpl implements DocManager {
         doc.title = title;
         doc.category = category;
         doc.path = docPath;
-        doc.mode = mode;
         return doc;
     }
 }
 
-export const DocManager = constructor<typeof DocManagerImpl, DocManager>(DocManagerImpl) as
-    ReturnType<typeof constructor<typeof DocManagerImpl, DocManager>> & Pick<typeof DocManagerImpl, 'setErrorReporter'>;
+export const DocManager = constructor<typeof DocManagerImpl, DocManager>(DocManagerImpl);

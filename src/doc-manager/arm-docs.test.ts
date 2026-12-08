@@ -30,7 +30,7 @@ describe('ArmDocs', () => {
         ['Cortex-M7', ['ddi0403', 'ihi0064', 'ddi0494', 'ddi0489', 'dui0646']],
         ['Cortex-Undefined', []],
     ])('returns unique core and architecture document IDs for %s', (core, expected) => {
-        expect(docs.getDockIDs(core)).toEqual(expected);
+        expect(docs.getDocumentIds(core)).toEqual(expected);
     });
 
     const name = armDocName({ docId: 'ddi0439', version: 'b', title: 'M4', kind: 'trm' });
