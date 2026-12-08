@@ -28,6 +28,25 @@ jest.mock('vscode-jsonrpc/node', () => ({
 type LoadPacksResult = Awaited<ReturnType<CsolutionService['loadPacks']>>;
 
 describe('CsolutionService pack catalog readiness', () => {
+    it('loads the solution only after the pending pack initialization completes', async () => {
+        const service = new CsolutionService({} as EnvironmentManager, {} as CommandsProvider, new SolutionEventHub());
+        const internal = service as unknown as {
+            initializePacks(): Promise<LoadPacksResult>;
+            transceive(method: string, args?: unknown): Promise<unknown>;
+        };
+        let finishLoading!: (result: LoadPacksResult) => void;
+        jest.spyOn(internal, 'initializePacks').mockReturnValue(new Promise(resolve => { finishLoading = resolve; }));
+        const transceive = jest.spyOn(internal, 'transceive').mockResolvedValue({ success: true });
+        const pending = service.loadPacks();
+        const args = { solution: 'HelloWorld.csolution.yml', activeTarget: 'DualCore' };
+        const request = service.loadSolution(args);
+        expect(transceive).not.toHaveBeenCalled();
+        finishLoading({ success: true });
+        await pending;
+        await expect(request).resolves.toEqual({ success: true });
+        expect(transceive).toHaveBeenCalledWith('LoadSolution', args);
+    });
+
     it('waits for packs before GetPacksInfo without loading a solution', async () => {
         const eventHub = new SolutionEventHub();
         const listener = jest.fn();
