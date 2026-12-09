@@ -188,7 +188,7 @@ class DocManagerImpl implements DocManager {
         await this.pendingUpdate;
         await this.loadDocuments();
         return [
-            ...this.file.getDocs(target.device ?? '', 'device'),
+            ...this.file.getDocs(getDocParentId(target.device, 'device') ?? '', 'device'),
             ...this.file.getDocs(target.board ?? '', 'board'),
             ...this.armBooksForCores(target.cores ?? []),
         ].map(documentInfo);
