@@ -100,8 +100,8 @@ describe('HardwareRow', () => {
 
         const elements = getElements();
 
-        expect(elements.boardDropdown.getAttribute('aria-disabled')).toBe('true');
-        expect(elements.deviceDropdown.getAttribute('aria-disabled')).toBe('true');
+        expect(elements.boardDropdown).toBeDisabled();
+        expect(elements.deviceDropdown).toBeDisabled();
         expect(elements.targetType.disabled).toBe(true);
     });
 
@@ -121,7 +121,8 @@ describe('HardwareRow', () => {
         expect(elements.hardwareRowHeaders!.innerHTML.includes('Target Board')).toBeTruthy();
         expect(elements.hardwareRowHeaders!.innerHTML.includes('Target Device')).toBeTruthy();
         expect(elements.hardwareRowHeaders!.innerHTML.includes('Target Type')).toBeTruthy();
-        expect(container.querySelector('button[aria-label="Browse for Board"]')?.getAttribute('title')).toBe('Browse for Board');
+        expect(elements.boardDropdown).toHaveAttribute('title', 'Browse for Board');
+        expect(container.querySelector('select')).toBeNull();
     });
 
     it('clears board selection when clear button is clicked', async () => {
@@ -184,9 +185,9 @@ describe('HardwareRow', () => {
                 validationErrors={validationErrors} webServicesEnabled={false} />;
         }
         render(<TestHardwareRow />);
-        const combo = screen.getByRole('combobox', { name: 'Target Device' });
-        const browse = screen.getByRole('button', { name: 'Browse for Device' });
-        expect(browse).toHaveAttribute('title', 'Browse for Device');
+        const combo = screen.getByRole('combobox', { name: 'Device history' });
+        const browse = screen.getByRole('button', { name: 'Target Device' });
+        expect(browse).toHaveTextContent('ARMCM33');
         expect(within(combo).getByRole('option', { name: 'ARMCM55' })).toBeInTheDocument();
         expect(within(combo).queryByRole('option', { name: 'ARMCM7' })).toBeNull();
 
@@ -201,11 +202,24 @@ describe('HardwareRow', () => {
         expect(browser.queryByText('ARMCM7')).toBeNull();
         fireEvent.click(browse);
 
-        const clearDevice = within(combo.parentElement!).getByRole('button', { name: 'Clear Device' });
+        expect(within(combo).getAllByRole('option')[0]).toHaveTextContent('Select Device');
+        fireEvent.change(combo, { target: { value: 'browse' } });
+        // Chromium sends a click to the native select after committing a history entry.
+        fireEvent.click(combo);
+        const emptySearch = screen.getByPlaceholderText('Search');
+        expect(emptySearch).toHaveValue('');
+        expect(emptySearch).toHaveFocus();
+        expect(screen.getByRole('button', { name: 'Select' })).toBeDisabled();
+        fireEvent.keyDown(emptySearch, { key: 'Escape' });
+        expect(screen.queryByPlaceholderText('Search')).toBeNull();
+        expect(browse).toHaveFocus();
+        expect(browse).toHaveTextContent('ARMCM33');
+
+        const clearDevice = screen.getByRole('button', { name: 'Clear Device' });
         fireEvent.click(clearDevice);
-        expect(combo).toHaveValue('');
-        expect(combo).toHaveFocus();
-        expect(screen.getByRole('combobox', { name: 'Target Board (Optional)' })).toHaveValue(board.key);
+        expect(browse).toHaveTextContent('Select Device');
+        expect(browse).toHaveFocus();
+        expect(screen.getByRole('button', { name: 'Target Board (Optional)' })).toHaveTextContent(board.id.name);
         expect(within(combo).queryByRole('option', { name: 'ARMCM7' })).toBeNull();
 
         fireEvent.click(screen.getByRole('button', { name: 'Clear Board' }));
@@ -213,5 +227,21 @@ describe('HardwareRow', () => {
         fireEvent.click(browse);
         expect(screen.getByPlaceholderText('Search')).toHaveValue('');
         expect(within(document.getElementById('create-solution-device-browser')!).getByText('ARMCM7')).toBeInTheDocument();
+    });
+
+    it('offers only catalog history and dispatches a recent board directly', () => {
+        const board = boards[0].items[0].value;
+        const props = { dispatch, disabled: false, targetTypeFieldEnabled: false, validationErrors, webServicesEnabled: false };
+        const { rerender } = render(<HardwareRow {...props} state={{ ...state, boardSelection: hadInteraction(board),
+            hardwareHistory: [{ boardKey: 'missing' }] }} />);
+        expect(screen.queryByRole('combobox', { name: 'Board history' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Target Board (Optional)' })).toHaveTextContent(board.id.name);
+
+        rerender(<HardwareRow {...props} state={{ ...state, hardwareHistory: [{ boardKey: board.key }] }} />);
+        const history = screen.getByRole('combobox', { name: 'Board history' });
+        expect(within(history).getAllByRole('option')[0]).toHaveTextContent('Select Board');
+        fireEvent.change(history, { target: { value: board.key } });
+        expect(dispatch).toHaveBeenCalledWith({ type: 'SELECT_RECENT_HARDWARE', selection: { boardKey: board.key } });
+        expect(screen.queryByPlaceholderText('Search')).toBeNull();
     });
 });

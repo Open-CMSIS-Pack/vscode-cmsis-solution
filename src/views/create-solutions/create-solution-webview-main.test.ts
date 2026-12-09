@@ -36,6 +36,7 @@ import { CreateSolutionController } from './create-solution-controller';
 import { SolutionEventHub } from '../../solutions/solution-event-hub';
 import { SolutionLoadStateChangeEvent } from '../../solutions/solution-manager';
 import { vscodeMomentoFactory } from '../../vscode-api/memento.factories';
+import { configurationProviderFactory, MockConfigurationProvider } from '../../vscode-api/configuration-provider.factories';
 
 jest.mock('fs', () => ({
     existsSync: jest.fn(),
@@ -79,6 +80,8 @@ describe('CreateSolutionWebviewMain', () => {
     let solutionLoadEmitter: vscode.EventEmitter<SolutionLoadStateChangeEvent>;
     let eventHub: SolutionEventHub;
     let webviewMain: CreateSolutionWebviewMain;
+    let configuration: MockConfigurationProvider;
+    let dataModel: CreateSolutionData;
     let messageProvider: MockMessageProvider;
     let workspaceFoldersProvider: MockWorkspaceFoldersProvider;
     let dataManager: MockDataManager;
@@ -113,7 +116,9 @@ describe('CreateSolutionWebviewMain', () => {
         mockSolutionCreator = { createSolution: jest.fn() };
 
         const extensionContext = { extensionUri: EXTENSION_URI, globalState: vscodeMomentoFactory() } as unknown as ExtensionContext;
-        const dataModel = new CreateSolutionData(extensionContext, webviewManager.asWebviewUri, dataManager);
+        configuration = configurationProviderFactory({});
+        dataModel = new CreateSolutionData(extensionContext, webviewManager.asWebviewUri, dataManager, undefined,
+            () => configuration.getConfigVariableOrDefault('useTargetHistory', true));
         const controller = new CreateSolutionController(
             dataModel,
             mockSolutionCreator,
@@ -132,6 +137,7 @@ describe('CreateSolutionWebviewMain', () => {
             workspaceFoldersProvider,
             { getCsolution: () => undefined, loadState: {}, onDidChangeLoadState: solutionLoadEmitter.event },
             eventHub,
+            configuration,
             webviewManager as unknown as WebviewManager<Messages.IncomingMessage, Messages.OutgoingMessage>,
             controller,
             dataModel,
@@ -203,7 +209,7 @@ describe('CreateSolutionWebviewMain', () => {
             requestId,
         });
 
-        resolveTargetData({ data: { boards: [], devices: [] }, errors: [], history: [] });
+        resolveTargetData({ data: { boards: [], devices: [] }, errors: [] });
         await waitTimeout();
 
         expect(webviewManager.sendMessage).toHaveBeenCalledWith({
@@ -268,6 +274,25 @@ describe('CreateSolutionWebviewMain', () => {
             requestId,
             data: { board: expect.objectContaining({ key: board.id.key }) },
         });
+    });
+
+    it.each([
+        { historyEnabled: true, panelOpen: true },
+        { historyEnabled: false, panelOpen: false },
+    ])('clears saved history with historyEnabled=$historyEnabled and panelOpen=$panelOpen', async ({ historyEnabled, panelOpen }) => {
+        webviewManager.isPanelActive = panelOpen;
+        await dataModel.saveHardwareSelection({ boardKey: 'Board', deviceKey: 'Mounted' });
+        await dataModel.saveHardwareSelection({ deviceKey: 'Standalone' });
+        await configuration.setConfigVariable('useTargetHistory', historyEnabled);
+        expect(webviewManager.sendMessage).toHaveBeenCalledWith({ type: 'REFRESH_HARDWARE_HISTORY' });
+        webviewManager.sendMessage.mockClear();
+
+        await commandsProvider.mockRunRegistered('cmsis-csolution.clearTargetHistory');
+        expect(webviewManager.sendMessage).toHaveBeenCalledWith({ type: 'REFRESH_HARDWARE_HISTORY' });
+        expect(messageProvider.showInformationMessage).not.toHaveBeenCalled();
+        expect(configuration.getConfigVariable('useTargetHistory')).toBe(historyEnabled);
+        await configuration.setConfigVariable('useTargetHistory', true);
+        expect(await dataModel.getHardwareHistory()).toEqual([]);
     });
 
     it('refreshes the open panel on pack completion and when a solution becomes loaded', async () => {

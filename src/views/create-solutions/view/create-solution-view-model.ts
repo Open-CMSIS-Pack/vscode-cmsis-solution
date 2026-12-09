@@ -19,7 +19,7 @@ import { serialisePackId } from '../../../packs/pack-id';
 import { serialiseBoardIdWithoutVendor, serialiseDeviceWithoutVendor } from '../../../solutions/solution-serialisers';
 import { TreeViewCategory, TreeViewItem } from '../../common/components/tree-view';
 import { MessageHandler } from '../../message-handler';
-import { NewProject, rememberHardware, Trustzone, validTrustZone } from '../cmsis-solution-types';
+import { NewProject, Trustzone, validTrustZone } from '../cmsis-solution-types';
 import { PackRequirement, TargetType } from '../create-solution-dto';
 import { addRequestId, IncomingMessage, OutgoingMessage, RequestMessage, RequestMessagePayload, SolutionDirectoryConflict } from '../messages';
 import { FieldAndInteraction } from './state/field-and-interaction';
@@ -34,6 +34,7 @@ type ResponseChannel =
     | 'draftProject'
     | 'draftProjects'
     | 'hardwareDefaults'
+    | 'hardwareHistory'
     | 'hardwareInfo'
     | 'platform'
     | 'recentHardware'
@@ -162,6 +163,7 @@ export class CreateSolutionViewModel {
         this.unsubscribeMessages = this.messageHandler.subscribe(this.handleIncomingMessage);
         this.request({ type: 'GET_PLATFORM' });
         this.request({ type: 'GET_STATE_USE_WEBSERVICES' });
+        this.request({ type: 'DATA_GET_HARDWARE_HISTORY' });
         this.request({ type: 'DATA_GET_TARGETS' });
         this.request({ type: 'DATA_GET_DEFAULT_LOCATION' });
     }
@@ -195,15 +197,13 @@ export class CreateSolutionViewModel {
             if (previousState.selectedDraftProjectId && !nextState.selectedDraftProjectId) {
                 this.latestRequestByChannel.delete('draftProject');
             }
+            this.state = nextState;
             if (confirmedSelection) {
                 const selection = {
                     boardKey: nextState.boardSelection.value?.key,
                     deviceKey: nextState.deviceSelection.value?.key,
                 };
-                this.state = { ...nextState, hardwareHistory: rememberHardware(nextState.hardwareHistory, selection) };
                 this.request({ type: 'SAVE_HARDWARE_SELECTION', selection });
-            } else {
-                this.state = nextState;
             }
             this.snapshot = this.createSnapshot();
             this.listeners.forEach(listener => listener());
@@ -308,6 +308,14 @@ export class CreateSolutionViewModel {
     }
 
     private readonly handleIncomingMessage = (message: IncomingMessage): void => {
+        if (message.type === 'REFRESH_HARDWARE_HISTORY') {
+            this.latestRequestByChannel.delete('recentHardware');
+            this.request({ type: 'DATA_GET_HARDWARE_HISTORY' });
+            if (this.latestRequestByChannel.has('hardwareDefaults')) {
+                this.request({ type: 'DATA_GET_HARDWARE_DEFAULTS' });
+            }
+            return;
+        }
         if (message.type === 'REFRESH_HARDWARE') {
             if (message.resetSelection) {
                 this.hasSelectedHardware = false;
@@ -336,9 +344,10 @@ export class CreateSolutionViewModel {
         }
 
         const channel = this.getResponseChannel(message.type);
-        if (channel && this.latestRequestByChannel.get(channel) !== message.requestId) {
+        if (this.latestRequestByChannel.get(channel) !== message.requestId) {
             return;
         }
+        this.latestRequestByChannel.delete(channel);
         if (message.type === 'RECENT_HARDWARE') {
             const { board, device } = message.data;
             if (board) {
@@ -446,6 +455,8 @@ export class CreateSolutionViewModel {
             case 'DATA_GET_BOARD_INFO':
             case 'DATA_GET_DEVICE_INFO': return 'hardwareInfo';
             case 'DATA_GET_HARDWARE_DEFAULTS': return 'hardwareDefaults';
+            case 'DATA_GET_HARDWARE_HISTORY':
+            case 'SAVE_HARDWARE_SELECTION': return 'hardwareHistory';
             case 'DATA_SELECT_RECENT_HARDWARE': return 'recentHardware';
             case 'GET_PLATFORM': return 'platform';
             case 'DATA_GET_DATAMANAGER_APPS': return 'draftProjects';
@@ -455,8 +466,9 @@ export class CreateSolutionViewModel {
         }
     }
 
-    private getResponseChannel(type: Exclude<IncomingMessage['type'], 'REQUEST_SUCCESSFUL' | 'REQUEST_FAILED' | 'REFRESH_HARDWARE'>): ResponseChannel {
+    private getResponseChannel(type: Exclude<IncomingMessage['type'], 'REQUEST_SUCCESSFUL' | 'REQUEST_FAILED' | 'REFRESH_HARDWARE' | 'REFRESH_HARDWARE_HISTORY'>): ResponseChannel {
         switch (type) {
+            case 'HARDWARE_HISTORY': return 'hardwareHistory';
             case 'TARGET_DATA': return 'targets';
             case 'SOLUTION_LOCATION': return 'solutionLocation';
             case 'HARDWARE_INFO': return 'hardwareInfo';

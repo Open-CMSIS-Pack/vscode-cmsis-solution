@@ -129,11 +129,10 @@ describe('CreateSolutionViewModel', () => {
     it('keeps a recent choice when a startup default arrives late and saves the confirmed pair', () => {
         const board = boardHardwareOptionFactory();
         const device = board.mountedDevices[0];
+        deliverTargets();
         messageHandler.postWindowMessage({
-            type: 'TARGET_DATA',
-            requestId: getLastRequest('DATA_GET_TARGETS').requestId,
-            data: { boards: [], devices: [] },
-            errors: [],
+            type: 'HARDWARE_HISTORY',
+            requestId: getLastRequest('DATA_GET_HARDWARE_HISTORY').requestId,
             history: [{ boardKey: board.key, deviceKey: device.key }],
         });
         const defaults = getLastRequest('DATA_GET_HARDWARE_DEFAULTS');
@@ -156,6 +155,20 @@ describe('CreateSolutionViewModel', () => {
         expect(viewModel.getSnapshot().state.boardSelection.value).toBeUndefined();
         expect(viewModel.getSnapshot().state.deviceSelection.value).toBeUndefined();
         expect(getRequests('SAVE_HARDWARE_SELECTION')).toHaveLength(1);
+    });
+
+    it('keeps the displayed target and ignores a late history response after a clear', () => {
+        const device = deviceHardwareOptionFactory();
+        viewModel.dispatch({ type: 'SET_DEVICE_SELECTION', deviceSelection: device });
+        const save = getLastRequest('SAVE_HARDWARE_SELECTION');
+        messageHandler.postWindowMessage({ type: 'REFRESH_HARDWARE_HISTORY' });
+        messageHandler.postWindowMessage({
+            type: 'HARDWARE_HISTORY', requestId: getLastRequest('DATA_GET_HARDWARE_HISTORY').requestId, history: [],
+        });
+        messageHandler.postWindowMessage({ type: 'HARDWARE_HISTORY', requestId: save.requestId, history: [{ deviceKey: device.key }] });
+        expect(viewModel.getSnapshot().state.hardwareHistory).toEqual([]);
+        expect(viewModel.getSnapshot().state.deviceSelection.value).toBe(device);
+        expect(getRequests('DATA_GET_HARDWARE_DEFAULTS')).toHaveLength(0);
     });
 
     it('loads compatible examples when hardware changes', () => {

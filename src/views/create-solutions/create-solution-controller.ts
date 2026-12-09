@@ -140,8 +140,11 @@ export class CreateSolutionController {
                     data: await this.dataModel.resolveHardware(message.selection),
                 }];
             case 'SAVE_HARDWARE_SELECTION':
-                await this.dataModel.saveHardwareSelection(message.selection);
-                return [];
+            case 'DATA_GET_HARDWARE_HISTORY':
+                if (message.type === 'SAVE_HARDWARE_SELECTION') {
+                    await this.dataModel.saveHardwareSelection(message.selection);
+                }
+                return [{ type: 'HARDWARE_HISTORY', requestId: message.requestId, history: await this.dataModel.getHardwareHistory() }];
             case 'GET_PLATFORM':
                 return [{ type: 'PLATFORM', requestId: message.requestId, data: { name: 'vscode' } }];
             case 'DATA_GET_DATAMANAGER_APPS': {

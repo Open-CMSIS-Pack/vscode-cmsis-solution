@@ -673,6 +673,11 @@
       },
       {
         "category": "CMSIS",
+        "command": "cmsis-csolution.clearTargetHistory",
+        "title": "Clear Target History"
+      },
+      {
+        "category": "CMSIS",
         "command": "cmsis-csolution.showWhatsNew",
         "title": "What's New"
       },
@@ -1553,96 +1558,109 @@
         "*.csolution.yml": "default"
       }
     },
-    "configuration": {
-      "title": "CMSIS Solution",
-      "properties": {
-        "cmsis-csolution.autoRefreshOnFileChange": {
-          "type": "boolean",
-          "default": true,
-          "description": "Automatically refresh build and RTE information when files used by the active solution change. When disabled, these file changes mark the solution as needing refresh. Use Refresh Build and RTE Information to refresh manually. Successful webview saves also perform refresh."
-        },
-        "cmsis-csolution.generateClangSetup": {
-          "type": "boolean",
-          "default": true,
-          "description": "Automatically generate for the active csolution context the required setup (.clangd file and .vscode/settings.json). For AC6 compiler include pre-defined macros in the .clangd file."
-        },
-        "cmsis-csolution.experimentalFeatures": {
-          "type": "boolean",
-          "default": false,
-          "description": "Enable experimental features"
-        },
-        "cmsis-csolution.exclude": {
-          "type": "string",
-          "markdownDescription": "Configure a [glob pattern](https://code.visualstudio.com/docs/editor/glob-patterns) for excluding files and folders in searches for csolution files."
-        },
-        "cmsis-csolution.outputDirectory": {
-          "type": "string",
-          "description": "Enter an output directory prefix for 'outdir' and 'tmpdir' and relocated build information files (experimental)."
-        },
-        "cmsis-csolution.useWebServices": {
-          "type": "boolean",
-          "default": true,
-          "description": "Use web services to obtain information about devices, boards, and examples. If enabled, information from the internet database and installed packs is used. If disabled, only information from installed packs is used."
-        },
-        "cmsis-csolution.downloadPacks": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "The CMSIS-Toolbox downloads required software packs using cpackget during setup and project build. This option enables the option ```--packs``` for [cbuild](https://open-cmsis-pack.github.io/cmsis-toolbox/build-tools/#cbuild-invocation)."
-        },
-        "cmsis-csolution.autoDebugLaunch": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Create or update `launch.json` and `tasks.json` with the Debug Adapter configuration of the CMSIS solution project. When disabled, the files `launch.json` and `tasks.json` are no longer modified. (Note: also available in Manage Solution Settings dialog)."
-        },
-        "cmsis-csolution.autoShowCMSISView": {
-          "type": "boolean",
-          "default": true,
-          "title": "Show CMSIS View",
-          "description": "Automatically shows the CMSIS view in the Side Bar when a CMSIS solution is loaded."
-        },
-        "cmsis-csolution.manageSolutionSingleEditor": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "When enabled, only one editor mode is kept open for the same `.csolution.yml`: opening the Manage Solution UI closes its text editor tab, and opening text mode closes the Manage Solution UI tab."
-        },
-        "cmsis-csolution.probe-id": {
-          "type": "string",
-          "default": "",
-          "markdownDescription": "Specify the unique identifier of a debug probe to connect on your host computer (typically its serial number). Leave empty to connect to the first debug probe that matches the specified type. Try using [Target Information](command:cmsis-csolution.cmsisTargetInfo) with your debug adapter connected."
-        },
-        "cmsis-csolution.environmentVariables": {
-          "type": "object",
-          "scope": "resource",
-          "additionalProperties": false,
-          "patternProperties": {
-            "^[a-zA-Z][a-zA-Z0-9_]*$": {
-              "type": "string"
-            }
+    "configuration": [
+      {
+        "title": "CMSIS Solution",
+        "properties": {
+          "cmsis-csolution.autoRefreshOnFileChange": {
+            "type": "boolean",
+            "default": true,
+            "description": "Automatically refresh build and RTE information when files used by the active solution change. When disabled, these file changes mark the solution as needing refresh. Use Refresh Build and RTE Information to refresh manually. Successful webview saves also perform refresh."
           },
-          "default": {},
-          "markdownDescription": "Specify additional environment variables to be set for build, run, and terminals. In multi-root workspaces, folder-level values apply to solutions in that folder."
-        },
-        "cmsis-csolution.buildOutputVerbosity": {
-          "type": "string",
-          "default": "normal",
-          "enum": [
-            "quiet",
-            "normal",
-            "build-commands",
-            "verbose",
-            "debug"
-          ],
-          "enumDescriptions": [
-            "Show only errors or fatal conditions",
-            "Include build steps and warnings",
-            "Show command invocations during build process",
-            "Include command-line invocation",
-            "Include internal process steps"
-          ],
-          "markdownDescription": "Control verbosity of the build and setup console messages in the Terminal view."
+          "cmsis-csolution.generateClangSetup": {
+            "type": "boolean",
+            "default": true,
+            "description": "Automatically generate for the active csolution context the required setup (.clangd file and .vscode/settings.json). For AC6 compiler include pre-defined macros in the .clangd file."
+          },
+          "cmsis-csolution.experimentalFeatures": {
+            "type": "boolean",
+            "default": false,
+            "description": "Enable experimental features"
+          },
+          "cmsis-csolution.exclude": {
+            "type": "string",
+            "markdownDescription": "Configure a [glob pattern](https://code.visualstudio.com/docs/editor/glob-patterns) for excluding files and folders in searches for csolution files."
+          },
+          "cmsis-csolution.outputDirectory": {
+            "type": "string",
+            "description": "Enter an output directory prefix for 'outdir' and 'tmpdir' and relocated build information files (experimental)."
+          },
+          "cmsis-csolution.useWebServices": {
+            "type": "boolean",
+            "default": true,
+            "description": "Use web services to obtain information about devices, boards, and examples. If enabled, information from the internet database and installed packs is used. If disabled, only information from installed packs is used."
+          },
+          "cmsis-csolution.downloadPacks": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "The CMSIS-Toolbox downloads required software packs using cpackget during setup and project build. This option enables the option ```--packs``` for [cbuild](https://open-cmsis-pack.github.io/cmsis-toolbox/build-tools/#cbuild-invocation)."
+          },
+          "cmsis-csolution.autoDebugLaunch": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Create or update `launch.json` and `tasks.json` with the Debug Adapter configuration of the CMSIS solution project. When disabled, the files `launch.json` and `tasks.json` are no longer modified. (Note: also available in Manage Solution Settings dialog)."
+          },
+          "cmsis-csolution.autoShowCMSISView": {
+            "type": "boolean",
+            "default": true,
+            "title": "Show CMSIS View",
+            "description": "Automatically shows the CMSIS view in the Side Bar when a CMSIS solution is loaded."
+          },
+          "cmsis-csolution.manageSolutionSingleEditor": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "When enabled, only one editor mode is kept open for the same `.csolution.yml`: opening the Manage Solution UI closes its text editor tab, and opening text mode closes the Manage Solution UI tab."
+          },
+          "cmsis-csolution.probe-id": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "Specify the unique identifier of a debug probe to connect on your host computer (typically its serial number). Leave empty to connect to the first debug probe that matches the specified type. Try using [Target Information](command:cmsis-csolution.cmsisTargetInfo) with your debug adapter connected."
+          },
+          "cmsis-csolution.environmentVariables": {
+            "type": "object",
+            "scope": "resource",
+            "additionalProperties": false,
+            "patternProperties": {
+              "^[a-zA-Z][a-zA-Z0-9_]*$": {
+                "type": "string"
+              }
+            },
+            "default": {},
+            "markdownDescription": "Specify additional environment variables to be set for build, run, and terminals. In multi-root workspaces, folder-level values apply to solutions in that folder."
+          },
+          "cmsis-csolution.buildOutputVerbosity": {
+            "type": "string",
+            "default": "normal",
+            "enum": [
+              "quiet",
+              "normal",
+              "build-commands",
+              "verbose",
+              "debug"
+            ],
+            "enumDescriptions": [
+              "Show only errors or fatal conditions",
+              "Include build steps and warnings",
+              "Show command invocations during build process",
+              "Include command-line invocation",
+              "Include internal process steps"
+            ],
+            "markdownDescription": "Control verbosity of the build and setup console messages in the Terminal view."
+          }
+        }
+      },
+      {
+        "title": "Target History",
+        "properties": {
+          "cmsis-csolution.useTargetHistory": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Remember and offer recently selected boards and devices in Create Solution.\n\n[Clear history](command:cmsis-csolution.clearTargetHistory)"
+          }
         }
       }
-    },
+    ],
     "yamlValidation": [
       {
         "fileMatch": [

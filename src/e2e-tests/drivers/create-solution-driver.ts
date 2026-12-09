@@ -63,10 +63,8 @@ export class CreateSolutionDriver {
         target: string,
     ): Promise<void> {
         const targetPattern = new RegExp(escapeRegExp(target), 'i');
-        const targetSelector = `#create-solution-${targetKind}-target`;
-
-        const browseLabel = targetKind === 'board' ? 'Browse for Board' : 'Browse for Device';
-        await frame.getByRole('button', { name: browseLabel }).click();
+        const targetField = frame.locator(`#create-solution-${targetKind}-target`);
+        await targetField.click();
 
         const hardwareDropdown = frame.locator(`#create-solution-${targetKind}-browser`);
         await expect(hardwareDropdown).toBeVisible({ timeout: DEFAULT_TIMEOUT_MS });
@@ -83,7 +81,7 @@ export class CreateSolutionDriver {
 
         await matchingItems.first().click();
         await hardwareDropdown.getByRole('button', { name: 'Select' }).click();
-        await expect(frame.locator(`${targetSelector} option:checked`)).toHaveText(targetPattern);
+        await expect(targetField).toHaveText(targetPattern);
     }
 
 
