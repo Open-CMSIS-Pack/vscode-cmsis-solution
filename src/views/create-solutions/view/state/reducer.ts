@@ -165,9 +165,10 @@ export const incomingMessageReducer = (state: CreateSolutionState, message: Mess
             return {
                 ...state,
                 hardwareLists: { type: 'loaded', result: { boards: message.data.boards, devices: message.data.devices } },
-                hardwareHistory: message.history ?? state.hardwareHistory,
                 servicesErrors: message.errors,
             };
+        case 'HARDWARE_HISTORY':
+            return { ...state, hardwareHistory: message.history };
         case 'HARDWARE_INFO':
             return {
                 ...state,

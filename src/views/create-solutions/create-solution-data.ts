@@ -43,6 +43,7 @@ export class CreateSolutionData {
         private readonly asWebviewUri: (uri: vscode.Uri) => string,
         private readonly dataManager: DataManager,
         private readonly getActiveTarget: () => { board?: string; device?: string } | undefined = () => undefined,
+        private readonly useTargetHistory: () => boolean = () => true,
     ) {
         this.targetTreeCache = new LazyPromise(() => this.generateTargetTree());
         this.deviceMap = new LazyPromise(() => this.dataManager.getAllDevices());
@@ -60,21 +61,32 @@ export class CreateSolutionData {
         this.boardMap.reset();
     }
 
-    public async getTargets(): Promise<{ data: HardwareLists; errors: string[]; history: HardwareHistory }> {
-        return { data: await this.targetTreeCache, errors: this.dataManager.errors, history: await this.getHardwareHistory() };
+    public async getTargets(): Promise<{ data: HardwareLists; errors: string[] }> {
+        return { data: await this.targetTreeCache, errors: this.dataManager.errors };
     }
 
-    private async getHardwareHistory(): Promise<HardwareHistory> {
+    public async getHardwareHistory(): Promise<HardwareHistory> {
         await this.pendingHardwareSave;
-        return this.context.globalState.get<HardwareHistory>(hardwareHistoryKey) ?? [];
+        return this.useTargetHistory() ? this.context.globalState.get<HardwareHistory>(hardwareHistoryKey) ?? [] : [];
     }
 
     public saveHardwareSelection(selection: HardwareKeys): Promise<void> {
-        const save = this.pendingHardwareSave.then(async () => {
+        if (!this.useTargetHistory()) {
+            return Promise.resolve();
+        }
+        return this.queueHistoryUpdate(() => {
             const state = this.context.globalState;
             const previous = state.get<HardwareHistory>(hardwareHistoryKey) ?? [];
-            await state.update(hardwareHistoryKey, rememberHardware(previous, selection));
+            return state.update(hardwareHistoryKey, rememberHardware(previous, selection));
         });
+    }
+
+    public clearHardwareHistory(): Promise<void> {
+        return this.queueHistoryUpdate(() => this.context.globalState.update(hardwareHistoryKey, undefined));
+    }
+
+    private queueHistoryUpdate(update: () => Thenable<void>): Promise<void> {
+        const save = this.pendingHardwareSave.then(update);
         this.pendingHardwareSave = save.catch(() => undefined);
         return save;
     }

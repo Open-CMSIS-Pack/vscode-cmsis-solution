@@ -77,7 +77,7 @@ describe('CreateSolutionData', () => {
         const reopenedView = new CreateSolutionData(contextMock, asWebviewUriMock, dataManagerMock);
         const connectedBoard = jest.fn().mockResolvedValue(board.name);
 
-        expect((await reopenedView.getTargets()).history).toEqual([
+        expect(await reopenedView.getHardwareHistory()).toEqual([
             { deviceKey: standalone.id.key },
             { boardKey: board.id.key, deviceKey: mounted.id.key },
         ]);
@@ -87,7 +87,7 @@ describe('CreateSolutionData', () => {
         expect(connectedBoard).not.toHaveBeenCalled();
     });
 
-    it('prefers the loaded target and resolves its configured mounted device', async () => {
+    it.each([true, false])('uses the loaded target and configured mounted device with history enabled = %s', async enabled => {
         const [testee, { contextMock, asWebviewUriMock, dataManagerMock }] = createTestee();
         const first = deviceDataFactory({ name: 'STM32H747XI', vendor: 'STMicroelectronics' });
         const second = deviceDataFactory({ name: 'STM32H757XI', vendor: 'STMicroelectronics' });
@@ -104,11 +104,42 @@ describe('CreateSolutionData', () => {
         const viewWithSolution = new CreateSolutionData(contextMock, asWebviewUriMock, dataManagerMock, () => ({
             board: 'STM32H757I-EVAL:Rev A',
             device: 'STM32H757XI:CM7',
-        }));
+        }), () => enabled);
         expect(await viewWithSolution.getHardwareDefaults(jest.fn())).toEqual({
             board: expect.objectContaining({ key: board.id.key }),
             device: expect.objectContaining({ key: second.id.key }),
         });
+    });
+
+    it('skips saved defaults and new entries while history is disabled, then restores the previous history', async () => {
+        const [enabled, { contextMock, asWebviewUriMock, dataManagerMock }] = createTestee();
+        const saved = deviceDataFactory({ name: 'ARMCM33' });
+        const connected = boardDataFactory({ name: 'Connected Board' });
+        dataManagerMock.getAllDevices.mockResolvedValue(new DataSet([saved]));
+        dataManagerMock.getAllBoards.mockResolvedValue(new DataSet([connected]));
+        await enabled.saveHardwareSelection({ deviceKey: saved.id.key });
+
+        const disabled = new CreateSolutionData(contextMock, asWebviewUriMock, dataManagerMock, undefined, () => false);
+        await disabled.saveHardwareSelection({ boardKey: connected.id.key });
+        expect(await disabled.getHardwareHistory()).toEqual([]);
+        expect(await disabled.getHardwareDefaults(async () => connected.name)).toEqual({
+            board: expect.objectContaining({ key: connected.id.key }),
+        });
+        expect(await enabled.getHardwareHistory()).toEqual([{ deviceKey: saved.id.key }]);
+        await disabled.clearHardwareHistory();
+        expect(await enabled.getHardwareHistory()).toEqual([]);
+    });
+
+    it('clears both kinds of hardware after pending saves and can record another selection', async () => {
+        const [data] = createTestee();
+        await Promise.all([
+            data.saveHardwareSelection({ deviceKey: 'ARMCM33' }),
+            data.saveHardwareSelection({ boardKey: 'Board', deviceKey: 'Mounted' }),
+            data.clearHardwareHistory(),
+        ]);
+        expect(await data.getHardwareHistory()).toEqual([]);
+        await data.saveHardwareSelection({ deviceKey: 'ARMCM55' });
+        expect(await data.getHardwareHistory()).toEqual([{ deviceKey: 'ARMCM55' }]);
     });
 
     describe('getImage', () => {

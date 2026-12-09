@@ -75,16 +75,17 @@ export const HardwareRow = (props: HardwareRowProps) => {
         }
     };
 
-    const openPicker = (kind: HardwareKind, selection: HardwareOption | undefined) => {
+    const openPicker = (kind: HardwareKind, empty = false) => {
         setPicker(kind);
         props.onOpen?.();
-        const search = selection ? labelForHardwareOption(selection) : '';
         if (kind === 'Board') {
-            dispatch({ type: 'SET_BOARD_TREE_VIEW_SEARCH', search });
-            dispatch({ type: 'SET_BOARD_PREVIEW', boardPreview: board });
+            const boardPreview = empty ? undefined : board;
+            dispatch({ type: 'SET_BOARD_TREE_VIEW_SEARCH', search: boardPreview ? labelForHardwareOption(boardPreview) : '' });
+            dispatch({ type: 'SET_BOARD_PREVIEW', boardPreview });
         } else {
-            dispatch({ type: 'SET_DEVICE_TREE_VIEW_SEARCH', search });
-            dispatch({ type: 'SET_DEVICE_PREVIEW', devicePreview: device });
+            const devicePreview = empty ? undefined : device;
+            dispatch({ type: 'SET_DEVICE_TREE_VIEW_SEARCH', search: devicePreview ? labelForHardwareOption(devicePreview) : '' });
+            dispatch({ type: 'SET_DEVICE_PREVIEW', devicePreview });
         }
     };
 
@@ -184,7 +185,7 @@ type HardwarePickerProps<T extends HardwareOption> = {
     loadingText?: string;
     dispatch: React.Dispatch<CreateSolutionAction>;
     expanded: boolean;
-    openPicker: (kind: HardwareKind, selection: T | undefined) => void;
+    openPicker: (kind: HardwareKind, empty?: boolean) => void;
     closePicker: (kind: HardwareKind) => void;
     onSelectRecent: (key: string) => void;
     onClear: () => void;
@@ -198,57 +199,62 @@ const HardwarePicker = <T extends HardwareOption>(props: HardwarePickerProps<T>)
     const browseLabel = `Browse for ${kind}`;
     const comboId = `create-solution-${target}-target`;
     const browserId = `create-solution-${target}-browser`;
+    const controls = React.useRef<HTMLDivElement>(null);
     const browseButton = React.useRef<HTMLButtonElement>(null);
-    const combo = React.useRef<HTMLSelectElement>(null);
     const catalogByKey = React.useMemo(() => new Map(catalog.map(option => [option.key, option])), [catalog]);
-    const options = recentKeys.map(key => key === selection?.key ? selection : catalogByKey.get(key));
-    if (selection && !recentKeys.includes(selection.key)) {
-        options.unshift(selection);
-    }
+    const options = recentKeys.map(key => catalogByKey.get(key)).filter(option => option !== undefined);
+    const selectLabel = `Select ${kind}`;
+    const historyLabel = `${kind} history`;
 
     const close = () => props.closePicker(kind);
     return (
         <>
             <label htmlFor={comboId}>{label}</label>
-            <div className="hardware-picker-controls">
-                <div className="hardware-combo">
-                    <select id={comboId} ref={combo} value={selection?.key ?? ''} disabled={disabled} aria-disabled={disabled}
-                        onChange={event => props.onSelectRecent(event.target.value)}>
-                        <option value="" disabled>{props.loadingText ?? `Select ${kind}`}</option>
-                        {options.map(option => option &&
-                            <option key={option.key} value={option.key}>{labelForHardwareOption(option)}</option>)}
-                    </select>
-                    <div className="hardware-combo-icons">
-                        {selection && <button
-                            type="button"
-                            className="hardware-clear-button codicon codicon-close"
-                            title={`Clear ${kind}`}
-                            aria-label={`Clear ${kind}`}
-                            disabled={disabled}
-                            onClick={() => {
-                                props.onClear();
-                                combo.current?.focus();
-                            }}
-                        />}
-                        <span className="codicon codicon-chevron-down" aria-hidden="true" />
-                    </div>
-                </div>
+            <div className="hardware-combo" ref={controls}>
                 <button
+                    id={comboId}
                     type="button"
-                    className="codicon codicon-ellipsis"
+                    className="hardware-browse-button"
                     ref={browseButton}
                     title={browseLabel}
-                    aria-label={browseLabel}
+                    aria-describedby={`${comboId}-value`}
                     aria-expanded={expanded}
                     aria-controls={expanded ? browserId : undefined}
                     disabled={disabled}
-                    onClick={() => expanded ? close() : props.openPicker(kind, selection)}
-                />
+                    onClick={() => expanded ? close() : props.openPicker(kind)}
+                ><span id={`${comboId}-value`}>{selection ? labelForHardwareOption(selection) : props.loadingText ?? selectLabel}</span></button>
+                {selection && <button
+                    type="button"
+                    className="hardware-clear-button codicon codicon-close"
+                    title={`Clear ${kind}`}
+                    aria-label={`Clear ${kind}`}
+                    disabled={disabled}
+                    onClick={() => {
+                        close();
+                        props.onClear();
+                        browseButton.current?.focus();
+                    }}
+                />}
+                {options.length > 0 && <div className="hardware-history">
+                    <span className="codicon codicon-chevron-down" aria-hidden="true" />
+                    <select aria-label={historyLabel} title={historyLabel} disabled={disabled} value="" onFocus={close} onChange={event => {
+                        if (event.target.value === 'browse') {
+                            props.openPicker(kind, true);
+                        } else {
+                            props.onSelectRecent(event.target.value);
+                            browseButton.current?.focus();
+                        }
+                    }}>
+                        <option hidden value="" />
+                        <option value="browse">{selectLabel}</option>
+                        {options.map(option => <option key={option.key} value={option.key}>{labelForHardwareOption(option)}</option>)}
+                    </select>
+                </div>}
             </div>
             <Dropdown
                 expanded={expanded}
                 dropdownClass="hardware-picker-dropdown"
-                triggerRef={browseButton}
+                triggerRef={controls}
                 onClose={close}
                 content={
                     <div id={browserId} className="searchtree-container" onKeyDown={event => {
@@ -276,7 +282,7 @@ const HardwarePicker = <T extends HardwareOption>(props: HardwarePickerProps<T>)
                                 dispatch={props.dispatch}
                                 onClick={() => {
                                     close();
-                                    combo.current?.focus();
+                                    browseButton.current?.focus();
                                 }}
                             />
                         </div>

@@ -15,6 +15,7 @@
  */
 
 import 'jest';
+import '@testing-library/jest-dom';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { simulateChangeEvent } from '../../../../__test__/dom-events';
@@ -92,7 +93,7 @@ describe('CreateSolution', () => {
     const fillOutFormFields = async () => {
         const elements = getElements();
 
-        await openDropdown(container.querySelector('button[aria-label="Browse for Board"]') as HTMLButtonElement);
+        await openDropdown(elements.boardDropdown);
         await selectFirstTarget();
         await confirmTargetSelection();
 
@@ -187,8 +188,8 @@ describe('CreateSolution', () => {
         expect(elements.createBtn.disabled).toBe(true);
         expect(elements.cancelBtn.disabled).toBeFalsy();
         expect(elements.fInput.disabled).toBeFalsy();
-        expect(elements.boardDropdown.getAttribute('aria-disabled')).toBe('false');
-        expect(elements.deviceDropdown.getAttribute('aria-disabled')).toBe('false');
+        expect(elements.boardDropdown).toBeEnabled();
+        expect(elements.deviceDropdown).toBeEnabled();
         expect(elements.gitCheckbox.disabled).toBeFalsy();
     });
 
@@ -241,8 +242,8 @@ describe('CreateSolution', () => {
             expect(elements.createBtn.disabled).toBe(true);
             expect(elements.cancelBtn.disabled).toBe(true);
             expect(elements.fInput.disabled).toBe(true);
-            expect(elements.boardDropdown.getAttribute('aria-disabled')).toBe('true');
-            expect(elements.deviceDropdown.getAttribute('aria-disabled')).toBe('true');
+            expect(elements.boardDropdown).toBeDisabled();
+            expect(elements.deviceDropdown).toBeDisabled();
             expect(elements.gitCheckbox.disabled).toBe(true);
         });
     });
@@ -305,7 +306,7 @@ describe('CreateSolution', () => {
         expect(getElements().createBtn.disabled).toBe(true);
     });
 
-    it('shows the default board in the history combo', async () => {
+    it('shows the default board on the browse button without history', async () => {
         const connectedBoard = targetDataWindowMessage.data.boards[0].items[1].value;
         listener.mockImplementation(async (message: OutgoingMessage) => {
             if (message.type === 'WEBVIEW_CLOSE') {
@@ -323,7 +324,7 @@ describe('CreateSolution', () => {
 
         await renderCreateSolution();
 
-        expect((getElements().boardDropdown as HTMLSelectElement).selectedOptions[0]?.text).toBe(
+        expect(getElements().boardDropdown.textContent).toBe(
             `${connectedBoard.id.name} (${connectedBoard.id.revision})`,
         );
     });

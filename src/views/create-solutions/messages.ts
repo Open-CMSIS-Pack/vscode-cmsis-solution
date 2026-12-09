@@ -53,6 +53,7 @@ export type RequestMessage
   = Request<'NEW_SOLUTION'> & CreateSolutionSubmission
   | Request<'CHECK_SOLUTION_DOES_NOT_EXIST'> & { solutionLocation: string; solutionFolder: string }
   | Request<'DATA_GET_TARGETS'>
+  | Request<'DATA_GET_HARDWARE_HISTORY'>
   | Request<'OPEN_FILE_PICKER'> & { solutionLocation?: string }
   | Request<'DATA_GET_DEFAULT_LOCATION'>
   | Request<'DATA_GET_BOARD_INFO'> & { boardKey: string }
@@ -89,7 +90,9 @@ export type Platform = 'ksc' | 'vscode';
 export type IncomingMessage
   = | { type: 'REQUEST_SUCCESSFUL'; requestType: RequestMessage['type']; requestId: RequestId }
   | { type: 'REQUEST_FAILED'; requestType: RequestMessage['type']; requestId: RequestId; errorMessage?: string; solutionConflict?: SolutionDirectoryConflict }
-  | { type: 'TARGET_DATA'; requestId: RequestId; data: HardwareLists; errors: string[]; history?: HardwareHistory }
+  | { type: 'TARGET_DATA'; requestId: RequestId; data: HardwareLists; errors: string[] }
+  | { type: 'HARDWARE_HISTORY'; requestId: RequestId; history: HardwareHistory }
+  | { type: 'REFRESH_HARDWARE_HISTORY' }
   | { type: 'REFRESH_HARDWARE'; resetSelection: boolean }
   | { type: 'SOLUTION_LOCATION'; requestId: RequestId; data: { path: string } }
   | { type: 'HARDWARE_INFO'; requestId: RequestId; data: HardwareInfo }
