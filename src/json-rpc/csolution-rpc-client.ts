@@ -9,7 +9,7 @@ import * as manifest from '../manifest';
 import { ChildProcess, spawn } from 'node:child_process';
 import { MessageConnection } from 'vscode-jsonrpc';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node';
-import { RpcMethods, RpcInterface, GetVersionResult, GetPacksInfoParams, PacksInfo } from './interface/rpc-interface';
+import { RpcMethods, RpcInterface, GetVersionResult, GetPacksInfoParams, LoadSolutionParams, PacksInfo, SuccessResult } from './interface/rpc-interface';
 import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
 import { Optional } from '@open-cmsis-pack/cmsis-common/type-helper';
 import { debounce } from 'lodash';
@@ -86,6 +86,20 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
     }
 
     public async getPacksInfo(args: GetPacksInfoParams): Promise<PacksInfo> {
+        const result = await this.waitForPacks();
+        if (!result.success) {
+            throw new Error(result.message ?? 'Unable to initialize pack catalog');
+        }
+        return super.getPacksInfo(args);
+    }
+
+    public async loadSolution(args: LoadSolutionParams): Promise<SuccessResult> {
+        // Loading packs clears the daemon's current solution.
+        const result = await this.waitForPacks();
+        return result.success ? super.loadSolution(args) : result;
+    }
+
+    private async waitForPacks(): Promise<SuccessResult> {
         if (this.packsFailed) {
             this.loadPacks();
         }
@@ -94,10 +108,7 @@ class CsolutionServiceImpl extends RpcMethods implements CsolutionService {
             try {
                 const result = await ready;
                 if (ready === this.packsReady) {
-                    if (!result.success) {
-                        throw new Error(result.message ?? 'Unable to initialize pack catalog');
-                    }
-                    return super.getPacksInfo(args);
+                    return result;
                 }
             } catch (error) {
                 if (ready === this.packsReady) {

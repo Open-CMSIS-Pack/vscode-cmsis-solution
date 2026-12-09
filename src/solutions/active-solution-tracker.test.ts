@@ -117,13 +117,18 @@ describe('ActiveSolutionTracker', () => {
         jest.spyOn(CmsisSettingsJsonFile.prototype, 'get').mockReturnValue(activeSolution as never);
     };
 
-    it('searches for solution files on activation', async () => {
-        activeSolutionTracker.activate(context as unknown as vscode.ExtensionContext);
-        await waitForCondition(
-            async () => workspaceFoldersProvider.findFiles.mock.calls.length > 0,
-            'solution file search to complete',
-            200,
-        );
+    it('searches immediately on activation, including any pending file watcher refresh', async () => {
+        jest.useFakeTimers();
+        try {
+            context.extension.activate.mockResolvedValue(undefined);
+            const activation = activeSolutionTracker.activate(context as unknown as vscode.ExtensionContext);
+            fileWatcherProvider.mockFireEvent(ActiveSolutionTrackerImpl.GLOB_PATTERN, SOLUTION_URI_FOO.fsPath, 'create');
+            await activation;
+            expect(workspaceFoldersProvider.findFiles).toHaveBeenCalledTimes(1);
+            jest.runOnlyPendingTimers();
+        } finally {
+            jest.useRealTimers();
+        }
         expect(workspaceFoldersProvider.findFiles).toHaveBeenCalledTimes(1);
         expect(workspaceFoldersProvider.findFiles).toHaveBeenCalledWith(
             expect.objectContaining({ pattern: ActiveSolutionTrackerImpl.GLOB_PATTERN }),
