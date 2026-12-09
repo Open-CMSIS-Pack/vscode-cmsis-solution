@@ -210,10 +210,11 @@ class PythonEnvironmentExtensionWrapper {
     }
 
     private async activatePythonEnvApi() {
-        const pythonEnvsExtension = vscode.extensions.getExtension('ms-python.vscode-python-envs');
-        if (pythonEnvsExtension?.isActive) {
+        const pythonEnvsExtension = vscode.extensions.getExtension<PythonEnvironmentApi | undefined>('ms-python.vscode-python-envs');
+        const pyenvApi = pythonEnvsExtension?.isActive ? pythonEnvsExtension.exports : undefined;
+        if (pyenvApi) {
             if (!this.pyenvApi) {
-                this.pyenvApi = pythonEnvsExtension.exports as PythonEnvironmentApi;
+                this.pyenvApi = pyenvApi;
                 this.disposables.push(
                     this.pyenvApi.onDidChangeEnvironment(() => this.activatePythonEnv()),
                     this.pyenvApi.onDidChangeEnvironmentVariables(() => this.activatePythonEnv()),
