@@ -146,8 +146,11 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
 
         this.configurationProvider.onChangeConfiguration(this.debouncedRefresh.bind(this), manifest.CONFIG_EXCLUDE);
 
-        // No await here to avoid unnecessarily slowing extension start
-        context.extension.activate().then(() => this.debouncedRefresh());
+        // Discover the active solution as soon as all extension listeners are registered.
+        void context.extension.activate().then(() => {
+            this.debouncedRefresh.cancel();
+            return this.refresh();
+        });
     }
 
     private handleFileDeleted(fsPath: string) {
