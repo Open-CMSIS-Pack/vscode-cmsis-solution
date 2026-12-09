@@ -350,6 +350,15 @@ describe('EnvironmentManager', () => {
     afterEach(() => setPackRootEnvironment(() => process.env));
 
     describe('activate', () => {
+        it('activates when the active Python Environments extension exports no API', async () => {
+            jest.mocked(vscode.extensions.getExtension).mockReturnValueOnce({
+                isActive: true,
+                exports: undefined,
+            } as vscode.Extension<undefined>);
+
+            await expect(environmentManager.activate(mockContext)).resolves.toBeUndefined();
+        });
+
         it('provides the current augmented pack root until disposed', async () => {
             let packRoot = '/configured/packs';
             mockEnvironmentVariableCollection.forEach.mockImplementation(callback => callback('CMSIS_PACK_ROOT', {
