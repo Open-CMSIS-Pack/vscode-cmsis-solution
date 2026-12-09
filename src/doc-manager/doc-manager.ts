@@ -236,7 +236,12 @@ class DocManagerImpl implements DocManager {
             throw new DocumentFailure('unknown', 'A document parent and source are required.');
         }
         const web = !!getWebLocationType(source);
-        const name = web ? source : path.resolve(expandRootVars(source.startsWith('file://') ? fileURLToPath(source) : source));
+        let name: string;
+        try {
+            name = web ? source : path.resolve(expandRootVars(source.startsWith('file://') ? fileURLToPath(source) : source));
+        } catch (error) {
+            throw new DocumentFailure('unknown', error instanceof Error ? error.message : String(error));
+        }
         const key = documentKey(parentId, tag, name);
         return this.update(async () => {
             let doc: IDocRef;
