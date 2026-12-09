@@ -82,7 +82,7 @@ export class ArmDocs {
         return this.catalog?.docs ?? [];
     }
 
-    getDockIDs(core: string): string[] {
+    getDocumentIds(core: string): string[] {
         const catalog = this.catalog;
         if (!catalog) {
             return [];

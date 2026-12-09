@@ -21,6 +21,14 @@ import { SolutionManager } from '../../../solutions/solution-manager';
 import { CommandsProvider } from '../../../vscode-api/commands-provider';
 import { COutlineItem } from '../tree-structure/solution-outline-item';
 import { getDocParentId } from '../../../doc-manager/docs-yaml-file';
+import { documentKey, documentParent, DocumentFailure } from '../../../doc-manager/document-info';
+
+export async function pickDocument(title: string, extensions = ['md', 'pdf'], window: Pick<typeof vscode.window, 'showOpenDialog'> = vscode.window): Promise<string | undefined> {
+    const selected = await window.showOpenDialog({
+        title, canSelectFiles: true, canSelectFolders: false, canSelectMany: false, filters: { Documents: extensions },
+    });
+    return selected?.[0]?.scheme === 'file' ? selected[0].fsPath : undefined;
+}
 
 export class DocumentCommand {
     public static readonly addCommandId = `${PACKAGE_NAME}.addDocument`;
@@ -36,12 +44,22 @@ export class DocumentCommand {
     ) { }
 
     public async activate(context: Pick<vscode.ExtensionContext, 'subscriptions'>): Promise<void> {
+        const register = (id: string, action: (node?: COutlineItem) => Promise<void>) =>
+            this.commandsProvider.registerCommand(id, async (node?: COutlineItem) => {
+                try {
+                    await action.call(this, node);
+                } catch (error) {
+                    if (!(error instanceof DocumentFailure && error.error.kind === 'cancelled')) {
+                        await this.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+                    }
+                }
+            });
         context.subscriptions.push(
-            this.commandsProvider.registerCommand(DocumentCommand.addCommandId, this.addDocument, this),
-            this.commandsProvider.registerCommand(DocumentCommand.downloadCommandId, this.downloadDocument, this),
-            this.commandsProvider.registerCommand(DocumentCommand.importCommandId, this.importDocument, this),
-            this.commandsProvider.registerCommand(DocumentCommand.removeLocalCopyCommandId, this.removeLocalCopy, this),
-            this.commandsProvider.registerCommand(DocumentCommand.removeCommandId, this.removeDocument, this),
+            register(DocumentCommand.addCommandId, this.addDocument),
+            register(DocumentCommand.downloadCommandId, this.downloadDocument),
+            register(DocumentCommand.importCommandId, this.importDocument),
+            register(DocumentCommand.removeLocalCopyCommandId, this.removeLocalCopy),
+            register(DocumentCommand.removeCommandId, this.removeDocument),
         );
     }
 
@@ -64,7 +82,7 @@ export class DocumentCommand {
     }
 
     private async addDocument(node?: COutlineItem): Promise<void> {
-        const localPath = await this.pickDocument('Add Document');
+        const localPath = await pickDocument('Add Document', undefined, this.window);
         if (!localPath) {
             return;
         }
@@ -74,36 +92,25 @@ export class DocumentCommand {
             await this.window.showWarningMessage('Select a board or device, or activate a target type with board or device hardware.');
             return;
         }
-        const doc = await manager.addUserBook(
-            target.parentId, target.parentTag, localPath, path.basename(localPath),
-            undefined, existingPaths => this.confirmReplacement(
-                'The destination file already exists. Overwrite it?', 'Overwrite', existingPaths.join('\n'),
-            ),
-        );
-        if (doc === undefined) {
-            await this.window.showErrorMessage('Failed to add the document.');
-        }
+        await manager.addDocument(documentParent(target.parentId, target.parentTag), localPath, { title: path.basename(localPath) },
+            paths => this.confirmReplacement('The destination file already exists. Overwrite it?', 'Overwrite', paths.join('\n')));
     }
 
     private async downloadDocument(node?: COutlineItem): Promise<void> {
-        const target = this.canTransfer(node) ? this.getTarget(node) : undefined;
+        const target = node?.getFeatures().split(';').includes('webDoc') && node.getAttribute('docLocationType') === 'W' ? this.getTarget(node) : undefined;
         const name = node?.getAttribute('docName');
         if (!target || !name) {
             return;
         }
         const manager = this.solutionManager.getDocManager();
-        await manager.downloadDocument(target.parentId, target.parentTag, name, existingPaths => this.confirmReplacement(
+        await manager.downloadDocument(documentKey(target.parentId, target.parentTag, name), {}, existingPaths => this.confirmReplacement(
             'The download destination already exists. Overwrite it?', 'Overwrite', existingPaths.join('\n'),
         ));
     }
 
-    private canTransfer(node?: COutlineItem): boolean {
-        const features = node?.getFeatures().split(';') ?? [];
-        return features.includes('webDoc') && !features.includes('userDoc') && node?.getAttribute('docLocationType') === 'W';
-    }
-
     private async importDocument(node?: COutlineItem): Promise<void> {
-        if (!this.canTransfer(node)) {
+        const features = node?.getFeatures().split(';') ?? [];
+        if (!features.includes('webDoc') && !features.includes('webLink')) {
             return;
         }
         const manager = this.solutionManager.getDocManager();
@@ -113,30 +120,27 @@ export class DocumentCommand {
             return;
         }
         const doc = manager.file.getDoc(name, target.parentId, target.parentTag);
-        if (!doc || doc.locationType !== 'W' || doc.mode === 'user') {
+        if (!doc?.isWeb()) {
             return;
         }
-        const extensions = [(doc.format || path.extname(doc.getDestinationPath()).slice(1)).toLowerCase()];
-        const localPath = await this.pickDocument('Import', extensions);
+        const extensions = doc.isWebDoc() ? [(doc.format || path.extname(doc.getDestinationPath()).slice(1)).toLowerCase()] : undefined;
+        const localPath = await pickDocument('Import', extensions, this.window);
         if (!localPath) {
             return;
         }
-        const result = await manager.importDocument(target.parentId, target.parentTag, name, localPath, existingPaths => this.confirmReplacement(
+        await manager.importDocument(documentKey(target.parentId, target.parentTag, name), localPath, {}, existingPaths => this.confirmReplacement(
             'The destination file already exists. Overwrite it?', 'Overwrite', existingPaths.join('\n'),
         ));
-        if (result === false) {
-            await this.window.showErrorMessage('Failed to import the document.');
-        }
     }
 
     private async removeLocalCopy(node?: COutlineItem): Promise<void> {
-        const target = this.canTransfer(node) && node?.getFeatures().split(';').includes('localCopy') ? this.getTarget(node) : undefined;
+        const target = node?.getFeatures().split(';').includes('localCopy') ? this.getTarget(node) : undefined;
         const name = node?.getAttribute('docName');
         if (!target || !name) {
             return;
         }
         const manager = this.solutionManager.getDocManager();
-        if (!await manager.removeLocalCopy(target.parentId, target.parentTag, name)) {
+        if (!await manager.removeLocalCopy(documentKey(target.parentId, target.parentTag, name))) {
             await this.window.showErrorMessage('Failed to remove the local copy.');
         }
     }
@@ -148,7 +152,7 @@ export class DocumentCommand {
         if (!target || !name) {
             return;
         }
-        if (!await manager.removeDocument(target.parentId, target.parentTag, name)) {
+        if (!await manager.removeDocument(documentKey(target.parentId, target.parentTag, name))) {
             await this.window.showErrorMessage('Failed to remove the document.');
         }
     }
@@ -157,17 +161,4 @@ export class DocumentCommand {
         return await this.window.showWarningMessage(message, { modal: true, detail }, action) === action;
     }
 
-    private async pickDocument(title: string, extensions = ['md', 'pdf']): Promise<string | undefined> {
-        const selected = await this.window.showOpenDialog({
-            title,
-            canSelectFiles: true,
-            canSelectFolders: false,
-            canSelectMany: false,
-            filters: { Documents: extensions },
-        });
-        if (!selected?.length || selected[0].scheme !== 'file') {
-            return;
-        }
-        return selected[0].fsPath;
-    }
 }

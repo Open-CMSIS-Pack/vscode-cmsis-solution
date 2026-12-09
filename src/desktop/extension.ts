@@ -17,7 +17,7 @@
 import type { EnvironmentManagerApiV1, EnvironmentManagerExtension } from '@arm-software/vscode-environment-manager';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
-import { ExtensionContext, window, workspace } from 'vscode';
+import { ExtensionContext, RelativePattern, window, workspace } from 'vscode';
 import { CsolutionExtension } from '../../api/csolution';
 import { CsolutionExtensionImpl } from '../api/csolution-extension';
 import { DataManager } from '../data-manager/data-manager';
@@ -109,10 +109,8 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
     console.log(`Activating extension ${manifest.PACKAGE_NAME}`);
 
     TextFile.setErrorReporter(vscodeUtils.showErrorMessage);
-    DocManager.setErrorReporter(vscodeUtils.showErrorMessage);
     context.subscriptions.push({ dispose: () => {
         TextFile.setErrorReporter();
-        DocManager.setErrorReporter();
     } });
 
     const docManager = new DocManager(path.join(context.extensionPath, 'dist', 'arm-docs.json'));
@@ -304,7 +302,12 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
 
     await envManager.activate(context);
     context.subscriptions.push(docManager);
-    await docManager.initialize(path.join(homedir(), '.cmsis'));
+    const docsDirectory = path.join(homedir(), '.cmsis');
+    await docManager.initialize(docsDirectory);
+    const refreshDocuments = (changedPath: string) => void docManager.refreshDocuments(changedPath).catch(console.error);
+    context.subscriptions.push(fileWatcherProvider.watchFiles(new RelativePattern(docsDirectory, '{docs.yml,docs/**/*}'), {
+        onCreate: refreshDocuments, onChange: refreshDocuments, onDelete: refreshDocuments,
+    }));
 
     const activations = [
         eventHub.activate(context),

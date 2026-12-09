@@ -39,6 +39,39 @@ V3 is available through `getApi(3)`. It retains `getBoards`, `getDevices`,
 `getDraftProjects`, `createNewSolution`, and `build` with their V2 behavior.
 V2 is unchanged; the additional methods below are available only in V3.
 
+### Target documents
+
+`getDocuments()` reads the active target's device, board and core documentation from the
+inventory. It returns an empty list when no solution is loaded. Supply `{ device, board, cores }`
+to query explicitly using the full hardware names. Each result carries its `parent` and
+`name` and can be passed directly to the other document methods.
+
+```typescript
+const manual = await api.addDocument({ device: 'NXP::LPC4300' }, pdfUrl, { format: 'pdf' });
+const copy = await api.downloadDocument(manual);
+const localPath = copy.path;
+```
+
+`addDocument` registers a URL or copies a local file. Re-adding an entry makes it a user
+document and updates the supplied metadata. Use `format: 'pdf'` for a direct PDF URL
+without a filename extension. User-added Arm documentation under `{ common: 'arm-docs' }`
+appears for all targets. A download reuses the local copy by default. Pass `overwrite: true`
+to refresh it. The initiating caller can set `timeoutMs`, `maxBytes`, and `onProgress`.
+
+For a manual behind a login, register its landing page and call
+`await api.requestDocument(manual, { reason: 'Read the register map' })`. The user can
+open the page and select the downloaded file. The promise returns the document with its
+local path. Dismissing the prompt rejects with `error.kind === 'cancelled'` and leaves
+the request visible in the CMSIS view. `clearDocumentRequest` clears the mark.
+`importDocument(manual, localPath)` associates an existing file with the same URL.
+Omitting the path opens the file picker.
+
+`removeLocalCopy` deletes the managed copy and its derived files and retains the reference.
+`removeDocument` deletes a user entry and its managed folder. Subscribe to
+`onDidChangeDocuments` for inventory and copy updates. An event without `documents`
+indicates a full refresh. `onDidChangeActiveTarget` signals when to query the active
+target again.
+
 ### Start a debugger
 
 `await api.loadAndDebug()` starts the active launch configuration. `await api.attachDebugger()`

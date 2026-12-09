@@ -254,6 +254,7 @@ class FileSystemError extends Error {
 }
 
 export const env = {
+    openExternal: jest.fn(),
     clipboard: {
         writeText: jest.fn()
     }

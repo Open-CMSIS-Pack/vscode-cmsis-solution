@@ -110,12 +110,19 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
                 tooltip.push(`From pack: \`${packId}\``);
             }
         }
+        if (doc.requested) {
+            tooltip.push(`Requested: ${doc.requested.reason}`);
+            hardwareItem.setAttribute('description', 'Document requested');
+        }
         if (doc.error) {
             tooltip.push(`Error: ${doc.error}`);
         }
 
         const bookItem = hardwareItem.createChild('book');
         bookItem.setAttribute('label', title);
+        if (doc.requested) {
+            bookItem.setAttribute('description', 'Requested');
+        }
         bookItem.setAttribute('expandable', '0');
         bookItem.setAttribute('resourcePath', filePath);
         bookItem.setAttribute('docPath', filePath);
@@ -129,6 +136,9 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         bookItem.addFeature('docFile');
         if (locationType === 'W') {
             bookItem.addFeature('webDoc');
+            if (doc.isPdf()) {
+                bookItem.addFeature('pdfDoc');
+            }
         } else if (locationType === 'H') {
             bookItem.addFeature('webLink');
         }

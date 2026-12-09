@@ -1340,17 +1340,17 @@
         },
         {
           "command": "cmsis-csolution.downloadDocument",
-          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)webDoc(;|$)/ && !(viewItem =~ /(^|;)userDoc(;|$)/)",
+          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)pdfDoc(;|$)/",
           "group": "contextMenu"
         },
         {
           "command": "cmsis-csolution.importDocument",
-          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)webDoc(;|$)/ && !(viewItem =~ /(^|;)userDoc(;|$)/)",
+          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)(webDoc|webLink)(;|$)/",
           "group": "contextMenu"
         },
         {
           "command": "cmsis-csolution.removeLocalCopy",
-          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)webDoc(;|$)/ && viewItem =~ /(^|;)localCopy(;|$)/ && !(viewItem =~ /(^|;)userDoc(;|$)/)",
+          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)localCopy(;|$)/",
           "group": "contextMenu"
         },
         {

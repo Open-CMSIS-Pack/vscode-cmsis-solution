@@ -20,6 +20,25 @@ import type * as vscode from 'vscode';
 /** API V3 retains the existing V2 operations, with build and managed pyOCD result capture. */
 export interface CsolutionApiV3 extends CsolutionApiV2 {
     dispose(): void;
+    /** Read device, board and common Arm documents. Omit target for the loaded active target. */
+    getDocuments(target?: CsolutionApiV3.DocumentTarget): Promise<CsolutionApiV3.DocumentInfo[]>;
+    /** Register a URL or copy a local file. An explicit add takes ownership of an existing entry. */
+    addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions): Promise<CsolutionApiV3.DocumentInfo>;
+    /** Download a PDF, reusing an existing copy unless overwrite is set. Concurrent calls share the transfer. */
+    downloadDocument(document: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions): Promise<CsolutionApiV3.DocumentInfo>;
+    /** Ask the user to obtain the document. Resolves with the imported copy. Dismissal rejects with cancelled. */
+    requestDocument(document: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest): Promise<CsolutionApiV3.DocumentInfo>;
+    /** Associate a local file with a URL. Omit localPath to select the file interactively. */
+    importDocument(document: CsolutionApiV3.DocumentKey, localPath?: string, options?: { overwrite?: boolean }): Promise<CsolutionApiV3.DocumentInfo>;
+    /** Remove the managed copy and derived files. Returns false if there is no managed copy. */
+    removeLocalCopy(document: CsolutionApiV3.DocumentKey): Promise<boolean>;
+    /** Remove a user entry and its managed folder. Returns false for missing and catalog entries. */
+    removeDocument(document: CsolutionApiV3.DocumentKey): Promise<boolean>;
+    /** Clear the pending request, retaining the document. */
+    clearDocumentRequest(document: CsolutionApiV3.DocumentKey): Promise<void>;
+    readonly onDidChangeDocuments: vscode.Event<CsolutionApiV3.DocumentsChangeEvent>;
+    /** Signals that the active solution's device, board or cores may have changed. */
+    readonly onDidChangeActiveTarget: vscode.Event<void>;
     /** Load the program and start debugging with the active launch configuration. Resolves to true when VS Code starts the session, or false if it cannot start. */
     loadAndDebug(): Promise<boolean>;
     /** Connect the debugger to an existing target using the active attach configuration. Resolves to true when VS Code starts the attach session, or false if it cannot attach. */
@@ -86,6 +105,42 @@ export interface CsolutionApiV3 extends CsolutionApiV2 {
 }
 
 export namespace CsolutionApiV3 {
+    export interface DocumentTarget { device?: string; board?: string; cores?: string[] }
+    export type DocumentParent = { device: string } | { board: string } | { common: 'arm-docs' };
+    export interface DocumentKey { parent: DocumentParent; name: string }
+    export interface AddDocumentOptions { title?: string; category?: string; format?: 'pdf'; overwrite?: boolean }
+    export interface DownloadOptions {
+        overwrite?: boolean;
+        /** Milliseconds for the complete transfer, including Arm metadata lookup. Defaults to 120000. */
+        timeoutMs?: number;
+        /** Maximum PDF size in bytes. Omit for unlimited size. */
+        maxBytes?: number;
+        onProgress?: (bytes: number, total?: number) => void;
+    }
+    export interface DocumentError {
+        kind: 'login-required' | 'not-pdf' | 'html' | 'http' | 'network' | 'blocked' | 'too-large' | 'timeout' | 'cancelled' | 'missing-file' | 'exists' | 'unknown';
+        detail?: string;
+        url?: string;
+        at?: string;
+    }
+    export interface DocumentFailure extends Error { readonly error: DocumentError }
+    export interface DocumentRequest { by?: 'agent' | 'user'; reason: string; error?: DocumentError }
+    export interface DocumentInfo extends DocumentKey {
+        title: string;
+        category?: string;
+        location: 'pack' | 'web' | 'link' | 'local';
+        user: boolean;
+        /** Absolute path of the existing local file, suitable for reading. */
+        path?: string;
+        /** Managed directory for the document and its derived files. */
+        folder?: string;
+        arm?: { id: string; version: string; resolvedVersion?: string; versionLabel?: string };
+        requested?: { by: 'agent' | 'user'; reason: string; at: string };
+        error?: DocumentError;
+    }
+    /** Omitted keys indicate that consumers should refresh the entire list. */
+    export interface DocumentsChangeEvent { documents?: DocumentKey[] }
+
     export interface TaskResult {
         /** The exit code of pyOCD. The value is 130 for a stopped task; undefined if unavailable before capture starts. */
         exitCode?: number;
