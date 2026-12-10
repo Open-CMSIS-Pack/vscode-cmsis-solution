@@ -13,5 +13,7 @@
   "info-circle": 60011,
   "info-full-circle": 60012,
   "update-arrow": 60013,
-  "version-history": 60014
+  "version-history": 60014,
+  "refresh-normal": 60015,
+  "refresh-dirty": 60016
 }

@@ -284,6 +284,20 @@
           "fontCharacter": "\\ea6a"
         }
       },
+      "csolution-refresh-normal": {
+        "description": "Refresh build and RTE information",
+        "default": {
+          "fontPath": "dist/codicon.ttf",
+          "fontCharacter": "\\ea6f"
+        }
+      },
+      "csolution-refresh-dirty": {
+        "description": "Manual refresh required",
+        "default": {
+          "fontPath": "dist/codicon.ttf",
+          "fontCharacter": "\\ea70"
+        }
+      },
       "csolution-build": {
         "description": "build",
         "default": {
@@ -497,10 +511,7 @@
         "category": "CMSIS",
         "command": "cmsis-csolution.refresh",
         "title": "Refresh Build and RTE Information",
-        "icon": {
-          "light": "./media/refresh-normal.svg",
-          "dark": "./media/refresh-normal-dark.svg"
-        }
+        "icon": "$(csolution-refresh-normal)"
       },
       {
         "category": "CMSIS",
@@ -511,10 +522,7 @@
         "category": "CMSIS",
         "command": "cmsis-csolution.refreshDirty",
         "title": "Refresh Build and RTE Information  (Refresh Required)",
-        "icon": {
-          "light": "./media/refresh-dirty.svg",
-          "dark": "./media/refresh-dirty-dark.svg"
-        }
+        "icon": "$(csolution-refresh-dirty)"
       },
       {
         "category": "CMSIS",
