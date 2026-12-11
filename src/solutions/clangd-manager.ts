@@ -18,6 +18,7 @@ import * as path from 'path';
 import * as manifest from '../manifest';
 import * as vscode from 'vscode';
 import { ExtensionContext, FileSystemError } from 'vscode';
+import { Mutex } from 'async-mutex';
 import { CONFIG_CLANGD_EXTNAME, CONFIG_CLANGD_GENERATE_SETUP, CONFIG_CLANGD_ARGUMENTS } from '../manifest';
 import { ConfigurationProvider } from '../vscode-api/configuration-provider';
 import { URI } from 'vscode-uri';
@@ -30,7 +31,16 @@ import { CompileCommandsParser } from './intellisense/compile-commands-parser';
 import { CommandsProvider } from '../vscode-api/commands-provider';
 import { COutlineItem } from '../views/solution-outline/tree-structure/solution-outline-item';
 import { CompileFlags } from '@eclipse-cdt-cloud/clangd-contexts';
+import { stripVersion } from '@open-cmsis-pack/cmsis-common/string-utils';
+import { pathsEqual } from '../utils/path-utils';
+import type { CSolution } from './csolution';
 import { ContextDescriptor } from './descriptors/descriptors';
+import type { CsolutionApiV3 } from '../../api/csolution-api-v3';
+
+const COMPILER_REMOVE_FLAGS: Readonly<Record<string, readonly string[]>> = {
+    AC6: ['-ffp-mode=full'],
+    GCC: ['-masm-syntax-unified', '-mapcs', '-mfpu=auto'],
+};
 
 export interface CompileFlags2 extends CompileFlags {
     Compiler?: string;
@@ -64,6 +74,7 @@ export class ClangdManager {
 
     private readonly debouncedUpdateClangdConfig;
     private readonly restartClangd;
+    private readonly configMutex = new Mutex();
     private _globalContext: ContextDescriptor | undefined;
     private context: ExtensionContext | undefined;
 
@@ -82,7 +93,10 @@ export class ClangdManager {
 
     public async activate(context: ExtensionContext): Promise<void> {
         this.context = context;
-        this.solutionManager.onUpdatedCompileCommands(this.updateGlobalContext, this, context.subscriptions);
+        this.solutionManager.onUpdatedCompileCommands(() => {
+            this.updateGlobalContext();
+            this.debouncedUpdateClangdConfig();
+        }, this, context.subscriptions);
         this.configurationProvider.onChangeConfiguration(this.debouncedUpdateClangdConfig, CONFIG_CLANGD_GENERATE_SETUP);
         this.commandsProvider.registerCommand(ClangdManager.setClangdContextCommandId, this.setGlobalContext, this);
         this.commandsProvider.registerCommand(ClangdManager.unsetClangdContextCommandId, this.unsetGlobalContext, this);
@@ -101,12 +115,53 @@ export class ClangdManager {
         const projectContext = this.solutionManager.getCsolution()?.getContextDescriptor(projectPath);
 
         if (projectContext && this._globalContext?.displayName !== projectContext.displayName) {
-            projectContext.projectPath = projectPath; // ensure it is defined
             vscode.commands.executeCommand('setContext', clangDActiveContextKey, [`projectFile:${projectPath}`]);
             this.updateWorkspaceState(projectPath);
             this.debouncedUpdateClangdConfig();
-            this._globalContext = projectContext;
+            this._globalContext = { ...projectContext, projectPath };
         }
+    }
+
+    public async getClangdContext(): Promise<CsolutionApiV3.ClangdContext | undefined> {
+        if (!this.isAutoGenerateEnabled()) {
+            return undefined;
+        }
+        const csolution = this.solutionManager.getCsolution();
+        const projectFile = this.globalContext;
+        const context = projectFile ? csolution?.getContextDescriptors()?.find(c => pathsEqual(c.projectPath, projectFile)) : undefined;
+        const outDir = context ? csolution?.cbuildIdxFile?.cbuildFiles?.get(context.displayName)?.outDir : undefined;
+        if (!context?.projectPath || !outDir) {
+            return undefined;
+        }
+        return {
+            projectFile: path.resolve(context.projectPath),
+            context: context.displayName,
+            compileCommandsDir: path.resolve(outDir),
+        };
+    }
+
+    public async setClangdContext(projectFile: string): Promise<void> {
+        await this.configMutex.runExclusive(async () => {
+            if (!this.isAutoGenerateEnabled()) {
+                throw new Error('Clangd setup generation is disabled');
+            }
+            const csolution = this.solutionManager.getCsolution();
+            const resolved = csolution?.solutionPath && !path.isAbsolute(projectFile)
+                ? path.resolve(csolution.solutionDir || path.dirname(csolution.solutionPath), projectFile)
+                : projectFile;
+            const projectContext = csolution?.getContextDescriptors()?.find(c => pathsEqual(c.projectPath, resolved));
+            const outDir = projectContext ? csolution?.cbuildIdxFile?.cbuildFiles?.get(projectContext.displayName)?.outDir : undefined;
+            if (!projectContext?.projectPath || !outDir) {
+                throw new Error(`Unknown project file: ${projectFile}`);
+            }
+            this.debouncedUpdateClangdConfig.cancel();
+            await this.writeClangdConfig(projectContext.projectPath, true);
+            vscode.commands.executeCommand('setContext', clangDActiveContextKey, [`projectFile:${projectContext.projectPath}`]);
+            this.updateWorkspaceState(projectContext.projectPath);
+            this._globalContext = { ...projectContext };
+            this.restartClangd.cancel();
+            await this.commandsProvider.executeCommandIfRegistered('clangd.restart');
+        });
     }
 
     private setGlobalContext(treeNode: COutlineItem | undefined) {
@@ -140,8 +195,13 @@ export class ClangdManager {
 
     private async updateWorkspaceClangdConfig(compileCommands: URI | undefined) {
         const clangd_arguments = this.getCompileCommandsDirArguments(compileCommands);
-        await this.configurationProvider.setConfigVariable(CONFIG_CLANGD_ARGUMENTS, clangd_arguments, CONFIG_CLANGD_EXTNAME, true);
-        await this.restartClangd();
+        try {
+            await this.configurationProvider.setConfigVariable(CONFIG_CLANGD_ARGUMENTS, clangd_arguments, CONFIG_CLANGD_EXTNAME, true);
+        } catch (err) {
+            if (!(err instanceof Error) || !err.message.includes('not a registered configuration')) {
+                throw err;
+            }
+        }
     }
 
     private getCompileCommandsDirArguments(compileCommands: URI | undefined): string[] {
@@ -220,23 +280,18 @@ export class ClangdManager {
         return URI.file(`${path}/compile_macros_cxx.h`);
     }
 
-    private async updateClangdConfigForContext(context: ContextDescriptor) {
+    private async updateClangdConfigForContext(context: ContextDescriptor, throwOnError = false) {
         const csolution = this.solutionManager.getCsolution();
-        const updatePromises: Promise<unknown>[] = [];
-
         const cbuild = csolution?.cbuildIdxFile?.cbuildFiles?.get(context.displayName);
-        const compilerInContext = cbuild?.compiler;
+        const explicitCompiler = this.resolveExplicitCompiler(csolution, context);
+        const compilerInContext = explicitCompiler ?? cbuild?.compiler;
         const clangdFilePath = context.projectPath ? `${path.dirname(context.projectPath)}/.clangd` : undefined;
-
         const compileCommandsFileDirectory = cbuild?.outDir;
-        if (compileCommandsFileDirectory && (this.globalContext === context.projectPath)) {
-            updatePromises.push(
-                this.updateWorkspaceClangdConfig(this.compileCommandsFileURI(compileCommandsFileDirectory))
-            );
-        }
 
-        // Modify the .clangd file AddFlags for each context guarded on toolchain
+        // Modify the .clangd file Add/Remove flags for each context guarded on toolchain
         if (clangdFilePath) {
+            const compileCommandsFile = compileCommandsFileDirectory ? this.compileCommandsFileURI(compileCommandsFileDirectory) : undefined;
+            const removeFlags = this.getRemoveFlagsForContext(csolution, context, explicitCompiler);
             const compileMacrosCFile = compileCommandsFileDirectory ? this.compileMacrosCFileURI(compileCommandsFileDirectory) : undefined;
             const compileMacrosCxxFile = compileCommandsFileDirectory ? this.compileMacrosCxxFileURI(compileCommandsFileDirectory) : undefined;
             const existingCompileMacrosCFile = compilerInContext !== 'CLANG' && compileMacrosCFile
@@ -245,47 +300,82 @@ export class ClangdManager {
                 && await this.workspaceFsProvider.exists(compileMacrosCxxFile.fsPath) ? compileMacrosCxxFile : undefined;
             if (compileCommandsFileDirectory && (existingCompileMacrosCFile || existingCompileMacrosCxxFile)) {
                 // Use language-specific compile macros headers when available.
-                updatePromises.push(
-                    this.generateContextAddCompileMacros(
-                        URI.file(clangdFilePath),
-                        existingCompileMacrosCFile,
-                        existingCompileMacrosCxxFile,
-                        compileCommandsFileDirectory,
-                    )
+                await this.generateContextAddCompileMacros(
+                    URI.file(clangdFilePath),
+                    existingCompileMacrosCFile,
+                    existingCompileMacrosCxxFile,
+                    compileCommandsFileDirectory,
+                    removeFlags,
+                    throwOnError,
                 );
-            } else if (compileCommandsFileDirectory && (compilerInContext === 'AC6')) {
+            } else if (compileCommandsFile && (compilerInContext === 'AC6')
+                && await this.workspaceFsProvider.exists(compileCommandsFile.fsPath)) {
                 // fallback to AC6 flags generation
-                updatePromises.push(
-                    this.generateContextAddFlags(
-                        URI.file(clangdFilePath),
-                        this.compileCommandsFileURI(compileCommandsFileDirectory),
-                    )
+                await this.generateContextAddFlags(
+                    URI.file(clangdFilePath),
+                    compileCommandsFile,
+                    removeFlags,
+                    throwOnError,
                 );
             } else {
-                updatePromises.push(
-                    this.clearContextAddFlags(
-                        URI.file(clangdFilePath),
-                        compileCommandsFileDirectory,
-                    )
+                await this.clearContextAddFlags(
+                    URI.file(clangdFilePath),
+                    compileCommandsFileDirectory,
+                    removeFlags,
+                    throwOnError,
                 );
             }
         }
-
-        await Promise.all(updatePromises);
     };
 
-    private async updateClangdConfig(): Promise<void> {
-        this.updateWorkspaceClangdConfig(undefined);
-        if (this.isAutoGenerateEnabled()) {
-            const csolution = this.solutionManager.getCsolution();
-            const solutionPath = csolution?.solutionPath;
-            if (!solutionPath) {
-                return;
-            }
-            await Promise.all(
-                csolution?.getContextDescriptors()?.map(context => this.updateClangdConfigForContext(context))
-            );
+    private async writeClangdConfig(activeProjectPath = this.globalContext, throwOnError = false): Promise<void> {
+        const csolution = this.isAutoGenerateEnabled() ? this.solutionManager.getCsolution() : undefined;
+        if (csolution?.solutionPath) {
+            const contexts = csolution.getContextDescriptors() ?? [];
+            const active = contexts.find(c => pathsEqual(activeProjectPath, c.projectPath));
+            const activeOutDir = active ? csolution.cbuildIdxFile?.cbuildFiles?.get(active.displayName)?.outDir : undefined;
+            await Promise.all(contexts.map(context =>
+                this.updateClangdConfigForContext(context, throwOnError && pathsEqual(activeProjectPath, context.projectPath))));
+            await this.updateWorkspaceClangdConfig(activeOutDir ? this.compileCommandsFileURI(activeOutDir) : undefined);
+        } else {
+            await this.updateWorkspaceClangdConfig(undefined);
         }
+    }
+
+    private async updateClangdConfig(): Promise<void> {
+        await this.configMutex.runExclusive(async () => {
+            await this.writeClangdConfig();
+            await this.restartClangd();
+        });
+    }
+
+    private resolveExplicitCompiler(csolution: CSolution | undefined, context: ContextDescriptor): string | undefined {
+        const cbuild = csolution?.cbuildIdxFile?.cbuildFiles?.get(context.displayName);
+        let rawCompiler = cbuild?.topItem?.getValue('compiler');
+        rawCompiler ||= csolution?.getCproject?.(context.projectPath ?? context.projectName)?.topItem?.getValue('compiler');
+        rawCompiler ||= context.buildType ? csolution?.csolutionYml?.getBuildType?.(context.buildType)?.compiler : undefined;
+        rawCompiler ||= context.targetType ? csolution?.csolutionYml?.getTargetType?.(context.targetType)?.compiler : undefined;
+        rawCompiler ||= csolution?.csolutionYml?.compiler;
+        const normalized = stripVersion(rawCompiler).trim();
+        return normalized || undefined;
+    }
+
+    private getRemoveFlagsForContext(
+        csolution: CSolution | undefined,
+        context: ContextDescriptor,
+        explicitCompiler: string | undefined,
+    ): readonly string[] {
+        if (!explicitCompiler || !context.projectPath) {
+            return [];
+        }
+        const projectDir = path.dirname(context.projectPath);
+        const siblingContexts = csolution?.getContextDescriptors()?.filter(
+            sibling => sibling.projectPath !== undefined && pathsEqual(path.dirname(sibling.projectPath), projectDir)
+        ) ?? [];
+        if (siblingContexts.some(sibling => this.resolveExplicitCompiler(csolution, sibling) !== explicitCompiler)) {
+            return [];
+        }
+        return COMPILER_REMOVE_FLAGS[explicitCompiler] ?? [];
     }
 
     /**
@@ -294,6 +384,9 @@ export class ClangdManager {
      * @param clangdFile URI of the context .clangd file to update.
      * @param compileMacrosCFile URI of compile_macros_c.h to include for C files.
      * @param compileMacrosCxxFile URI of compile_macros_cxx.h to include for C++ files.
+     * @param compileCommandsFileDirectory Directory containing compile_commands.json.
+     * @param removeFlags Toolchain-specific flags to remove from clangd compile commands.
+     * @param throwOnError Whether to propagate configuration write failures to the caller.
      * @returns the flags written to CompileFlags.Add.
      */
     private async generateContextAddCompileMacros(
@@ -301,9 +394,14 @@ export class ClangdManager {
         compileMacrosCFile: URI | undefined,
         compileMacrosCxxFile: URI | undefined,
         compileCommandsFileDirectory: string,
+        removeFlags: readonly string[] = [],
+        throwOnError = false,
     ): Promise<string[]> {
         const fragments: ClangdConfig[] = [{
-            CompileFlags: { CompilationDatabase: compileCommandsFileDirectory }
+            CompileFlags: {
+                CompilationDatabase: compileCommandsFileDirectory,
+                ...(removeFlags.length > 0 ? { Remove: [...removeFlags] } : {}),
+            }
         }];
         const flags: string[] = [];
         const cPathMatch = '.*\\.(c|C|h)$';
@@ -318,17 +416,25 @@ export class ClangdManager {
             fragments.push({ If: { PathMatch: cxxPathMatch }, CompileFlags: { Add: cxxFlags } });
             flags.push(...cxxFlags);
         }
-        await this.writeConfig(fragments, clangdFile);
+        await this.writeConfig(fragments, clangdFile, throwOnError);
         return flags;
     }
 
     /**
      * Generate and set the AddFlags property of a given context's .clangd file.
      *
-     * @param context The SolutionContext.
+     * @param clangdFile URI of the context .clangd file to update.
+     * @param compileCommandsFile URI of compile_commands.json.
+     * @param removeFlags Toolchain-specific flags to remove from clangd compile commands.
+     * @param throwOnError Whether to propagate flag query and configuration write failures to the caller.
      * @returns the flags retrieved.
      */
-    private async generateContextAddFlags(clangdFile: URI, compileCommandsFile: URI): Promise<string[]> {
+    private async generateContextAddFlags(
+        clangdFile: URI,
+        compileCommandsFile: URI,
+        removeFlags: readonly string[] = [],
+        throwOnError = false,
+    ): Promise<string[]> {
         try {
             const flags = [
                 ...(await this.armclangDefineGetter.getClangdDefineFlags(compileCommandsFile)),
@@ -338,10 +444,14 @@ export class ClangdManager {
                 CompileFlags: {
                     CompilationDatabase: path.dirname(compileCommandsFile.fsPath),
                     Add: flags,
+                    ...(removeFlags.length > 0 ? { Remove: [...removeFlags] } : {}),
                 }
-            }], clangdFile);
+            }], clangdFile, throwOnError);
             return flags;
         } catch (err) {
+            if (throwOnError) {
+                throw err;
+            }
             console.log(`Clangd compile flag query failed: ${err}`);
             return [];
         }
@@ -350,22 +460,31 @@ export class ClangdManager {
     /**
      * Clear the AddFlags property of a given context's .clangd file.
      *
-     * @param context The SolutionContext.
+     * @param clangdFile URI of the context .clangd file to update.
+     * @param compileCommandsFileDirectory Directory containing compile_commands.json.
+     * @param removeFlags Toolchain-specific flags to remove from clangd compile commands.
+     * @param throwOnError Whether to propagate configuration write failures to the caller.
      */
-    private async clearContextAddFlags(clangdFile: URI, compileCommandsFileDirectory: string | undefined): Promise<void> {
+    private async clearContextAddFlags(
+        clangdFile: URI,
+        compileCommandsFileDirectory: string | undefined,
+        removeFlags: readonly string[] = [],
+        throwOnError = false,
+    ): Promise<void> {
         await this.writeConfig([{
             CompileFlags: {
                 CompilationDatabase: compileCommandsFileDirectory,
                 Add: [],
+                ...(removeFlags.length > 0 ? { Remove: [...removeFlags] } : {}),
             }
-        }], clangdFile);
+        }], clangdFile, throwOnError);
     }
 
     private isAutoGenerateEnabled(): boolean {
         return this.configurationProvider.getConfigVariable<boolean>(CONFIG_CLANGD_GENERATE_SETUP) ?? true;
     }
 
-    private async writeConfig(fragments: ClangdConfig[], configFilePath: URI): Promise<void> {
+    private async writeConfig(fragments: ClangdConfig[], configFilePath: URI, throwOnError = false): Promise<void> {
         try {
             await this.workspaceFsProvider.createDirectory(path.dirname(configFilePath.fsPath));
             await this.workspaceFsProvider.writeUtf8File(
@@ -373,6 +492,9 @@ export class ClangdManager {
                 fragments.map(fragment => yaml.stringify(fragment)).join('\n---\n')
             );
         } catch (err) {
+            if (throwOnError) {
+                throw err;
+            }
             if (err instanceof FileSystemError) {
                 switch (err.code) {
                     case 'NoPermissions':

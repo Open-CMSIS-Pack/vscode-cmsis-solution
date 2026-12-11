@@ -273,7 +273,7 @@ const solutionGetters = [
 
 function checkSolutionApi(exports: CsolutionExtension, api: CsolutionApiV3): void {
     const v2 = exports.getApi(2);
-    for (const method of [...solutionGetters, 'getTargets', 'setActiveTarget', 'activateSolution', 'deactivateSolution'] as const) {
+    for (const method of [...solutionGetters, 'getTargets', 'setActiveTarget', 'activateSolution', 'deactivateSolution', 'getClangdContext', 'setClangdContext'] as const) {
         assert.equal(typeof api[method], 'function', `V3 must expose ${method}.`);
         assert.ok(!(method in v2), `V2 must not expose ${method}.`);
     }
@@ -291,12 +291,21 @@ async function runEmptySolutionGetters(): Promise<void> {
         checkSolutionApi(exports, api);
         await api.deactivateSolution();
         assert.equal(await api.getSolutionFile(), undefined);
+        const v2 = exports.getApi(2);
+        for (const method of ['loadAndDebug', 'attachDebugger'] as const) {
+            assert.ok(!(method in v2), `V2 must not expose ${method}.`);
+            assert.equal(await api[method](), false, `${method} without a solution must resolve to false.`);
+            assert.equal(vscode.debug.activeDebugSession, undefined, `${method} must leave the debugger inactive.`);
+        }
+        console.log('API V3 loadAndDebug and attachDebugger: empty-window results and V2 isolation passed.');
         for (const method of solutionGetters.filter(method => method !== 'getSolutionFile' && method !== 'getPackRootPath')) {
             const expected = method === 'getDfpPath' || method === 'getBspPath' ? '<not found>' : '';
             assert.equal(await api[method](), expected, `${method} without a solution`);
         }
         assert.deepEqual(await api.getTargets(), []);
+        assert.equal(await api.getClangdContext(), undefined);
         await assert.rejects(api.setActiveTarget('CM3'), /requires a loaded solution/);
+        await assert.rejects(api.setClangdContext('Components.cproject.yml'), /requires a loaded solution/);
         const originalRoot = await api.getPackRootPath();
         assert.ok(path.isAbsolute(originalRoot));
         for (const name of ['pack-root-one', 'pack-root-two']) {
@@ -391,6 +400,22 @@ async function runTargetSelection(): Promise<void> {
             assert.equal(await api.getActiveTarget(), 'CM3');
         }
         assert.deepEqual(await vscode.workspace.fs.readFile(settingsUri), settingsBefore, 'Rejected selections must not change settings.');
+        await api.setClangdContext('Components.cproject.yml');
+        const clangdContext = await api.getClangdContext();
+        assert.ok(clangdContext);
+        assert.equal(clangdContext.projectFile.toLowerCase(), project.fsPath.toLowerCase());
+        assert.equal(clangdContext.context, 'Components.Debug+CM3');
+        assert.equal(clangdContext.compileCommandsDir.toLowerCase(),
+            path.join(folder.fsPath, 'out', 'Components', 'CM3', 'Debug').toLowerCase());
+        assert.ok((await fs.stat(path.join(folder.fsPath, '.clangd'))).isFile());
+        await assert.rejects(api.setClangdContext('Missing.cproject.yml'), /Unknown project file/);
+        try {
+            await vscode.workspace.getConfiguration('cmsis-csolution').update('generateClangSetup', false, vscode.ConfigurationTarget.Workspace);
+            assert.equal(await api.getClangdContext(), undefined);
+            await assert.rejects(api.setClangdContext(project.fsPath), /disabled/);
+        } finally {
+            await vscode.workspace.getConfiguration('cmsis-csolution').update('generateClangSetup', undefined, vscode.ConfigurationTarget.Workspace);
+        }
         assert.deepEqual(await Promise.all([solution, project].map(uri => vscode.workspace.fs.readFile(uri))), originals,
             'Getters and selection must not rewrite solution/project inputs.');
         assert.equal(await api.getSolutionFile(), solution.fsPath);
@@ -400,7 +425,9 @@ async function runTargetSelection(): Promise<void> {
         assert.equal(await api.getDeviceName(), '');
         assert.equal(await api.getCbuildRunFile(), '');
         assert.deepEqual(await api.getTargets(), []);
+        assert.equal(await api.getClangdContext(), undefined);
         await assert.rejects(api.setActiveTarget('CM3'), /requires a loaded solution/);
+        await assert.rejects(api.setClangdContext(project.fsPath), /requires a loaded solution/);
         await api.deactivateSolution();
         assert.equal(await api.getSolutionFile(), undefined, 'Repeated deactivation must leave selection cleared.');
         await api.activateSolution(solution.fsPath);
@@ -486,6 +513,106 @@ async function runConvertSolution(): Promise<void> {
     }
 }
 
+async function runBuildResults(): Promise<void> {
+    assert.equal(vscode.workspace.workspaceFolders?.length, 1, 'Open the disposable build fixture.');
+    const folder = vscode.workspace.workspaceFolders![0].uri;
+    const solution = vscode.Uri.joinPath(folder, 'Selection.csolution.yml');
+    const source = vscode.Uri.joinPath(folder, 'build.c');
+    const originalSource = await vscode.workspace.fs.readFile(source);
+    const configuration = vscode.workspace.getConfiguration('cmsis-csolution', folder);
+    assert.equal(configuration.get('downloadPacks'), false);
+    assert.equal(configuration.get('useWebServices'), false);
+    assert.equal(configuration.get('autoRefreshOnFileChange'), false);
+    const extension = vscode.extensions.getExtension<CsolutionExtension>('Arm.cmsis-csolution');
+    assert.ok(extension);
+    const exports = await extension.activate();
+    const api = exports.getApi(3);
+    const otherApi = exports.getApi(3);
+    let execution: vscode.TaskExecution | undefined;
+
+    const build = async (rebuild: boolean) => {
+        const current = execution = await api.build({ rebuild, packs: false, updateRte: false });
+        assert.equal(current.task.definition.type, 'cmsis-csolution.build');
+        assert.equal(typeof current.terminate, 'function');
+        const result = api.getBuildResult(current);
+        assert.equal(api.getBuildResult(current), result, 'Repeated lookup must return the same completion promise.');
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const completed = await Promise.race([
+                result,
+                new Promise<never>((_resolve, reject) => {
+                    timer = setTimeout(() => {
+                        if (vscode.tasks.taskExecutions.includes(current)) current.terminate();
+                        reject(new Error('API V3 build result did not settle within 120 seconds.'));
+                    }, 120000);
+                }),
+            ]);
+            execution = undefined;
+            return { execution: current, result: completed };
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    try {
+        assert.equal(typeof api.getBuildResult, 'function');
+        assert.ok(!('getBuildResult' in exports.getApi(2)));
+        await api.deactivateSolution();
+        assert.equal(await api.getBuildResult(), undefined);
+        await api.activateSolution(solution.fsPath);
+        const deadline = Date.now() + 60000;
+        while (!(await api.getTargets()).includes('CM3')) {
+            assert.ok(Date.now() < deadline, 'Build fixture must finish loading. Check installed packs and Toolbox.');
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        assert.equal(await api.getActiveTarget(), 'CM3');
+        assert.equal(await api.getBuildResult(), undefined, 'Initial setup must not become the latest build.');
+
+        const success = await build(true);
+        assert.equal(success.result.exitCode, 0, `Fixture library build must succeed:\n${success.result.output}`);
+        assert.match(success.result.output, /API_V3_BUILD_WARNING/, 'Successful builds must retain compiler warnings.');
+        assert.deepEqual(await api.getBuildResult(), success.result);
+        assert.deepEqual(await otherApi.getBuildResult(success.execution), success.result);
+        assert.deepEqual(JSON.parse(JSON.stringify(success.result)), success.result);
+        await api.setClangdContext('Components.cproject.yml');
+        assert.ok((await fs.stat(path.join(folder.fsPath, '.clangd'))).isFile(), 'setClangdContext after build must write .clangd.');
+        const clangdContext = await api.getClangdContext();
+        assert.ok(clangdContext);
+        assert.equal(clangdContext.projectFile.toLowerCase(), vscode.Uri.joinPath(folder, 'Components.cproject.yml').fsPath.toLowerCase());
+        assert.equal(clangdContext.context, 'Components.Debug+CM3');
+        assert.equal(clangdContext.compileCommandsDir.toLowerCase(),
+            path.join(folder.fsPath, 'out', 'Components', 'CM3', 'Debug').toLowerCase());
+        assert.deepEqual(JSON.parse(JSON.stringify(clangdContext)), clangdContext);
+
+        await vscode.workspace.fs.writeFile(source, Buffer.from('#error API_V3_BUILD_ERROR\n'));
+        const failure = await build(false);
+        assert.notEqual(failure.execution, success.execution, 'Sequential builds must return distinct execution handles.');
+        assert.equal(typeof failure.result.exitCode, 'number');
+        assert.notEqual(failure.result.exitCode, 0, 'The deliberate compiler error must fail the build.');
+        assert.match(failure.result.output, /API_V3_BUILD_ERROR/);
+        assert.doesNotMatch(failure.result.output, /API_V3_BUILD_WARNING/, 'Output must not leak from the previous build.');
+        assert.deepEqual(await api.getBuildResult(), failure.result, 'Latest must report the newer failure, not an older success.');
+        assert.deepEqual(await otherApi.getBuildResult(), failure.result);
+        assert.deepEqual(await api.getBuildResult(success.execution), success.result, 'Completed execution results must remain stable.');
+        await assert.rejects(api.getBuildResult({ task: success.execution.task, terminate() {} }), /No captured build result/);
+        assert.equal(await api.getSolutionFile(), solution.fsPath);
+        assert.equal(await api.getActiveTarget(), 'CM3');
+        console.log('API V3 build: real library build, successful warning capture, deliberate compiler failure, exact/latest results, sequential isolation, cross-instance lookup, unknown-handle rejection and V2 compatibility passed.');
+    } finally {
+        try {
+            if (execution && vscode.tasks.taskExecutions.includes(execution)) execution.terminate();
+            await vscode.workspace.fs.writeFile(source, originalSource);
+        } finally {
+            try {
+                await api.deactivateSolution();
+            } finally {
+                otherApi.dispose();
+                api.dispose();
+            }
+        }
+    }
+}
+
 export async function run(): Promise<void> {
     const mode = process.env.CMSIS_V3_SMOKE_MODE;
     if (mode === 'getters') {
@@ -494,6 +621,8 @@ export async function run(): Promise<void> {
         await runTargetSelection();
     } else if (mode === 'convert') {
         await runConvertSolution();
+    } else if (mode === 'build') {
+        await runBuildResults();
     } else if (mode === 'loaded' || mode === 'missing') {
         await runLoadedPacks(mode === 'missing');
     } else if (mode === 'index' || mode === 'installed') {

@@ -23,6 +23,7 @@ import { HandleBuildEnoent } from './handle-enoent';
 import { CmsisToolboxManager, CmsisToolboxManagerImpl } from '../../solutions/cmsis-toolbox';
 import path from 'path';
 import { csolutionServiceFactory } from '../../json-rpc/csolution-rpc-client.factory';
+import { environmentManagerFactory } from '../../desktop/env-manager.factories';
 
 jest.mock('which', () => jest.fn((cmd) => Promise.resolve(path.join('path', 'to', cmd))));
 
@@ -42,6 +43,7 @@ describe('BuildRunner', () => {
             mockProcessManager,
             mockHandleBuildEnoent,
             mockCsolutionService,
+            environmentManagerFactory(),
         );
     });
 
@@ -287,6 +289,18 @@ describe('BuildRunner', () => {
             await desktopBuildRunner.run(buildTaskDefinition, listener, cancellationTokenFactory().token);
 
             expect(listener).toHaveBeenCalledWith(expectedLine);
+        });
+
+        it('reports a redundant queued build without changing its existing return code', async () => {
+            const runner = new BuildRunner(cmsisToolboxManager);
+            const definition = { type: 'some-task', solution: 'some-solution' };
+            const onSkipped = jest.fn();
+            const first = runner.run(definition, jest.fn(), cancellationTokenFactory().token);
+            const second = runner.run(definition, jest.fn(), cancellationTokenFactory().token, undefined, onSkipped);
+
+            await expect(second).resolves.toBe(0);
+            expect(onSkipped).toHaveBeenCalledTimes(1);
+            await first;
         });
 
         it('cancels the process when the cancellation token is cancelled', async () => {

@@ -17,7 +17,7 @@
 import type { EnvironmentManagerApiV1, EnvironmentManagerExtension } from '@arm-software/vscode-environment-manager';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
-import { ExtensionContext, window, workspace } from 'vscode';
+import { ExtensionContext, RelativePattern, window, workspace } from 'vscode';
 import { CsolutionExtension } from '../../api/csolution';
 import { CsolutionExtensionImpl } from '../api/csolution-extension';
 import { DataManager } from '../data-manager/data-manager';
@@ -102,6 +102,7 @@ import { FileOpenGroupOrchestratorImpl } from '../views/file-open-group-orchestr
 import { OpenArmExamplesCommand } from '../views/solution-outline/commands/open-arm-examples-command';
 import { TextFile } from '@open-cmsis-pack/cmsis-common/text-file';
 import * as vscodeUtils from '../utils/vscode-utils';
+import { registerDebugAdapterPreview } from '../views/debug-adapter-preview/preview-command';
 
 let installDefaultToolsetProcess: Promise<void> | undefined;
 
@@ -109,10 +110,8 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
     console.log(`Activating extension ${manifest.PACKAGE_NAME}`);
 
     TextFile.setErrorReporter(vscodeUtils.showErrorMessage);
-    DocManager.setErrorReporter(vscodeUtils.showErrorMessage);
     context.subscriptions.push({ dispose: () => {
         TextFile.setErrorReporter();
-        DocManager.setErrorReporter();
     } });
 
     const docManager = new DocManager(path.join(context.extensionPath, 'dist', 'arm-docs.json'));
@@ -131,7 +130,8 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
 
     // VS Code API providers
     const configurationProvider = new ConfigurationProviderImpl(context);
-    const envManager = new EnvironmentManager(configurationProvider);
+    const vcpkgManager = new VcpkgManager();
+    const envManager = new EnvironmentManager(configurationProvider, vcpkgManager);
     const processManager = new ProcessManagerImpl(envManager);
     const outputChannelProvider = new OutputChannelProviderImpl(context);
 
@@ -139,7 +139,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
 
     initUtils(configurationProvider, undefined);
 
-    installDefaultToolsetProcess = VcpkgManager.instance.acquireDefaultToolsetMdk(); // install default toolset for MDK6
+    installDefaultToolsetProcess = vcpkgManager.acquireDefaultToolsetMdk(); // install default toolset for MDK6
 
     const environmentManagerApiProvider = new ExtensionApiProviderImpl<EnvironmentManagerApiV1, EnvironmentManagerExtension>('Arm.environment-manager', 1);
     const configureVcpkgForSolution = getConfigureVcpkgForSolution(environmentManagerApiProvider);
@@ -188,12 +188,13 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         processManager,
         handleBuildEnoent,
         csolutionService,
+        envManager,
     );
     const buildRunner = new BuildRunner(
         cmsisToolboxManager,
     );
 
-    const buildTaskProvider = new BuildTaskProviderImpl(buildRunner);
+    const buildTaskProvider = new BuildTaskProviderImpl(buildRunner, undefined, undefined, solutionManager);
     const pyocdTaskProvider = new PyocdTaskProvider(() => envManager.getEnvironmentVariables());
     pyocdTaskProvider.activate(context);
     const buildTaskDefinitionBuilder = new BuildTaskDefinitionBuilderImpl(solutionManager, configurationProvider);
@@ -238,6 +239,9 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         messageProvider,
         commandsProvider,
         workspaceFoldersProvider,
+        solutionManager,
+        eventHub,
+        configurationProvider,
     );
     const manageLayers = new ManageLayersWebviewMain(
         context,
@@ -258,7 +262,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
     const findCommand = new FindCommand(commandsProvider);
     const searchSolutionSourcesCommand = new SearchSolutionSourcesCommand(solutionManager, commandsProvider, workspaceFsProvider, messageProvider);
     const fileDecorationProviderManager = new FileDecorationProviderManagerImpl();
-    const treeViewProviderImpl = new TreeViewProviderImpl(SolutionOutlineView.treeViewId);
+    const treeViewProviderImpl = new TreeViewProviderImpl(SolutionOutlineView.treeViewId, openCommand);
     const treeViewFileDecorationProvider = new TreeViewFileDecorationProvider(fileDecorationProviderManager, themeProvider);
     const mergeSessionCoordinator = new MergeSessionCoordinatorImpl(commandsProvider);
     const mergeCommand = new MergeCommand(commandsProvider, mergeSessionCoordinator, messageProvider);
@@ -281,15 +285,17 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
             supportsMultipleEditorsPerDocument: false,
         }
     ));
-    context.subscriptions.push(registerManageSolutionCommand(commandsProvider, solutionManager));
+    const manageSolutionEditors = registerManageSolutionCommand(commandsProvider, solutionManager, configurationProvider, fileOpenGroupOrchestrator);
+    context.subscriptions.push(manageSolutionEditors);
+    context.subscriptions.push(registerDebugAdapterPreview(context, commandsProvider, csolutionService));
     const getBinaryFile = new BinaryFileLocator(solutionManager, commandsProvider);
     const compileCommandsParser = new CompileCommandsParser(workspaceFsProvider);
     const clangdManager = new ClangdManager(solutionManager, configurationProvider, armclangDefineGetter, compileCommandsParser, workspaceFsProvider, commandsProvider);
     const targetPackCommand = new TargetPackCommandImpl(commandsProvider, solutionManager);
     const debugHardwareCommands = new DebugHardwareCommands(commandsProvider, solutionManager);
-    const csolutionExtension = new CsolutionExtensionImpl(solutionCreator, buildTaskProvider, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverterImpl);
     const solutionOutline = new SolutionOutlineView(solutionManager, treeViewProviderImpl, globalStateProvider, treeViewFileDecorationProvider, configurationProvider);
     const cmsisCommands = new CmsisCommands(configurationProvider, commandsProvider, solutionManager, debugProvider, serialMonitorExtension, pyocdTaskProvider);
+    const csolutionExtension = new CsolutionExtensionImpl(solutionCreator, buildTaskProvider, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverterImpl, clangdManager, cmsisCommands, pyocdTaskProvider);
     const buildStopCommand = new BuildStopCommand(commandsProvider, buildTaskProvider);
     const configurationWizardView = new ConfWizWebview(context);
     const solutionLanguageFeatures = new SolutionLanguageFeaturesProvider(solutionManager);
@@ -299,7 +305,12 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
 
     await envManager.activate(context);
     context.subscriptions.push(docManager);
-    await docManager.initialize(path.join(homedir(), '.cmsis'));
+    const docsDirectory = path.join(homedir(), '.cmsis');
+    await docManager.initialize(docsDirectory);
+    const refreshDocuments = (changedPath: string) => void docManager.refreshDocuments(changedPath).catch(console.error);
+    context.subscriptions.push(fileWatcherProvider.watchFiles(new RelativePattern(docsDirectory, '{docs.yml,docs/**/*}'), {
+        onCreate: refreshDocuments, onChange: refreshDocuments, onDelete: refreshDocuments,
+    }));
 
     const activations = [
         eventHub.activate(context),
@@ -345,7 +356,10 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         solutionRootsWatcher.activate(context),
         openArmExamplesCommand.activate(context),
         // activeSolutionTracker triggers an event by activation that can be consumed only if the receiver is already activated ,
-        activeSolutionTracker.activate(context),
+        // Saving Manage Solution can reload the RPC server's active solution.
+        activeSolutionTracker.activate(context, async currentPath =>
+            await componentsManager.confirmPendingChanges(currentPath)
+            && manageSolutionEditors.confirmSolutionChange(currentPath)),
     ];
 
     await Promise.all(activations);

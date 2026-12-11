@@ -18,7 +18,8 @@ import './components-properties.css';
 import React, { useState, useCallback } from 'react';
 import { Modal, InputNumber, Dropdown, Button, Space } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
-import { ComponentRowDataType } from '../../data/component-tools';
+import { parseComponentId } from '../../data/component-parse';
+import { ComponentRowDataType, selectComponentsFromAggregate } from '../../data/component-tools';
 import DraggableModalWrapper from './draggable-modal-wrapper';
 
 interface ComponentPropertiesDialogProperties {
@@ -91,12 +92,15 @@ export const ComponentPropertiesDialog: React.FC<ComponentPropertiesDialogProper
             menu={{
                 items: localComponent?.variants.map((v) => ({ key: v, label: v })),
                 onClick: (e) => {
-                    if (localComponent && localComponent.aggregate) {
+                    if (component && localComponent) {
                         setLocalComponent({
                             ...localComponent,
+                            data: component.data,
+                            parsed: component.parsed,
                             aggregate: {
                                 ...localComponent.aggregate,
                                 activeVariant: e.key,
+                                options: component.aggregate.options,
                             },
                         });
                     }
@@ -116,7 +120,38 @@ export const ComponentPropertiesDialog: React.FC<ComponentPropertiesDialogProper
                 </Space>
             </Button>
         </Dropdown>
-    ), [localComponent]);
+    ), [component, localComponent]);
+
+    const requestedVersion = component?.aggregate.activeVersion;
+    const unavailableVersion = requestedVersion && requestedVersion !== component?.parsed.version ? requestedVersion : undefined;
+    const versionOptions = unavailableVersion && localComponent
+        ? selectComponentsFromAggregate(localComponent.aggregate).flatMap(data => {
+            const parsed = parseComponentId(data.id);
+            const version = parsed?.version;
+            if (!version) return [];
+            return [{
+                key: data.id,
+                label: version,
+                onClick: () => setLocalComponent({
+                    ...localComponent,
+                    data,
+                    parsed,
+                    aggregate: {
+                        ...localComponent.aggregate,
+                        options: {
+                            ...localComponent.aggregate.options,
+                            explicitVendor: true,
+                            explicitVersion: `@${version}`,
+                        },
+                    },
+                }),
+            }];
+        })
+        : [];
+    const versionChanged = localComponent?.aggregate.options?.explicitVersion !== component?.aggregate.options?.explicitVersion;
+    const displayedVersion = unavailableVersion && !versionChanged
+        ? `${unavailableVersion} (unavailable)`
+        : localComponent?.parsed.version;
 
     const description = localComponent?.data.description || localComponent?.api?.description || '';
 
@@ -138,7 +173,11 @@ export const ComponentPropertiesDialog: React.FC<ComponentPropertiesDialogProper
                     <tbody>
                         <tr><td>Component:</td><        td>{localComponent.data.id}</td></tr>
                         <tr><td>Pack:</td><             td>{localComponent.data.pack}</td></tr>
-                        <tr><td>Version:</td><          td>{localComponent.parsed.version}</td></tr>
+                        <tr><td>Version:</td><          td>{versionOptions.length > 0
+                            ? <Dropdown menu={{ items: versionOptions }} trigger={['click']}>
+                                <Button aria-label="Select version" size="small">{displayedVersion}<DownOutlined /></Button>
+                            </Dropdown>
+                            : displayedVersion}</td></tr>
                         <tr><td>Description:</td><      td>{description}</td></tr>
                         <tr><td colSpan={2}><hr /></td></tr>
                         {localComponent.variants.some(Boolean) &&

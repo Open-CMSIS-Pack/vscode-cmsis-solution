@@ -26,6 +26,9 @@ import type { ToolsEnvironment } from '../solutions/tools-environment';
 import type { CsolutionService } from '../json-rpc/csolution-rpc-client';
 import type { CommandsProvider } from '../vscode-api/commands-provider';
 import type { SolutionConverter } from '../solutions/solution-converter';
+import type { ClangdManager } from '../solutions/clangd-manager';
+import type { CmsisCommands } from '../tasks/commands/cmsis-commands';
+import type { PyocdTaskProvider } from '../debug/pyocd-task-provider';
 
 export class CsolutionExtensionImpl implements CsolutionExtension {
     private readonly apis: { dispose: () => unknown }[] = [];
@@ -34,11 +37,14 @@ export class CsolutionExtensionImpl implements CsolutionExtension {
         private readonly solutionCreator: SolutionCreator,
         private readonly buildTaskProvider: BuildTaskProvider,
         private readonly dataManager: DataManager,
-        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState'>,
+        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState' | 'getDocManager' | 'onDidChangeLoadState'>,
         private readonly csolutionService: Pick<CsolutionService, 'getPacksInfo'>,
         private readonly toolsEnvironment: Pick<ToolsEnvironment, 'getToolsEnvironment' | 'getToolchains'>,
         private readonly commandsProvider: Pick<CommandsProvider, 'executeCommand'>,
         private readonly solutionConverter: Pick<SolutionConverter, 'convertSolution'>,
+        private readonly clangdManager: Pick<ClangdManager, 'getClangdContext' | 'setClangdContext'>,
+        private readonly debugActions: Pick<CmsisCommands, 'loadAndDebug' | 'attachDebugger'>,
+        private readonly pyocdTaskProvider: Pick<PyocdTaskProvider, 'getPyocdTaskResult'>,
     ) { }
 
     public async activate(context: ExtensionContext): Promise<void> {
@@ -57,7 +63,7 @@ export class CsolutionExtensionImpl implements CsolutionExtension {
         if (version === 2) {
             api = new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider);
         } else if (version === 3) {
-            api = new CsolutionApiV3Impl(new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider), this.dataManager, this.solutionManager, this.csolutionService, this.toolsEnvironment, this.commandsProvider, this.solutionConverter);
+            api = new CsolutionApiV3Impl(new CsolutionApiV2Impl(this.dataManager, this.solutionCreator, this.buildTaskProvider), this.dataManager, this.solutionManager, this.csolutionService, this.toolsEnvironment, this.commandsProvider, this.solutionConverter, this.buildTaskProvider, this.pyocdTaskProvider, this.clangdManager, this.debugActions);
         }
         if (api) {
             this.apis.push(api);

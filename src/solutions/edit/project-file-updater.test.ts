@@ -71,10 +71,10 @@ describe('ProjectFileUpdaterImpl', () => {
         };
     });
 
-    it('returns false if file does not exist', async () => {
+    it('reports that changes could not be saved when the file does not exist', async () => {
         const updater = new ProjectFileUpdaterImpl(solutionManager);
-        const result = await updater['updateUsedItemsInYmlFile']('not_existing_file.yml', usedItems, true);
-        expect(result).toBe(false);
+        await expect(updater['updateUsedItemsInYmlFile']('not_existing_file.yml', usedItems, true))
+            .rejects.toThrow("Could not read 'not_existing_file.yml'");
     });
 
     it('returns false if file exists but has no top item', async () => {
@@ -522,19 +522,16 @@ describe('ProjectFileUpdaterImpl', () => {
     });
 
 
-    it('returns false if save fails', async () => {
-        // Patch CTreeItemYamlFile.save to simulate failure
+    it('reports a failed write so the editor can keep its pending changes', async () => {
         const fileCopy = path.join(tmpSolutionDir, 'simple', 'test-fail-save.csolution.yml');
         fs.copyFileSync(testProject, fileCopy);
 
         const updater = new ProjectFileUpdaterImpl(solutionManager);
-        const origSave = CTreeItemYamlFile.prototype.save;
-        CTreeItemYamlFile.prototype.save = async () => ETextFileResult.Error;
-
-        const result = await updater.updateUsedItems('foo', fileCopy, usedItems);
-        expect(result).toBe(false);
-
-        // Restore
-        CTreeItemYamlFile.prototype.save = origSave;
+        const save = jest.spyOn(CTreeItemYamlFile.prototype, 'save').mockResolvedValue(ETextFileResult.Error);
+        try {
+            await expect(updater.updateUsedItems('foo', fileCopy, usedItems)).rejects.toThrow('Could not save Software Components changes');
+        } finally {
+            save.mockRestore();
+        }
     });
 });

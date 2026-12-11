@@ -63,22 +63,11 @@ export class CreateSolutionDriver {
         target: string,
     ): Promise<void> {
         const targetPattern = new RegExp(escapeRegExp(target), 'i');
-        const targetSelector = `#create-solution-${targetKind}-target`;
+        const targetField = frame.locator(`#create-solution-${targetKind}-target`);
+        await targetField.click();
 
-        await frame.locator(targetSelector).click();
-
-        const hardwareDropdown = frame
-            .locator('.dropdown-select.expanded')
-            .filter({ has: frame.locator(targetSelector) });
-
+        const hardwareDropdown = frame.locator(`#create-solution-${targetKind}-browser`);
         await expect(hardwareDropdown).toBeVisible({ timeout: DEFAULT_TIMEOUT_MS });
-
-        const allItems = hardwareDropdown.locator('.components-tree-view-item');
-        await expect.poll(async () => allItems.count(), {
-            timeout: DEFAULT_TIMEOUT_MS,
-            intervals: [1000, 2000, 3000],
-        }).toBeGreaterThan(0);
-
         await hardwareDropdown.getByPlaceholder('Search').fill(target);
 
         const matchingItems = hardwareDropdown
@@ -91,8 +80,8 @@ export class CreateSolutionDriver {
         }).toBeGreaterThan(0);
 
         await matchingItems.first().click();
-        await frame.getByRole('button', { name: 'Select' }).click();
-        await expect(frame.locator(targetSelector)).toContainText(targetPattern);
+        await hardwareDropdown.getByRole('button', { name: 'Select' }).click();
+        await expect(targetField).toHaveText(targetPattern);
     }
 
 

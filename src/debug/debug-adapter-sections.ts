@@ -14,75 +14,144 @@
  * limitations under the License.
  */
 
-import { ETreeItemKind } from '@open-cmsis-pack/cmsis-common/tree-item';
+import { ETreeItemKind, type CTreeItem, type ITreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { CTreeItemWrap } from '@open-cmsis-pack/cmsis-common/tree-item-wrapper';
-import { DebuggerWrap } from '../solutions/files/csolution-wrap';
-import { UISection } from './debug-adapters-yaml-file';
+import { DebuggerWrap, type SectionPathSegment } from '../solutions/files/csolution-wrap';
+import { type DebugAdapterOptionValue, RegistryValue, UISection, validateLiteralBindings } from './debug-adapters-yaml-file';
+import { enumValueInRange, isHexNumber, storedOptionDefault } from './debug-adapter-options';
+import { resolveSectionYamlBinding, sectionYamlNodeName, sectionStoragePath } from './section-yaml-binding';
+import { configWithDefaults, effectiveDebugConfiguration, expandAdapterSections, templateDevice, templateProcessors, visibleOptionDefaults, type DeviceWithTrace } from './debug-adapter-templates';
 
-/** Binds a checkbox to a stored value instead of the presence of its section. */
-export type SectionSwitchBinding = {
-    read: (section: CTreeItemWrap) => boolean;
-    write: (section: CTreeItemWrap, enabled: boolean) => void;
-};
+export { sectionYamlPath } from './section-yaml-binding';
 
-/** Keeps runtime bindings and dynamic templates separate from the serializable UI description. */
-export type DebugAdapterSectionDefinition = {
+/** Internal compilation of declarative section storage. */
+type DebugAdapterSectionDefinition = {
     ui: UISection;
     subsections?: DebugAdapterSectionDefinition[];
-    switch?: SectionSwitchBinding;
-    initialValues?: Record<string, string | number | null>;
-    validators?: Record<string, (value: string | number) => boolean>;
-    addable?: boolean;
+    switch?: {
+        read: (section: CTreeItemWrap) => boolean;
+        write: (section: CTreeItemWrap, enabled: boolean) => void;
+    };
     dynamic?: {
         kind: 'map' | 'sequence';
         types: DebugAdapterSectionDefinition[];
-        label?: (count: number) => string;
     };
 };
 
 /** Resolves the identity used in section messages, retaining legacy root label normalization. */
 export function sectionIdentity(section: UISection, root = false): string {
-    return section.id ?? section['yml-node'] ?? (root ? section.section.toLocaleLowerCase() : section.section);
+    const label = section.section ?? '';
+    return section.id ?? sectionYamlNodeName(section) ?? section.layoutId ?? (root ? label.toLocaleLowerCase() : label);
 }
 
-/** Converts a descriptor branch into map keys or markers identifying sequence entries. */
-export function sectionYamlPath(branch: UISection[]): string[] {
-    return branch.flatMap((section, depth) => {
-        const key = section['yml-node'] ?? (depth > 0 ? section.id : undefined);
-        return key ? [key] : [];
-    });
+/** Returns editable maps in storage order, including an older single-map representation. */
+export function optionSequenceEntries(container: ITreeItem<CTreeItem> | undefined): ITreeItem<CTreeItem>[] {
+    if (container?.isMap()) {
+        return [container];
+    }
+    return container?.isSequence() ? container.getChildren().filter(entry => entry.isMap()) : [];
+}
+
+/** Returns the maps sharing the current sequence, or the standalone section map. */
+export function optionSiblingEntries(node: ITreeItem<CTreeItem> | undefined): ITreeItem<CTreeItem>[] {
+    const parent = node?.getParent();
+    return optionSequenceEntries(parent?.isSequence() && node?.isMap() ? parent : node);
+}
+
+/** Allows creating an absent sequence or appending to an existing collection. */
+export function canAppendOptionEntry(container: ITreeItem<CTreeItem> | undefined): boolean {
+    return !container || container.isMap() || container.isSequence() || container.toObject() === null;
 }
 
 /** Builds section UI and applies edits through the existing debugger tree without replacing YAML subtrees. */
 export class DebugAdapterSections {
-    private readonly definitions: DebugAdapterSectionDefinition[];
-
-    /** Combines static descriptions with runtime extensions; debugger access follows the owning target set. */
+    /** Compiles registry descriptions; debugger access follows the owning target set. */
     constructor(
-        sections: UISection[],
-        extensions: DebugAdapterSectionDefinition[],
+        private readonly declarations: RegistryValue<UISection[]>,
         private readonly getDebugger: () => DebuggerWrap | undefined,
         private readonly ensureDebugger: () => DebuggerWrap,
+        private readonly device?: DeviceWithTrace,
+        private readonly processorNames?: readonly string[],
+        private readonly overrides?: Record<string, DebugAdapterOptionValue>,
+        private readonly defaults?: Record<string, unknown>,
     ) {
-        this.definitions = sections.map(ui => ({ ui }));
-        extensions.forEach(extension => {
-            const index = this.definitions.findIndex(definition => sectionIdentity(definition.ui, true) === sectionIdentity(extension.ui, true));
-            if (index < 0) {
-                this.definitions.push(extension);
-            } else {
-                this.definitions[index] = extension;
+        validateLiteralBindings(declarations);
+    }
+
+    /** Resolves declarations against the current debugger or an explicitly supplied initial configuration. */
+    public resolvedSections(config = this.getDebugger()?.settingsConfiguration ?? {}): UISection[] {
+        return expandAdapterSections(this.declarations, {
+            config: config as Record<string, unknown>,
+            device: templateDevice(this.device),
+            processors: templateProcessors(this.device, this.processorNames),
+        }, this.getDebugger(), this.overrides, this.processorNames, this.defaults);
+    }
+
+    /** Rebuilds conditions and projections from the latest in-memory debugger tree. */
+    private compileDefinitions(sections = this.resolvedSections()): DebugAdapterSectionDefinition[] {
+        /** Checks concrete identities after capability expansion. */
+        const validate = (siblings: UISection[], root: boolean): void => {
+            const identities = new Set<string>();
+            for (const section of siblings) {
+                const identity = sectionIdentity(section, root);
+                if (identities.has(identity)) {
+                    throw new Error(`Duplicate section identity: ${identity}`);
+                }
+                identities.add(identity);
+                const fields = new Set<string>();
+                for (const option of section.options) {
+                    const field = JSON.stringify([option['yml-node'], option.pname ?? '']);
+                    if (fields.has(field)) {
+                        throw new Error(`Duplicate field identity in section: ${identity}`);
+                    }
+                    fields.add(field);
+                }
+                validate(section.subsections ?? [], false);
             }
-        });
+        };
+        validate(sections, true);
+        return sections.map(ui => this.fromUI(ui));
+    }
+
+    /** Compiles declarative instructions into generic tree operations, independently of section names. */
+    private fromUI(ui: UISection): DebugAdapterSectionDefinition {
+        const binding = ui['yml-node'] === undefined ? undefined : resolveSectionYamlBinding(ui['yml-node']);
+        const children = ui.subsections?.map(child => this.fromUI(child));
+        const dynamic = children?.filter(child => child.ui.usage !== undefined) ?? [];
+        const select = binding?.select;
+        return {
+            ui,
+            subsections: children?.filter(child => child.ui.usage === undefined),
+            ...(dynamic.length ? { dynamic: { kind: binding?.kind ?? 'map', types: dynamic } } : {}),
+            ...(select ? {
+                switch: {
+                    read: section => {
+                        const value = section.getValue(select.node);
+                        return value !== undefined && select.selected.includes(value);
+                    },
+                    write: (section, enabled) => {
+                        section.setValue(select.node, (enabled ? select.selected : select.unselected)[0]);
+                    },
+                },
+            } : {}),
+        };
     }
 
     /** Reads current switches, configured children, and add choices without mutating the debugger tree. */
     public get sections(): UISection[] {
-        return this.definitions.map(definition => this.toUI([definition]));
+        return this.presentSections(this.resolvedSections());
+    }
+
+    /** Reads switches and availability for an already expanded set of declarations. */
+    public presentSections(sections: UISection[]): UISection[] {
+        return this.compileDefinitions(sections)
+            .filter(definition => definition.ui.readOnly || definition.ui.condition !== false || this.node([definition]))
+            .map(definition => this.toUI([definition]));
     }
 
     /** Resolves a configured section at any depth; unconfigured dynamic templates cannot be edited. */
-    public findBranch(root: string, path: string[]): DebugAdapterSectionDefinition[] | undefined {
-        let definition = this.definitions.find(candidate => sectionIdentity(candidate.ui, true) === root);
+    private findBranch(root: string, path: string[]): DebugAdapterSectionDefinition[] | undefined {
+        let definition = this.compileDefinitions().find(candidate => sectionIdentity(candidate.ui, true) === root);
         if (!definition) {
             return undefined;
         }
@@ -94,7 +163,7 @@ export class DebugAdapterSections {
             }
             branch.push(definition);
         }
-        return branch;
+        return branch.some(part => part.ui.readOnly) ? undefined : branch;
     }
 
     /** Creates an allowed dynamic child once, applying typed defaults and its optional switch binding. */
@@ -104,8 +173,15 @@ export class DebugAdapterSections {
         }
         const parent = this.findBranch(root, path.slice(0, -1));
         const dynamic = parent?.at(-1)?.dynamic;
-        const definition = dynamic?.types.find(candidate => sectionIdentity(candidate.ui) === path.at(-1) && candidate.addable !== false);
-        if (!parent || !dynamic || !definition || this.node([...parent, definition])) {
+        if (!parent || !dynamic) {
+            return;
+        }
+        if (parent.some(part => part.ui.condition === false)) {
+            return;
+        }
+
+        const definition = dynamic.types.find(candidate => sectionIdentity(candidate.ui) === path.at(-1) && candidate.ui.usage === 'available' && candidate.ui.condition !== false);
+        if (!definition || this.node([...parent, definition])) {
             return;
         }
 
@@ -118,57 +194,180 @@ export class DebugAdapterSections {
         if (!node) {
             return;
         }
-        Object.entries(definition.initialValues ?? {}).forEach(([key, value]) => node.ensureItem().createChild(key, true).fromObject(value));
-        this.applyDefaults(branch);
         if (definition.ui.select !== undefined) {
             definition.switch?.write(node, true);
         }
+        this.applyDefaults(branch);
     }
 
     /** Removes only explicitly removable children and prunes an empty dynamic container. */
     public remove(root: string, path: string[]): void {
         const branch = path.length > 0 ? this.findBranch(root, path) : undefined;
         const ui = branch?.at(-1)?.ui;
-        if (!branch || !ui?.removable || !(ui['yml-node'] ?? ui.id)) {
+        if (!branch || ui?.usage === undefined || !(ui['yml-node'] ?? ui.id)) {
             return;
         }
-        this.node(branch)?.remove();
+        const node = this.node(branch);
+        if (!node) {
+            return;
+        }
+        node.remove();
         const parent = branch.slice(0, -1);
         const parentNode = this.node(parent);
         if (parent.at(-1)?.dynamic && parentNode?.item?.getChildren().length === 0) {
             parentNode.remove();
         }
+        this.pruneSelectorGroups(branch);
+    }
+
+    /** Appends a map using the current option defaults and preserves older single-map settings. */
+    public appendEntry(root: string, path: string[]): void {
+        const branch = this.findBranch(root, path);
+        if (!branch?.at(-1)?.ui.repeatableOptions || branch.some(part => part.ui.condition === false)) {
+            return;
+        }
+        if (!canAppendOptionEntry(this.node(branch)?.item)) {
+            return;
+        }
+
+        const container = this.ensureBranch(branch)?.item;
+        if (!container || !canAppendOptionEntry(container)) {
+            return;
+        }
+        if (container.isMap()) {
+            const fields = container.getChildren();
+            container.removeChildrenNotInTags([]);
+            const legacyEntry = container.createChild('-').setKind(ETreeItemKind.Map);
+            fields.forEach(field => legacyEntry.addChild(field.clone(legacyEntry)));
+        }
+        container.setKind(ETreeItemKind.Sequence).setText(undefined);
+        const entry = container.createChild('-').setKind(ETreeItemKind.Map);
+        this.applyDefaults(branch, entry);
+    }
+
+    /** Removes the specified map and prunes the option sequence when it is empty. */
+    public removeEntry(root: string, path: string[], entry: ITreeItem<CTreeItem>): void {
+        const branch = this.findBranch(root, path);
+        if (!branch?.at(-1)?.ui.repeatableOptions) {
+            return;
+        }
+        const container = this.node(branch)?.item;
+        if (!container || !optionSequenceEntries(container).includes(entry)) {
+            return;
+        }
+        new CTreeItemWrap(entry).remove();
+        if (container.isSequence() && container.getChildren().length === 0) {
+            new CTreeItemWrap(container).remove();
+        }
+        this.pruneSelectorGroups(branch);
     }
 
     /** Changes a switch through its binding or creates/removes a section for presence-based switches. */
     public setEnabled(root: string, path: string[], enabled: boolean): void {
         const branch = this.findBranch(root, path);
         const definition = branch?.at(-1);
-        if (!branch || !definition || definition.ui.select === undefined || !(definition.ui['yml-node'] ?? definition.ui.id)) {
+        if (!branch || !definition) {
+            return;
+        }
+        if (enabled && branch.some(part => part.ui.condition === false)) {
+            return;
+        }
+        if (definition.ui.select === undefined || !(definition.ui['yml-node'] ?? definition.ui.id)) {
             return;
         }
         const existing = this.node(branch);
         if (definition.switch) {
-            if (existing) {
-                definition.switch.write(existing, enabled);
+            const node = existing ?? this.ensureBranch(branch);
+            if (node) {
+                definition.switch.write(node, enabled);
+                if (!existing) {
+                    this.applyDefaults(branch);
+                }
             }
-        } else if (!enabled) {
-            existing?.remove();
-        } else if (!existing) {
+        } else if (!enabled && existing) {
+            this.getDebugger()?.removeSection(this.yamlPath(branch));
+            this.pruneSelectorGroups(branch);
+        } else if (enabled && !existing) {
             this.ensureBranch(branch);
             this.applyDefaults(branch);
         }
     }
 
+    /** Prunes selector-only ancestor entries and their empty sequences after a child is removed. */
+    private pruneSelectorGroups(branch: DebugAdapterSectionDefinition[]): void {
+        let sequence: ITreeItem<CTreeItem> | undefined;
+        for (let depth = branch.length - 1; depth > 0; depth--) {
+            const ui = branch[depth - 1].ui;
+            if (ui.select !== undefined || ui.usage !== undefined) {
+                break;
+            }
+
+            const node = this.node(branch.slice(0, depth));
+            const item = node?.item;
+            if (!item || !node) {
+                continue;
+            }
+            if (item === sequence && item.getChildren().length === 0) {
+                node.remove();
+                continue;
+            }
+
+            const binding = ui['yml-node'];
+            const parent = item.getParent();
+            if (typeof binding !== 'object' || !('value' in binding)) {
+                continue;
+            }
+            const isSequenceEntry = parent?.isSequence() && item.isMap();
+            if (isSequenceEntry && item.getChildren().every(field => field.getTag() === binding.name)) {
+                node.remove();
+                sequence = parent;
+            }
+        }
+    }
+
     /** Validates and writes an option in storage units, preserving sibling fields and processor entries. */
-    public setParameter(root: string, path: string[], key: string, value: string | number, pname?: string): void {
+    public setParameter(root: string, path: string[], key: string, value: DebugAdapterOptionValue, pname?: string, entry?: ITreeItem<CTreeItem>): void {
         const branch = this.findBranch(root, path);
         const definition = branch?.at(-1);
         const option = definition?.ui.options.find(candidate => candidate['yml-node'] === key && (!pname || candidate.pname === pname));
         if (!branch || !definition || !option) {
             return;
         }
-        const storedValue = option.type === 'number' ? Number(value) : value;
+        if (typeof value === 'boolean' && option.type !== 'enum') {
+            return;
+        }
+        if (option.type === 'enum' && !enumValueInRange(option, value)) {
+            return;
+        }
+        if (option.type === 'number' && value === '') {
+            const existing = this.node(branch)?.item;
+            if (definition.ui.repeatableOptions) {
+                if (entry && optionSequenceEntries(existing).includes(entry)) {
+                    entry.removeChild(entry.getChild(key));
+                }
+                return;
+            }
+            if (!existing) {
+                return;
+            }
+            if (existing.isMap()) {
+                const owner = existing.getValue('pname');
+                if (!existing.getChild(key) || (pname && owner && owner !== pname)) {
+                    return;
+                }
+            }
+
+            // A legacy map can supply the same value to several processors until the first edit.
+            const container = this.ensureBranch(branch)?.item;
+            for (const target of optionSequenceEntries(container)) {
+                const processor = target.getValue('pname');
+                if (!pname || processor === pname || (container?.isMap() && !processor)) {
+                    target.removeChild(target.getChild(key));
+                }
+            }
+            return;
+        }
+        const storedValue = option.type === 'number' && !isHexNumber(value) ? Number(value) : value;
         if (option.type === 'number') {
             const numericValue = Number(storedValue);
             const scale = option.scale ?? 1;
@@ -177,11 +376,18 @@ export class DebugAdapterSections {
                 return;
             }
         }
-        if (definition.validators?.[key] && !definition.validators[key](storedValue)) {
+        if (definition.ui.repeatableOptions) {
+            if (entry && optionSequenceEntries(this.node(branch)?.item).includes(entry)) {
+                entry.createChild(key, true).fromObject(storedValue);
+            }
             return;
         }
+        const exists = !!this.node(branch);
         this.ensureBranch(branch);
         this.ensureDebugger().setSectionParameter(this.yamlPath(branch), key, storedValue, pname);
+        if (!exists) {
+            this.applyDefaults(branch);
+        }
     }
 
     /** Reads static children and instantiated dynamic types, including types currently unavailable for adding. */
@@ -192,7 +398,7 @@ export class DebugAdapterSections {
         const dynamic = definition.dynamic;
         const validContainer = dynamic?.kind === 'sequence' ? container?.isSequence() : container?.isMap();
         const instances = validContainer ? dynamic?.types.filter(candidate => !!this.node([...branch, candidate])) ?? [] : [];
-        return [...children, ...instances];
+        return [...children.filter(child => child.ui.readOnly || child.ui.condition !== false || this.node([...branch, child])), ...instances];
     }
 
     /** Projects backend definitions into plain UI data, keeping callbacks and templates out of webview messages. */
@@ -201,31 +407,50 @@ export class DebugAdapterSections {
         const ui = { ...definition.ui };
         const children = this.children(branch);
         const node = this.node(branch);
+        if (ui.usage !== undefined) {
+            ui.usage = node ? 'used' : 'available';
+        }
         if (ui.select !== undefined) {
             ui.select = !!node && (definition.switch ? definition.switch.read(node) : true);
         }
         if (ui.subsections !== undefined || definition.subsections !== undefined || definition.dynamic) {
-            ui.subsections = children.map(child => this.toUI([...branch, child]));
-        }
-        if (definition.dynamic) {
-            ui.section = definition.dynamic.label?.(children.length) ?? ui.section;
-            ui.addOptions = definition.dynamic.types
-                .filter(candidate => candidate.addable !== false && !children.some(child => sectionIdentity(child.ui) === sectionIdentity(candidate.ui)))
-                .map(candidate => ({ id: sectionIdentity(candidate.ui), name: candidate.ui.section }));
-        } else {
-            delete ui.addOptions;
+            const declaredCandidates = definition.dynamic?.types.filter(child => child.ui.usage !== undefined
+                && child.ui.usage === 'available' && child.ui.condition !== false && !children.includes(child)) ?? [];
+            ui.subsections = [...children, ...declaredCandidates].map(child => this.toUI([...branch, child]));
         }
         return ui;
     }
 
     /** Resolves a branch using the debugger wrapper's generic map and sequence traversal. */
     private node(branch: DebugAdapterSectionDefinition[]): CTreeItemWrap | undefined {
-        return this.getDebugger()?.getSection(this.yamlPath(branch));
+        return branch.some(part => part.ui.readOnly) ? undefined : this.getDebugger()?.getSection(this.yamlPath(branch));
     }
 
     /** Computes the storage path independently of display labels and dynamic type identities. */
-    private yamlPath(branch: DebugAdapterSectionDefinition[]): string[] {
-        return sectionYamlPath(branch.map(definition => definition.ui));
+    private yamlPath(branch: DebugAdapterSectionDefinition[]): SectionPathSegment[] {
+        return sectionStoragePath(branch.map(definition => definition.ui));
+    }
+
+    /** Migrates a marked map intact or copies shared fields to each declared selector. */
+    private migrateMap(item: ITreeItem<CTreeItem>, selectors: { name: string; value?: unknown }[]): void {
+        if (!selectors.length) {
+            return;
+        }
+        const fields = item.getChildren();
+        const marked = selectors.some(selector => item.getChild(selector.name));
+        item.removeChildrenNotInTags([]);
+        item.setKind(ETreeItemKind.Sequence).setText(undefined);
+
+        for (const selector of selectors) {
+            const entry = item.createChild('-').setKind(ETreeItemKind.Map);
+            fields.forEach(field => entry.addChild(field.clone(entry)));
+            if (marked) {
+                break;
+            }
+            if (selector.value != null && selector.value !== '') {
+                entry.createChild(selector.name).fromObject(selector.value);
+            }
+        }
     }
 
     /** Creates containers in the required shape, migrating shared maps when multiple processors are used. */
@@ -241,31 +466,87 @@ export class DebugAdapterSections {
             const processorNames = new Set(definition.ui.options.map(option => option.pname).filter(Boolean));
             const multipleProcessors = definition.ui['pname-options'] !== undefined && processorNames.size > 1;
             if (!existing) {
-                const sequence = definition.dynamic?.kind === 'sequence' || multipleProcessors;
+                const binding = definition.ui['yml-node'];
+                const sequence = (binding !== undefined && resolveSectionYamlBinding(binding).kind === 'sequence')
+                    || definition.dynamic?.kind === 'sequence' || multipleProcessors;
                 node?.item?.setKind(sequence ? ETreeItemKind.Sequence : ETreeItemKind.Map).setText(undefined);
             } else if (multipleProcessors && node?.item?.isMap()) {
-                const fields = node.item.getChildren();
-                node.item.removeChildrenNotInTags([]);
-                node.item.setKind(ETreeItemKind.Sequence).setText(undefined);
-
-                for (const pname of processorNames) {
-                    const entry = node.item.createChild('-').setKind(ETreeItemKind.Map);
-                    fields.forEach(field => entry.addChild(field.clone(entry)));
-                    entry.setValue('pname', pname);
-                }
+                this.migrateMap(node.item, Array.from(processorNames, value => ({ name: 'pname', value })));
+            } else if (node?.item?.isMap() && definition.ui['yml-node'] !== undefined
+                && resolveSectionYamlBinding(definition.ui['yml-node']).kind === 'sequence') {
+                const selectors = (definition.subsections ?? []).flatMap(child => {
+                    const binding = child.ui['yml-node'];
+                    return typeof binding === 'object' && binding.optional && 'value' in binding ? [binding] : [];
+                });
+                this.migrateMap(node.item, selectors);
             }
         }
         return node;
     }
 
-    /** Initializes only a newly created section's fields, converting display defaults to storage units. */
-    private applyDefaults(branch: DebugAdapterSectionDefinition[]): void {
+    /** Identifies static branches with initial values, without materializing empty or optional children. */
+    private hasInitialValues(definition: DebugAdapterSectionDefinition): boolean {
+        const { ui, subsections } = definition;
+        if (ui.readOnly || ui.condition === false || ui.select === false) {
+            return false;
+        }
+        const hasOptionDefaults = !ui.repeatableOptions && ui.options.some(option => storedOptionDefault(option) !== undefined);
+        return ui.select === true || hasOptionDefaults || !!subsections?.some(child => this.hasInitialValues(child));
+    }
+
+    /** Fills missing fields and initializes static children, retaining values in shared layout containers. */
+    private applyDefaults(branch: DebugAdapterSectionDefinition[], entry?: ITreeItem<CTreeItem>): void {
+        if (!entry && branch.at(-1)!.ui.repeatableOptions) {
+            return;
+        }
         const debuggerWrap = this.ensureDebugger();
-        branch.at(-1)!.ui.options.forEach(option => {
-            if (option.default !== undefined) {
-                const value = option.type === 'number' ? Number(option.default) * (option.scale ?? 1) : option.default;
-                debuggerWrap.setSectionParameter(this.yamlPath(branch), option['yml-node'], value, option.pname);
+        const path = this.yamlPath(branch);
+        const container = debuggerWrap.getSection(path)?.item;
+        if (!container) {
+            return;
+        }
+
+        const options = branch.at(-1)!.ui.options;
+        const sequence = container.isSequence();
+        const nodes = optionSiblingEntries(container);
+        const rows = nodes.map(node => (node.toObject() ?? {}) as Record<string, unknown>);
+        if (sequence && !entry) {
+            for (const option of options) {
+                if (option.default !== undefined && !rows.some(row => !option.pname || row.pname === option.pname)) {
+                    rows.push(option.pname ? { pname: option.pname } : {});
+                }
             }
-        });
+        }
+        const config = options.some(option => typeof option.condition === 'string' && option.default !== undefined)
+            ? configWithDefaults(effectiveDebugConfiguration(this.resolvedSections(), debuggerWrap.settingsConfiguration), this.defaults) : undefined;
+        const defaults = visibleOptionDefaults(rows.map((stored, index) => ({
+            stored,
+            options: sequence ? options.filter(option => !option.pname || option.pname === stored.pname) : options,
+            initialize: sequence ? !entry || nodes[index] === entry : nodes[index] === container,
+        })), config);
+        for (const [index, values] of defaults.entries()) {
+            if (Object.keys(values).length === 0) {
+                continue;
+            }
+            const target = nodes[index] ?? container.createChild('-').fromObject(rows[index]);
+            for (const [key, value] of Object.entries(values)) {
+                target.createChild(key).fromObject(value);
+            }
+        }
+
+        for (const child of branch.at(-1)!.subsections ?? []) {
+            if (!this.hasInitialValues(child)) {
+                continue;
+            }
+            const childBranch = [...branch, child];
+            const sharesParentStorage = this.yamlPath(childBranch).length === path.length;
+            if (sharesParentStorage || !this.node(childBranch)) {
+                const node = this.ensureBranch(childBranch);
+                if (node && child.ui.select === true) {
+                    child.switch?.write(node, true);
+                }
+                this.applyDefaults(childBranch);
+            }
+        }
     }
 }

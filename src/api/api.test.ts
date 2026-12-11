@@ -96,11 +96,14 @@ describe('Csolution Extension APIv2', () => {
             solutionCreator,
             buildTaskProvider,
             dataManager,
-            { getCsolution: jest.fn(), loadState: {} },
+            { getCsolution: jest.fn(), getDocManager: jest.fn(), onDidChangeLoadState: jest.fn(), loadState: {} },
             { getPacksInfo: jest.fn() },
             { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() },
             { executeCommand: jest.fn() },
             { convertSolution: jest.fn() },
+            { getClangdContext: jest.fn(), setClangdContext: jest.fn() },
+            { loadAndDebug: jest.fn(), attachDebugger: jest.fn() },
+            { getPyocdTaskResult: jest.fn() },
         );
     });
 

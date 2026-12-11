@@ -15,15 +15,14 @@
  */
 
 import * as React from 'react';
-import { AsyncStatus, switchAsyncStatus } from '../../../async-status';
-import { DropdownSelect } from '../../../common/components/dropdown-select';
+import { Dropdown } from '../../../common/components/dropdown';
 import { SearchableTreeView } from '../../../common/components/searchable-tree-view';
 import { TreeViewCategory, TreeViewItem } from '../../../common/components/tree-view';
-import { BoardHardwareOption, DeviceHardwareOption, compareDeviceId, labelForHardwareOption } from '../../cmsis-solution-types';
-import { HardwareLists } from '../../create-solution-dto';
+import { BoardHardwareOption, DeviceHardwareOption, labelForHardwareOption, recentHardwareKeys } from '../../cmsis-solution-types';
+import { HardwareKeys } from '../../create-solution-dto';
 import { HardwareSelection } from '../state/hardware-selection';
 import { CreateSolutionAction, CreateSolutionState, emptyHardwareLists } from '../state/reducer';
-import { ValidationErrors, validate } from '../state/validation';
+import { ValidationErrors } from '../state/validation';
 import './create-solution.css';
 import { HardwarePanel } from './hardware-panel';
 import './hardware-row.css';
@@ -40,208 +39,256 @@ export type HardwareRowProps = {
     onClose?: () => void;
 }
 
+type HardwareKind = 'Board' | 'Device';
+type HardwareOption = BoardHardwareOption | DeviceHardwareOption;
+
+function catalogEntries<T extends HardwareOption>(categories: TreeViewCategory<T>[]): T[] {
+    return categories.flatMap(category => [
+        ...category.items.map(item => item.value),
+        ...catalogEntries(category.categories),
+    ]);
+}
+
+function asHardwareSelection(option: HardwareOption | undefined): HardwareSelection | undefined {
+    if (option) {
+        return 'mountedDevices' in option ? { type: 'Boards', value: option } : { type: 'Devices', value: option };
+    }
+    return undefined;
+}
+
 export const HardwareRow = (props: HardwareRowProps) => {
-    const { state, disabled, webServicesEnabled, targetTypeFieldEnabled, dispatch } = props;
-    const validationErrors = validate(state, state.solutionExists, false);
-    const dropdownProps = { dispatch, hardwareInfo: state.hardwareInfo, disabled, };
-    const targetBoardMsg = 'Target selection includes microcontroller (MCU) devices, development boards and virtual platforms. The target for your solution is used to determine appropriate startup software and configure the build system';
-    const targetDeviceMsg = 'The microcontroller (MCU) device that is present on the development board, or a standalone microcontroller device, for example on a custom PCB';
+    const { state, disabled, webServicesEnabled, targetTypeFieldEnabled, dispatch, validationErrors } = props;
+    const { boards, devices } = state.hardwareLists.type === 'loaded' ? state.hardwareLists.result : emptyHardwareLists;
+    const board = state.boardSelection.value;
+    const device = state.deviceSelection.value;
+    const mountedDeviceKeys = React.useMemo(() => board && new Set(board.mountedDevices.map(({ key }) => key)), [board]);
+    const boardCatalog = React.useMemo(() => catalogEntries(boards), [boards]);
+    const deviceCatalog = React.useMemo(() => catalogEntries(devices), [devices]);
+    const [picker, setPicker] = React.useState<HardwareKind>();
+    const targetBoardHelp = 'Select a development board, or virtual platform';
+    const targetDeviceHelp = 'Select an MCU device, or virtual platform';
 
-
-    const clearSelection = (): void => {
-        dispatch({ type: 'CLEAR_BOARD_SELECTION' });
+    const closePicker = (kind: HardwareKind) => {
+        if (picker === kind) {
+            setPicker(undefined);
+            props.onClose?.();
+        }
     };
 
-    const convertHardwareSelection = (
-        hardware: { boardSelection?: BoardHardwareOption, deviceSelection?: DeviceHardwareOption }
-    ): HardwareSelection | undefined => {
-        if (hardware.boardSelection) {
-            return { type: 'Boards', value: hardware.boardSelection };
+    const openPicker = (kind: HardwareKind, empty = false) => {
+        setPicker(kind);
+        props.onOpen?.();
+        if (kind === 'Board') {
+            const boardPreview = empty ? undefined : board;
+            dispatch({ type: 'SET_BOARD_TREE_VIEW_SEARCH', search: boardPreview ? labelForHardwareOption(boardPreview) : '' });
+            dispatch({ type: 'SET_BOARD_PREVIEW', boardPreview });
+        } else {
+            const devicePreview = empty ? undefined : device;
+            dispatch({ type: 'SET_DEVICE_TREE_VIEW_SEARCH', search: devicePreview ? labelForHardwareOption(devicePreview) : '' });
+            dispatch({ type: 'SET_DEVICE_PREVIEW', devicePreview });
         }
-        if (hardware.deviceSelection) {
-            return { type: 'Devices', value: hardware.deviceSelection };
+    };
+
+    const loading = state.hardwareLists.type === 'idle' || state.hardwareLists.type === 'loading';
+    const loadingText = webServicesEnabled ? 'Loading using Web Service…' : 'Loading…';
+
+    const noEntriesMessage = (kind: HardwareKind) => {
+        if (loading) {
+            return <div>{loadingText}</div>;
+        }
+        if (state.hardwareLists.type === 'loaded') {
+            if (webServicesEnabled || (kind === 'Device' && board)) {
+                return <div>{`No ${kind}s found.`}</div>;
+            }
+            return <div>{kind} not found? Enable <a href="vscode://settings/cmsis-csolution.useWebServices">Use Web Services</a> in CMSIS Solution settings.</div>;
         }
         return undefined;
     };
 
-    const getHardwareAsyncStatus = (hardwareList: AsyncStatus<HardwareLists>, selectText: string, hardwareSelection: HardwareSelection | undefined) => {
-        const loadingCase = () => ({
-            boardsList: emptyHardwareLists.boards,
-            devicesList: emptyHardwareLists.devices,
-            hardwareText: webServicesEnabled ? 'Loading using Web Service…' : 'Loading…',
-        });
-        const { boardsList, devicesList, hardwareText } = switchAsyncStatus(hardwareList, {
-            loaded: treeViewList => ({
-                boardsList: treeViewList.boards,
-                devicesList: treeViewList.devices,
-                hardwareText: hardwareSelection ? labelForHardwareOption(hardwareSelection.value) : selectText
-            }),
-            error: () => ({
-                boardsList: emptyHardwareLists.boards,
-                devicesList: emptyHardwareLists.devices,
-                hardwareText: selectText
-            }),
-            loading: loadingCase,
-            idle: loadingCase,
-        });
-        return { boardsList, devicesList, hardwareText };
-    };
-
-    const { devicesList, hardwareText: deviceText } = getHardwareAsyncStatus(
-        state.hardwareLists,
-        'Select Device',
-        convertHardwareSelection({ deviceSelection: state.deviceSelection.value })
-    );
-
-    const { boardsList, hardwareText: boardText } = getHardwareAsyncStatus(
-        state.hardwareLists,
-        'Select Board',
-        convertHardwareSelection({ boardSelection: state.boardSelection.value })
-    );
-
-    const getNoEntriesFoundAsyncStatus = (hardwareList: AsyncStatus<HardwareLists>, entryCategory: string): React.JSX.Element => {
-        const loadingCase = () => ({
-            message: <div><br />{webServicesEnabled ? `Loading ${entryCategory}s using Web Service…` : `Loading ${entryCategory}s…`}</div>
-        });
-        const { message } = switchAsyncStatus(hardwareList, {
-            loaded: () => ({
-                message: <div>
-                    {!webServicesEnabled && <div>
-                        <br />
-                        {`${entryCategory} not found?`}
-                        <br />
-                        <br />
-                        {'Enable'} <a href="vscode://settings/cmsis-csolution.useWebServices">Use Web Services</a> {'under'}
-                        <br />
-                        {'Settings - Extensions - CMSIS Solution'}
-                        <br />
-                    </div>}
-                    {webServicesEnabled && <div>
-                        <br />
-                        {`No ${entryCategory}s found.`}
-                    </div>}
-                </div>,
-            }),
-            error: () => ({
-                message: <div></div>
-            }),
-            loading: loadingCase,
-            idle: loadingCase,
-        });
-        return message;
-    };
-
+    const onSelectRecent = (selection: HardwareKeys) => dispatch({ type: 'SELECT_RECENT_HARDWARE', selection });
+    const pickerProps = { disabled, dispatch, loadingText: loading ? loadingText : undefined, openPicker, closePicker };
 
     return (
-        <div id="create-solution-hardware" className='form-row'>
-            <div className='hardware-config-row'>
-                <div className={'form-row' + (state.boardSelection ? '' : ' dropdown-select-placeholder')} title={targetBoardMsg}>
-                    <HardwareDropdown<BoardHardwareOption>
-                        rowProps={{ ...dropdownProps }}
-                        info={{ label: 'Target Board (Optional)', dropdownId: 'create-solution-board-target', text: boardText }}
-                        hardwareSelection={convertHardwareSelection({ boardSelection: state.boardSelection.value })}
-                        hardwarePreview={convertHardwareSelection({ boardSelection: state.boardPreview })}
-                        treeViewSearch={state.boardTreeViewSearch}
-                        noEntriesMessage={getNoEntriesFoundAsyncStatus(state.hardwareLists, 'Board')}
-                        treeViewList={boardsList}
-                        onChange={(val: string) => { dispatch({ type: 'SET_BOARD_TREE_VIEW_SEARCH', search: val }); }}
-                        onSelect={(item: BoardHardwareOption) => { dispatch({ type: 'SET_BOARD_PREVIEW', boardPreview: item }); }}
-                        onClear={state.boardSelection.value ? clearSelection : undefined}
-                        onOpen={props.onOpen}
-                        onClose={props.onClose}
+        <div id="create-solution-hardware" className="form-row">
+            <div className="hardware-config-row">
+                <div className="form-row" title={targetBoardHelp}>
+                    <HardwarePicker
+                        {...pickerProps}
+                        kind="Board"
+                        label="Target Board (Optional)"
+                        selection={board}
+                        recentKeys={recentHardwareKeys(state.hardwareHistory, 'boardKey')}
+                        catalog={boardCatalog}
+                        tree={boards}
+                        preview={state.boardPreview}
+                        hardwareInfo={state.hardwareInfo?.boardInfo?.key === state.boardPreview?.key ? state.hardwareInfo : undefined}
+                        search={state.boardTreeViewSearch}
+                        noEntriesMessage={noEntriesMessage('Board')}
+                        expanded={picker === 'Board'}
+                        onSelectRecent={boardKey => onSelectRecent({ boardKey })}
+                        onClear={() => dispatch({ type: 'CLEAR_BOARD_SELECTION' })}
+                        onSearch={search => dispatch({ type: 'SET_BOARD_TREE_VIEW_SEARCH', search })}
+                        onPreview={boardPreview => dispatch({ type: 'SET_BOARD_PREVIEW', boardPreview })}
                     />
                 </div>
-                <div className={'form-row' + (state.deviceSelection ? '' : ' dropdown-select-placeholder')} title={targetDeviceMsg}>
-                    <HardwareDropdown<DeviceHardwareOption>
-                        rowProps={{ ...dropdownProps }}
-                        info={{ label: 'Target Device', dropdownId: 'create-solution-device-target', text: deviceText }}
-                        hardwareSelection={convertHardwareSelection({ deviceSelection: state.deviceSelection.value })}
-                        hardwarePreview={convertHardwareSelection({ deviceSelection: state.devicePreview })}
-                        treeViewSearch={state.deviceTreeViewSearch}
-                        treeViewList={devicesList}
-                        noEntriesMessage={getNoEntriesFoundAsyncStatus(state.hardwareLists, 'Device')}
-                        onChange={(val: string) => { dispatch({ type: 'SET_DEVICE_TREE_VIEW_SEARCH', search: val }); }}
-                        onSelect={(item: DeviceHardwareOption) => { dispatch({ type: 'SET_DEVICE_PREVIEW', devicePreview: item }); }}
-                        itemPredicate={state.boardSelection.value && state.boardSelection.value.mountedDevices.length > 0 ?
-                            (item: TreeViewItem<DeviceHardwareOption>) =>
-                                !!state.boardSelection.value?.mountedDevices.some(md => compareDeviceId(md.id)(item.value.id))
-                            : undefined}
-                        onOpen={props.onOpen}
-                        onClose={props.onClose}
+                <div className="form-row" title={targetDeviceHelp}>
+                    <HardwarePicker
+                        {...pickerProps}
+                        kind="Device"
+                        label="Target Device"
+                        selection={device}
+                        recentKeys={recentHardwareKeys(state.hardwareHistory, 'deviceKey').filter(key => mountedDeviceKeys?.has(key) ?? true)}
+                        catalog={deviceCatalog}
+                        tree={devices}
+                        itemPredicate={mountedDeviceKeys && (item => mountedDeviceKeys.has(item.value.key))}
+                        preview={state.devicePreview}
+                        hardwareInfo={state.hardwareInfo?.deviceInfo?.key === state.devicePreview?.key ? state.hardwareInfo : undefined}
+                        search={state.deviceTreeViewSearch}
+                        noEntriesMessage={noEntriesMessage('Device')}
+                        expanded={picker === 'Device'}
+                        onSelectRecent={deviceKey => onSelectRecent({ deviceKey })}
+                        onClear={() => dispatch({ type: 'CLEAR_DEVICE_SELECTION' })}
+                        onSearch={search => dispatch({ type: 'SET_DEVICE_TREE_VIEW_SEARCH', search })}
+                        onPreview={devicePreview => dispatch({ type: 'SET_DEVICE_PREVIEW', devicePreview })}
                     />
                     {validationError(validationErrors.deviceSelection)}
                 </div>
-                {targetTypeFieldEnabled && <div className='form-row'>
-                    <label htmlFor='create-solution-target-type'>Target Type</label>
+                {targetTypeFieldEnabled && <div className="form-row">
+                    <label htmlFor="create-solution-target-type">Target Type</label>
                     <input
                         id="create-solution-target-type"
                         onChange={e => dispatch({ type: 'SET_TARGET_TYPE', targetType: e.target.value })}
                         value={state.targetType.value}
                         disabled={disabled}
                         placeholder="Enter target type"
-                        title='A descriptive name for your target' />
+                        title="A descriptive name for your target" />
                     {validationError(validationErrors.targetType)}
-                </div>
-                }</div>
+                </div>}
+            </div>
         </div>
     );
 };
 
-type HardwareDropdownProps<A extends BoardHardwareOption | DeviceHardwareOption> = {
-    rowProps: Pick<HardwareRowProps['state'], 'hardwareInfo'> & Pick<HardwareRowProps, 'dispatch'> & { disabled: boolean }
-    info: { dropdownId: string, label: string, text: string },
-    hardwareSelection: HardwareSelection | undefined;
-    hardwarePreview: HardwareSelection | undefined;
-    treeViewSearch: string;
-    treeViewList: TreeViewCategory<A>[];
+type HardwarePickerProps<T extends HardwareOption> = {
+    kind: HardwareKind;
+    label: string;
+    selection: T | undefined;
+    recentKeys: string[];
+    catalog: T[];
+    tree: TreeViewCategory<T>[];
+    itemPredicate?: (item: TreeViewItem<T>) => boolean;
+    preview: T | undefined;
+    hardwareInfo: CreateSolutionState['hardwareInfo'];
+    search: string;
     noEntriesMessage: React.ReactNode;
-    onChange: (val: string) => void;
-    onSelect: (item: A) => void;
-    itemPredicate?: (item: TreeViewItem<A>) => boolean;
-    onClear?: () => void;
-    onOpen?: () => void;
-    onClose?: () => void;
+    disabled: boolean;
+    loadingText?: string;
+    dispatch: React.Dispatch<CreateSolutionAction>;
+    expanded: boolean;
+    openPicker: (kind: HardwareKind, empty?: boolean) => void;
+    closePicker: (kind: HardwareKind) => void;
+    onSelectRecent: (key: string) => void;
+    onClear: () => void;
+    onSearch: (search: string) => void;
+    onPreview: (option: T) => void;
 }
 
-const HardwareDropdown = <A extends BoardHardwareOption | DeviceHardwareOption>(props: HardwareDropdownProps<A>) => {
-    const { hardwareSelection, hardwarePreview, rowProps: state, treeViewSearch, info, noEntriesMessage, onChange, onSelect, itemPredicate, onClear, onOpen, onClose } = props;
+const HardwarePicker = <T extends HardwareOption>(props: HardwarePickerProps<T>) => {
+    const { kind, label, selection, recentKeys, catalog, disabled, expanded } = props;
+    const target = kind.toLowerCase();
+    const browseLabel = `Browse for ${kind}`;
+    const comboId = `create-solution-${target}-target`;
+    const browserId = `create-solution-${target}-browser`;
+    const controls = React.useRef<HTMLDivElement>(null);
+    const browseButton = React.useRef<HTMLButtonElement>(null);
+    const catalogByKey = React.useMemo(() => new Map(catalog.map(option => [option.key, option])), [catalog]);
+    const options = recentKeys.map(key => catalogByKey.get(key)).filter(option => option !== undefined);
+    const selectLabel = `Select ${kind}`;
+    const historyLabel = `${kind} history`;
 
-    const dropdown = (closeDropdown: () => void) =>
-        <div className='searchtree-container'>
-            <div className='searchtreeview'>
-                <SearchableTreeView<A>
-                    onChange={val => onChange(val)}
-                    searchValue={treeViewSearch}
-                    topLevelCategories={props.treeViewList}
-                    itemPredicate={itemPredicate}
-                    onSelect={item => {
-                        onSelect(item.value);
+    const close = () => props.closePicker(kind);
+    return (
+        <>
+            <label htmlFor={comboId}>{label}</label>
+            <div className="hardware-combo" ref={controls}>
+                <button
+                    id={comboId}
+                    type="button"
+                    className="hardware-browse-button"
+                    ref={browseButton}
+                    title={browseLabel}
+                    aria-describedby={`${comboId}-value`}
+                    aria-expanded={expanded}
+                    aria-controls={expanded ? browserId : undefined}
+                    disabled={disabled}
+                    onClick={() => expanded ? close() : props.openPicker(kind)}
+                ><span id={`${comboId}-value`}>{selection ? labelForHardwareOption(selection) : props.loadingText ?? selectLabel}</span></button>
+                {selection && <button
+                    type="button"
+                    className="hardware-clear-button codicon codicon-close"
+                    title={`Clear ${kind}`}
+                    aria-label={`Clear ${kind}`}
+                    disabled={disabled}
+                    onClick={() => {
+                        close();
+                        props.onClear();
+                        browseButton.current?.focus();
                     }}
-                    noEntriesMessage={noEntriesMessage}
-                ></SearchableTreeView>
+                />}
+                {options.length > 0 && <div className="hardware-history">
+                    <span className="codicon codicon-chevron-down" aria-hidden="true" />
+                    <select aria-label={historyLabel} title={historyLabel} disabled={disabled} value="" onFocus={close} onChange={event => {
+                        if (event.target.value === 'browse') {
+                            props.openPicker(kind, true);
+                        } else {
+                            props.onSelectRecent(event.target.value);
+                            browseButton.current?.focus();
+                        }
+                    }}>
+                        <option hidden value="" />
+                        <option value="browse">{selectLabel}</option>
+                        {options.map(option => <option key={option.key} value={option.key}>{labelForHardwareOption(option)}</option>)}
+                    </select>
+                </div>}
             </div>
-            <div className='hardware-panel'>
-                <HardwarePanel
-                    hardwareSelection={hardwareSelection}
-                    hardwareInfo={state.hardwareInfo}
-                    onClick={closeDropdown}
-                    previewHardware={hardwarePreview}
-                    dispatch={state.dispatch} />
-            </div>
-        </div>;
-
-    const dropDownSelect = (
-        <DropdownSelect
-            id={info.dropdownId}
-            dropdownContent={dropdown}
-            label={info.label}
-            text={info.text}
-            disabled={state.disabled}
-            onClear={onClear}
-            onOpen={onOpen}
-            onClose={onClose}
-        />
+            <Dropdown
+                expanded={expanded}
+                dropdownClass="hardware-picker-dropdown"
+                triggerRef={controls}
+                onClose={close}
+                content={
+                    <div id={browserId} className="searchtree-container" onKeyDown={event => {
+                        if (event.key === 'Escape') {
+                            close();
+                            browseButton.current?.focus();
+                        }
+                    }}>
+                        <div className="searchtreeview">
+                            <SearchableTreeView<T>
+                                autoFocus
+                                searchValue={props.search}
+                                onChange={props.onSearch}
+                                topLevelCategories={props.tree}
+                                itemPredicate={props.itemPredicate}
+                                onSelect={item => props.onPreview(item.value)}
+                                noEntriesMessage={props.noEntriesMessage}
+                            />
+                        </div>
+                        <div className="hardware-panel">
+                            <HardwarePanel
+                                hardwareSelection={asHardwareSelection(selection)}
+                                hardwareInfo={props.hardwareInfo}
+                                previewHardware={asHardwareSelection(props.preview)}
+                                dispatch={props.dispatch}
+                                onClick={() => {
+                                    close();
+                                    browseButton.current?.focus();
+                                }}
+                            />
+                        </div>
+                    </div>
+                }
+            />
+        </>
     );
-
-    return dropDownSelect;
 };

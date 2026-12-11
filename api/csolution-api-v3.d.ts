@@ -15,10 +15,49 @@
  */
 
 import { CsolutionApiV2 } from './csolution-api-v2';
+import type * as vscode from 'vscode';
 
-/** API V3 retains the existing V2 operations. */
+/** API V3 retains the existing V2 operations, with build and managed pyOCD result capture. */
 export interface CsolutionApiV3 extends CsolutionApiV2 {
     dispose(): void;
+    /** Read device, board and common Arm documents. Omit target for the loaded active target. */
+    getDocuments(target?: CsolutionApiV3.DocumentTarget): Promise<CsolutionApiV3.DocumentInfo[]>;
+    /** Register a URL or copy a local file. An explicit add takes ownership of an existing entry. */
+    addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions): Promise<CsolutionApiV3.DocumentInfo>;
+    /** Download a PDF, reusing an existing copy unless overwrite is set. Concurrent calls share the transfer. */
+    downloadDocument(document: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions): Promise<CsolutionApiV3.DocumentInfo>;
+    /** Ask the user to obtain the document. Resolves with the imported copy. Dismissal rejects with cancelled. */
+    requestDocument(document: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest): Promise<CsolutionApiV3.DocumentInfo>;
+    /** Associate a local file with a URL. Omit localPath to select the file interactively. */
+    importDocument(document: CsolutionApiV3.DocumentKey, localPath?: string, options?: { overwrite?: boolean }): Promise<CsolutionApiV3.DocumentInfo>;
+    /** Remove the managed copy and derived files. Returns false if there is no managed copy. */
+    removeLocalCopy(document: CsolutionApiV3.DocumentKey): Promise<boolean>;
+    /** Remove a user entry and its managed folder. Returns false for missing and catalog entries. */
+    removeDocument(document: CsolutionApiV3.DocumentKey): Promise<boolean>;
+    /** Clear the pending request, retaining the document. */
+    clearDocumentRequest(document: CsolutionApiV3.DocumentKey): Promise<void>;
+    readonly onDidChangeDocuments: vscode.Event<CsolutionApiV3.DocumentsChangeEvent>;
+    /** Signals that the active solution's device, board or cores may have changed. */
+    readonly onDidChangeActiveTarget: vscode.Event<void>;
+    /** Load the program and start debugging with the active launch configuration. Resolves to true when VS Code starts the session, or false if it cannot start. */
+    loadAndDebug(): Promise<boolean>;
+    /** Connect the debugger to an existing target using the active attach configuration. Resolves to true when VS Code starts the attach session, or false if it cannot attach. */
+    attachDebugger(): Promise<boolean>;
+    /** Await captured output and completion of a CMSIS Solution task from any entry point. Repeated calls return the same promise. Rejects unknown executions, including builds from before capture was active. Results are retained while the execution handle remains reachable. */
+    getBuildResult(execution: vscode.TaskExecution): Promise<CsolutionApiV3.BuildResult>;
+    /** Latest completed build for the active loaded solution and target, including failures; undefined if none was observed. Excludes clean/setup tasks and does not wait for running builds. A recorded success does not establish that sources or artifacts are up to date. */
+    getBuildResult(): Promise<CsolutionApiV3.BuildResult | undefined>;
+    /**
+     * Await a managed cmsis-csolution.pyocd execution named CMSIS Load or CMSIS Run,
+     * including final shutdown output after terminal UI closure. Stopped tasks report 130.
+     * Retains the latest 20 completed executions; rejects unknown, unsupported or evicted handles.
+     * Repeated lookups return the same promise while retained. Already returned promises survive eviction.
+     * Output retains the last 256 Ki UTF-16 code units, prefixed with
+     * [Earlier pyOCD output truncated]\r\n if needed. Terminal forwarding is not truncated.
+     * Captures warnings even on exit code 0. Forced termination cannot recover unflushed
+     * output and may interrupt Windows helper forwarding. Results are in memory only.
+     */
+    getPyocdTaskResult(execution: vscode.TaskExecution): Promise<CsolutionApiV3.TaskResult>;
     /** Convert the loaded solution's active target without emitting conversion/configuration events. updateRte defaults to false. Rejects if no solution is loaded or an unexpected error occurs. */
     convertSolution(options?: { updateRte?: boolean }): Promise<CsolutionApiV3.ConvertResult>;
     /** Activate a solution file or directory in the current workspace using the existing command. */
@@ -49,6 +88,10 @@ export interface CsolutionApiV3 extends CsolutionApiV2 {
     getPackRootPath(): Promise<string>;
     /** Loaded solution's cbuild-run file path, or an empty string when unavailable. Does not generate the file. */
     getCbuildRunFile(): Promise<string>;
+    /** Active clangd context for the loaded solution, or undefined when no context is set or generateClangSetup is off. */
+    getClangdContext(): Promise<CsolutionApiV3.ClangdContext | undefined>;
+    /** Activate clangd information for a project file (*.cproject.yml, absolute or relative to the solution directory) in the loaded solution: write the setup, then run clangd.restart. Rejects when no solution is loaded, generateClangSetup is off, or projectFile does not match an active context. The promise does not wait for the language client or for the index. */
+    setClangdContext(projectFile: string): Promise<void>;
     /** Return current VS Code window tools-environment YAML, waiting for an in-progress Arm Tools activation. No solution or output file is required. Multi-root workspaces share one environment, not isolated per-folder tools. Arm Tools owns activation and its prompts. */
     getToolsEnvironment(): Promise<string>;
     /** Exact debugger adapter names from debug-adapters.yml, in declaration order, excluding aliases. No solution required. Rejects if the catalog cannot be loaded. */
@@ -62,6 +105,56 @@ export interface CsolutionApiV3 extends CsolutionApiV2 {
 }
 
 export namespace CsolutionApiV3 {
+    export interface DocumentTarget { device?: string; board?: string; cores?: string[] }
+    export type DocumentParent = { device: string } | { board: string } | { common: 'arm-docs' };
+    export interface DocumentKey { parent: DocumentParent; name: string }
+    export interface AddDocumentOptions { title?: string; category?: string; format?: 'pdf'; overwrite?: boolean }
+    export interface DownloadOptions {
+        overwrite?: boolean;
+        /** Milliseconds for the complete transfer, including Arm metadata lookup. Defaults to 120000. */
+        timeoutMs?: number;
+        /** Maximum PDF size in bytes. Omit for unlimited size. */
+        maxBytes?: number;
+        onProgress?: (bytes: number, total?: number) => void;
+    }
+    export interface DocumentError {
+        kind: 'login-required' | 'not-pdf' | 'html' | 'http' | 'network' | 'blocked' | 'too-large' | 'timeout' | 'cancelled' | 'missing-file' | 'exists' | 'unknown';
+        detail?: string;
+        url?: string;
+        at?: string;
+    }
+    export interface DocumentFailure extends Error { readonly error: DocumentError }
+    export interface DocumentRequest { by?: 'agent' | 'user'; reason: string; error?: DocumentError }
+    export interface DocumentInfo extends DocumentKey {
+        title: string;
+        category?: string;
+        location: 'pack' | 'web' | 'link' | 'local';
+        user: boolean;
+        /** Absolute path of the existing local file, suitable for reading. */
+        path?: string;
+        /** Managed directory for the document and its derived files. */
+        folder?: string;
+        arm?: { id: string; version: string; resolvedVersion?: string; versionLabel?: string };
+        requested?: { by: 'agent' | 'user'; reason: string; at: string };
+        error?: DocumentError;
+    }
+    /** Omitted keys indicate that consumers should refresh the entire list. */
+    export interface DocumentsChangeEvent { documents?: DocumentKey[] }
+
+    export interface TaskResult {
+        /** The exit code of pyOCD. The value is 130 for a stopped task; undefined if unavailable before capture starts. */
+        exitCode?: number;
+        /** The text that the task wrote to its terminal, in observed delivery order, subject to the documented tail limit and truncation notice. */
+        output: string;
+    }
+
+    export interface BuildResult {
+        /** Runner exit code, including negative toolbox error codes. Undefined for skipped tasks, cancellation without a nonzero code, or unavailable results. Only 0 means success. */
+        exitCode?: number;
+        /** Combined output as emitted to the terminal, including formatting and successful-build warnings. */
+        output: string;
+    }
+
     export interface ConvertResult {
         success: boolean;
         severity: 'abort' | 'error' | 'warning' | 'info' | 'success';
@@ -74,6 +167,15 @@ export namespace CsolutionApiV3 {
             info?: string[];
         };
         toolsOutputMessages?: string[];
+    }
+
+    export interface ClangdContext {
+        /** Absolute path to the project file (*.cproject.yml). */
+        projectFile: string;
+        /** Context name (project[.build]+target). */
+        context: string;
+        /** Absolute folder of its compile_commands.json. */
+        compileCommandsDir: string;
     }
 
     export interface Toolchain {

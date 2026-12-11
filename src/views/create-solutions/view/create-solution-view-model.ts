@@ -31,11 +31,13 @@ const MESSAGE_TIMEOUT = 10000;
 const TEMPLATE_PREFIX = 'template::';
 
 type ResponseChannel =
-    | 'connectedDevice'
     | 'draftProject'
     | 'draftProjects'
+    | 'hardwareDefaults'
+    | 'hardwareHistory'
     | 'hardwareInfo'
     | 'platform'
+    | 'recentHardware'
     | 'solutionLocation'
     | 'targets'
     | 'webServices';
@@ -87,6 +89,7 @@ export class CreateSolutionViewModel {
     private lastExistenceQuery = '';
     private latestExistenceRequestId = '';
     private dropdownOpen = false;
+    private hasSelectedHardware = false;
 
     public constructor(
         private readonly messageHandler: MessageHandler<IncomingMessage, OutgoingMessage>,
@@ -160,6 +163,7 @@ export class CreateSolutionViewModel {
         this.unsubscribeMessages = this.messageHandler.subscribe(this.handleIncomingMessage);
         this.request({ type: 'GET_PLATFORM' });
         this.request({ type: 'GET_STATE_USE_WEBSERVICES' });
+        this.request({ type: 'DATA_GET_HARDWARE_HISTORY' });
         this.request({ type: 'DATA_GET_TARGETS' });
         this.request({ type: 'DATA_GET_DEFAULT_LOCATION' });
     }
@@ -175,6 +179,18 @@ export class CreateSolutionViewModel {
     }
 
     public dispatch = (action: CreateSolutionAction): void => {
+        const confirmedSelection = action.type === 'SET_BOARD_SELECTION' || action.type === 'SET_DEVICE_SELECTION';
+        if (confirmedSelection || action.type === 'SELECT_RECENT_HARDWARE'
+            || action.type === 'CLEAR_BOARD_SELECTION' || action.type === 'CLEAR_DEVICE_SELECTION') {
+            this.hasSelectedHardware = true;
+            this.latestRequestByChannel.delete('hardwareDefaults');
+            this.latestRequestByChannel.delete('recentHardware');
+        }
+        if (action.type === 'SELECT_RECENT_HARDWARE') {
+            this.request({ type: 'DATA_SELECT_RECENT_HARDWARE', selection: action.selection });
+            return;
+        }
+
         const previousState = this.state;
         const nextState = createSolutionReducer(this.state, action);
         if (nextState !== this.state) {
@@ -182,6 +198,13 @@ export class CreateSolutionViewModel {
                 this.latestRequestByChannel.delete('draftProject');
             }
             this.state = nextState;
+            if (confirmedSelection) {
+                const selection = {
+                    boardKey: nextState.boardSelection.value?.key,
+                    deviceKey: nextState.deviceSelection.value?.key,
+                };
+                this.request({ type: 'SAVE_HARDWARE_SELECTION', selection });
+            }
             this.snapshot = this.createSnapshot();
             this.listeners.forEach(listener => listener());
             this.requestDependentData(previousState, action);
@@ -285,6 +308,23 @@ export class CreateSolutionViewModel {
     }
 
     private readonly handleIncomingMessage = (message: IncomingMessage): void => {
+        if (message.type === 'REFRESH_HARDWARE_HISTORY') {
+            this.latestRequestByChannel.delete('recentHardware');
+            this.request({ type: 'DATA_GET_HARDWARE_HISTORY' });
+            if (this.latestRequestByChannel.has('hardwareDefaults')) {
+                this.request({ type: 'DATA_GET_HARDWARE_DEFAULTS' });
+            }
+            return;
+        }
+        if (message.type === 'REFRESH_HARDWARE') {
+            if (message.resetSelection) {
+                this.hasSelectedHardware = false;
+                this.latestRequestByChannel.delete('recentHardware');
+            }
+            this.latestRequestByChannel.delete('hardwareDefaults');
+            this.request({ type: 'DATA_GET_TARGETS' });
+            return;
+        }
         if (message.type === 'REQUEST_SUCCESSFUL' || message.type === 'REQUEST_FAILED') {
             const pending = this.pendingRequests.get(message.requestId);
             if (!pending || pending.requestType !== message.requestType) {
@@ -304,7 +344,17 @@ export class CreateSolutionViewModel {
         }
 
         const channel = this.getResponseChannel(message.type);
-        if (channel && this.latestRequestByChannel.get(channel) !== message.requestId) {
+        if (this.latestRequestByChannel.get(channel) !== message.requestId) {
+            return;
+        }
+        this.latestRequestByChannel.delete(channel);
+        if (message.type === 'RECENT_HARDWARE') {
+            const { board, device } = message.data;
+            if (board) {
+                this.dispatch({ type: 'SET_BOARD_SELECTION', boardSelection: board });
+            } else if (device) {
+                this.dispatch({ type: 'SET_DEVICE_SELECTION', deviceSelection: device });
+            }
             return;
         }
         this.dispatch({ type: 'INCOMING_MESSAGE', message });
@@ -359,19 +409,21 @@ export class CreateSolutionViewModel {
                     device,
                     fromAllPackVersions: this.state.fromAllPackVersions,
                 });
+            } else {
+                this.latestRequestByChannel.delete('draftProjects');
             }
         }
 
-        if (previousState.hardwareLists.type !== 'loaded' && this.state.hardwareLists.type === 'loaded') {
-            this.request({ type: 'DATA_GET_CONNECTED_DEVICE' });
+        if (!this.hasSelectedHardware && action.type === 'INCOMING_MESSAGE' && action.message.type === 'TARGET_DATA') {
+            this.request({ type: 'DATA_GET_HARDWARE_DEFAULTS' });
         }
         if (previousState.selectedDraftProjectId !== this.state.selectedDraftProjectId
             && this.state.selectedDraftProjectId) {
             this.request({ type: 'DATA_GET_DRAFTPROJECT_INFO', id: this.state.selectedDraftProjectId });
         }
-        if (action.type === 'SET_BOARD_PREVIEW') {
+        if (action.type === 'SET_BOARD_PREVIEW' && action.boardPreview) {
             this.request({ type: 'DATA_GET_BOARD_INFO', boardKey: action.boardPreview.key });
-        } else if (action.type === 'SET_DEVICE_PREVIEW') {
+        } else if (action.type === 'SET_DEVICE_PREVIEW' && action.devicePreview) {
             this.request({ type: 'DATA_GET_DEVICE_INFO', deviceKey: action.devicePreview.key });
         }
     }
@@ -402,7 +454,10 @@ export class CreateSolutionViewModel {
             case 'DATA_GET_DEFAULT_LOCATION': return 'solutionLocation';
             case 'DATA_GET_BOARD_INFO':
             case 'DATA_GET_DEVICE_INFO': return 'hardwareInfo';
-            case 'DATA_GET_CONNECTED_DEVICE': return 'connectedDevice';
+            case 'DATA_GET_HARDWARE_DEFAULTS': return 'hardwareDefaults';
+            case 'DATA_GET_HARDWARE_HISTORY':
+            case 'SAVE_HARDWARE_SELECTION': return 'hardwareHistory';
+            case 'DATA_SELECT_RECENT_HARDWARE': return 'recentHardware';
             case 'GET_PLATFORM': return 'platform';
             case 'DATA_GET_DATAMANAGER_APPS': return 'draftProjects';
             case 'GET_STATE_USE_WEBSERVICES': return 'webServices';
@@ -411,12 +466,14 @@ export class CreateSolutionViewModel {
         }
     }
 
-    private getResponseChannel(type: Exclude<IncomingMessage['type'], 'REQUEST_SUCCESSFUL' | 'REQUEST_FAILED'>): ResponseChannel {
+    private getResponseChannel(type: Exclude<IncomingMessage['type'], 'REQUEST_SUCCESSFUL' | 'REQUEST_FAILED' | 'REFRESH_HARDWARE' | 'REFRESH_HARDWARE_HISTORY'>): ResponseChannel {
         switch (type) {
+            case 'HARDWARE_HISTORY': return 'hardwareHistory';
             case 'TARGET_DATA': return 'targets';
             case 'SOLUTION_LOCATION': return 'solutionLocation';
             case 'HARDWARE_INFO': return 'hardwareInfo';
-            case 'CONNECTED_BOARD': return 'connectedDevice';
+            case 'HARDWARE_DEFAULTS': return 'hardwareDefaults';
+            case 'RECENT_HARDWARE': return 'recentHardware';
             case 'PLATFORM': return 'platform';
             case 'DATAMANAGER_APPS_DATA': return 'draftProjects';
             case 'STATE_USE_WEBSERVICES': return 'webServices';

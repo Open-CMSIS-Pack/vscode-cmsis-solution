@@ -26,9 +26,11 @@ import { IDocRef } from '../../../doc-manager/docs-yaml-file';
 
 export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
 
-    public createHardwareNodes(csolution: CSolution, cbuild?: CTreeItem): Map<string, COutlineItem> {
-        const hardwareTreeNodes = new Map<string, COutlineItem>();
-
+    public createHardwareNodes(
+        csolution: CSolution,
+        cbuild?: CTreeItem,
+        hardwareTreeNodes = new Map<string, COutlineItem>(),
+    ): Map<string, COutlineItem> {
         this.addHardwareNode(hardwareTreeNodes, csolution, true, cbuild);
         this.addHardwareNode(hardwareTreeNodes, csolution, false, cbuild);
 
@@ -37,25 +39,31 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
 
     private addHardwareNode(hardwareTreeNodes: Map<string, COutlineItem>, csolution: CSolution, isBoard: boolean, cbuild?: CTreeItem): void {
         const hardwareType = isBoard ? 'board' : 'device';
-        const hardwareItem = this.createHardwareNode(new COutlineItem(hardwareType), isBoard, csolution, cbuild);
-
-        if (hardwareItem) {
-            const hardwareName = hardwareItem.getAttribute('hardwareName');
-            if (hardwareName) {
-                hardwareTreeNodes.set(hardwareName, hardwareItem);
-            }
+        const hardwareName = isBoard ? csolution.getBoardName() : csolution.getDeviceNameWithVendor();
+        if (!hardwareName) {
+            return;
         }
+
+        let hardwareItem = hardwareTreeNodes.get(hardwareName);
+        if (hardwareItem && isBoard) {
+            return;
+        }
+        if (!hardwareItem) {
+            hardwareItem = this.createHardwareNode(hardwareName, isBoard, csolution);
+            hardwareTreeNodes.set(hardwareName, hardwareItem);
+        }
+
+        this.createDbgConfigNode(hardwareItem, isBoard, cbuild);
+
+        for (const doc of this.docManager?.getBooks(hardwareName, hardwareType, cbuild ?? csolution.getCbuildTop()) ?? []) {
+            this.createBookNode(hardwareItem, doc);
+        }
+        hardwareItem.getChildren().sort((a, b) =>
+            Number(a.getTag() === 'book') - Number(b.getTag() === 'book')
+            || (a.getAttribute('label') ?? '').localeCompare(b.getAttribute('label') ?? ''));
     }
 
-    private createHardwareNode(hardwareItem: COutlineItem, isBoard: boolean, csolution: CSolution, cbuild?: CTreeItem): COutlineItem | undefined {
-        const boardName = csolution.getBoardName();
-        const deviceName = csolution.getDeviceNameWithVendor();
-        const hardwareName = isBoard ? boardName : deviceName;
-
-        if (hardwareName == '') {
-            return undefined;
-        }
-
+    private createHardwareNode(hardwareName: string, isBoard: boolean, csolution: CSolution): COutlineItem {
         const boardPackName = csolution.getBoardPack();
         const devicePackName = csolution.getDevicePack();
         const hardwarePackName = isBoard ? boardPackName : devicePackName;
@@ -65,7 +73,7 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
             `- from pack: \`${hardwarePackName}\`${buildPackOverviewLink(hardwarePackName)}`;
 
         const parentTag = isBoard ? 'board' : 'device';
-        hardwareItem.setTag(parentTag);
+        const hardwareItem = new COutlineItem(parentTag);
         hardwareItem.setAttribute('hardwareName', hardwareName);
         hardwareItem.addFeature('docParent');
         hardwareItem.setAttribute('label', `${isBoard ? 'Board' : 'Device'}: ${hardwareName}`);
@@ -73,18 +81,17 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         hardwareItem.setAttribute('iconPath', isBoard ? 'circuit-board' : 'chip');
         hardwareItem.setAttribute('tooltip', tooltip);
 
-        // add dbgconfig file
-        this.createDbgConfigNode(hardwareItem, isBoard, cbuild);
-
-        // create children
-        for (const doc of this.docManager?.getBooks(hardwareName, parentTag, cbuild ?? csolution.getCbuildTop()) ?? []) {
-            this.createBookNode(hardwareItem, doc);
-        }
-
         return hardwareItem;
     }
 
     private createBookNode(hardwareItem: COutlineItem, doc: IDocRef) {
+        if (hardwareItem.getChildren().some(item => item.getTag() === 'book'
+            && item.getAttribute('docParentTag') === doc.parentTag
+            && item.getAttribute('docParentId') === doc.parentId
+            && item.getAttribute('docName') === doc.name)) {
+            return;
+        }
+
         const title = doc.title;
         if (!title) {
             return;
@@ -96,12 +103,16 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         }
 
         const locationType = doc.locationType;
-        const tooltip = [filePath];
+        const tooltip = [`\`${filePath}\``];
         if (locationType === 'P' && doc.mode !== 'user') {
             const packId = this.docManager?.file.getDocParent(doc.parentId, doc.parentTag)?.packId;
             if (packId) {
                 tooltip.push(`From pack: \`${packId}\``);
             }
+        }
+        if (doc.requested) {
+            tooltip.push(`Requested: ${doc.requested.reason}`);
+            hardwareItem.setAttribute('description', 'Document requested');
         }
         if (doc.error) {
             tooltip.push(`Error: ${doc.error}`);
@@ -109,6 +120,9 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
 
         const bookItem = hardwareItem.createChild('book');
         bookItem.setAttribute('label', title);
+        if (doc.requested) {
+            bookItem.setAttribute('description', 'Requested');
+        }
         bookItem.setAttribute('expandable', '0');
         bookItem.setAttribute('resourcePath', filePath);
         bookItem.setAttribute('docPath', filePath);
@@ -122,11 +136,17 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         bookItem.addFeature('docFile');
         if (locationType === 'W') {
             bookItem.addFeature('webDoc');
+            if (doc.isPdf()) {
+                bookItem.addFeature('pdfDoc');
+            }
         } else if (locationType === 'H') {
             bookItem.addFeature('webLink');
         }
         if (doc.mode === 'user') {
             bookItem.addFeature('userDoc');
+        }
+        if (this.docManager?.hasLocalCopy(doc)) {
+            bookItem.addFeature('localCopy');
         }
 
         const useCommand = isWebAddress(filePath) || !filePath.toLowerCase().endsWith('.md');
@@ -157,6 +177,10 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
 
         const fileName = file.getText() ?? '';
         const filePath = file.resolvePath(fileName);
+        if (hardwareItem.getChildren().some(item => item.getTag() === 'file'
+            && item.getAttribute('resourcePath') === filePath)) {
+            return;
+        }
         const dbgConfFile = path.basename(fileName);
         const dbgConfigEntry = file.getParent();
 

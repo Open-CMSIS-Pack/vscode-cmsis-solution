@@ -15,7 +15,7 @@
  */
 
 import * as vscode from 'vscode';
-import { VcpkgManager as VcpkgManagerExtension, EnvironmentManagerExtension } from '@arm-software/vscode-environment-manager';
+import { VcpkgManager as VcpkgManagerExtension, EnvironmentManagerExtension, VcpkgResults } from '@arm-software/vscode-environment-manager';
 import * as dependencies from './default-tools-dependencies';
 
 const EXTENSION_PACKAGE_NAME = 'environment-manager';
@@ -27,26 +27,37 @@ export const DEFAULT_VCPKG_FILENAME = 'vcpkg-configuration.json';
 
 export interface VcpkgManager {
     acquireDefaultToolsetMdk(): Promise<void>;
-    awaitActivation(): Promise<void>;
+    /**
+     * Waits for workspace tool activation to settle.
+     * @param timeoutMs Optional bound for this wait; the underlying activation
+     * continues and later calls can still observe its completion.
+     * @param scope Optional owning workspace folder: the wait then keys on that
+     * folder's environment instead of any window-wide activation.
+     */
+    awaitActivation(timeoutMs?: number, scope?: vscode.Uri): Promise<void>;
+    /** Latest activation results; undefined before activation and after deactivation. */
+    readonly results: VcpkgResults | undefined;
+    /** Fires with new activation results, and with undefined on deactivation. */
+    readonly onDidChangeResults: vscode.Event<VcpkgResults | undefined>;
 }
 
 class VcpkgManagerImpl implements VcpkgManager {
 
-    static _instance: VcpkgManager | null = null;
-    private activationComplete = false;
-    private activationPromise: Promise<void> | undefined;
-
-    static get instance(): VcpkgManager {
-        if (VcpkgManagerImpl._instance === null) {
-            return new VcpkgManagerImpl();
-        }
-        return VcpkgManagerImpl._instance;
-    }
+    private readonly completedScopes = new Set<string>();
+    private readonly activationPromises = new Map<string, Promise<void>>();
+    private activationError: Error | undefined;
+    private apiEventsSubscribed = false;
+    private latestResults: VcpkgResults | undefined;
+    private readonly resultsEmitter = new vscode.EventEmitter<VcpkgResults | undefined>();
+    public readonly onDidChangeResults = this.resultsEmitter.event;
 
     constructor(
         private vcpkgApi?: VcpkgManagerExtension,
     ) {
-        VcpkgManagerImpl._instance = this;
+    }
+
+    public get results(): VcpkgResults | undefined {
+        return this.latestResults;
     }
 
     private async getApi(): Promise<VcpkgManagerExtension> {
@@ -59,9 +70,28 @@ class VcpkgManagerImpl implements VcpkgManager {
             }
         }
         if (this.vcpkgApi !== undefined) {
+            this.subscribeApiEvents(this.vcpkgApi);
             return this.vcpkgApi;
         }
         return Promise.reject('Arm Environment Manager extension not available');
+    }
+
+    private subscribeApiEvents(api: VcpkgManagerExtension): void {
+        if (this.apiEventsSubscribed) {
+            return;
+        }
+        this.apiEventsSubscribed = true;
+        api.onDidActivate(results => {
+            this.latestResults = results;
+            this.resultsEmitter.fire(results);
+        });
+        api.onDidDeactivate(() => {
+            // A deactivated environment must be awaited again before tools are used.
+            this.completedScopes.clear();
+            this.activationError = undefined;
+            this.latestResults = undefined;
+            this.resultsEmitter.fire(undefined);
+        });
     }
 
     public async acquireDefaultToolsetMdk() {
@@ -73,51 +103,103 @@ class VcpkgManagerImpl implements VcpkgManager {
         return vscode.workspace.getConfiguration(EXTENSION_PACKAGE_NAME).get<boolean>(CONFIG_ACTIVATE_WORKSPACE) ?? DEFAULT_ACTIVATE_WORKSPACE;
     }
 
-    protected async getWorkspaceVcpkgConfig() {
+    protected async getWorkspaceVcpkgConfig(scope?: vscode.Uri) {
         const configFileName = vscode.workspace.getConfiguration(EXTENSION_PACKAGE_NAME).get<string>(CONFIG_VCPKG_FILENAME) ?? DEFAULT_VCPKG_FILENAME;
-        const configFiles = await vscode.workspace.findFiles(configFileName, undefined, 1);
+        // Scoped lookups also match nested solution configurations within the folder.
+        const configFiles = await vscode.workspace.findFiles(
+            scope ? new vscode.RelativePattern(scope, `**/${configFileName}`) : configFileName, undefined, 1);
         return configFiles.at(0);
     }
 
-    public awaitActivation(): Promise<void> {
-        if (this.activationComplete) {
+    public awaitActivation(timeoutMs?: number, scope?: vscode.Uri): Promise<void> {
+        const scopeKey = scope?.fsPath ?? '';
+        if (this.completedScopes.has(scopeKey)) {
             return Promise.resolve();
         }
-        this.activationPromise ??= this.waitForActivation()
-            .then(() => {
-                this.activationComplete = true;
-            })
-            .finally(() => {
-                this.activationPromise = undefined;
-            });
-        return this.activationPromise;
+        let pending = this.activationPromises.get(scopeKey);
+        if (!pending) {
+            pending = this.waitForActivation(scope)
+                .then(() => {
+                    this.completedScopes.add(scopeKey);
+                })
+                .finally(() => {
+                    this.activationPromises.delete(scopeKey);
+                });
+            this.activationPromises.set(scopeKey, pending);
+        }
+        return timeoutMs === undefined
+            ? pending
+            : VcpkgManagerImpl.withTimeout(pending, timeoutMs);
     }
 
-    private async waitForActivation(): Promise<void> {
+    private static withTimeout(activation: Promise<void>, timeoutMs: number): Promise<void> {
+        return new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(
+                () => reject(new Error(`Tool activation did not complete within ${timeoutMs}ms`)),
+                timeoutMs,
+            );
+            activation.then(
+                () => {
+                    clearTimeout(timer);
+                    resolve();
+                },
+                error => {
+                    clearTimeout(timer);
+                    reject(error);
+                },
+            );
+        });
+    }
+
+    private async waitForActivation(scope?: vscode.Uri): Promise<void> {
         if (!this.doesActivateWorkspace()) {
             return Promise.reject('Activation on workspace open is disabled');
         }
-        const configFile = await this.getWorkspaceVcpkgConfig();
+        // The configuration presence check is folder-scoped; the settle below stays
+        // window-wide because the Environment Manager API does not attribute
+        // activation state to folders.
+        const configFile = await this.getWorkspaceVcpkgConfig(scope);
         if (configFile === undefined) {
-            return Promise.reject('Workspace does not contain an environment configuration');
+            return Promise.reject(scope
+                ? `Workspace folder '${scope.fsPath}' does not contain an environment configuration`
+                : 'Workspace does not contain an environment configuration');
         }
         const api = await this.getApi();
         if (api.getActiveTools().length > 0) {
             return;
         }
-        await new Promise<void>((resolve) => {
-            const handler = () => {
-                event.dispose();
-                resolve();
+        if (this.activationError && !api.isActivating()) {
+            throw this.activationError;
+        }
+        this.activationError = undefined;
+        await new Promise<void>((resolve, reject) => {
+            let failureCheck: ReturnType<typeof setInterval> | undefined;
+            const dispose = () => {
+                activationEvent.dispose();
+                failureEvent.dispose();
+                clearInterval(failureCheck);
             };
-            const event = api.onDidActivate(handler);
+            const activationEvent = api.onDidActivate(() => {
+                dispose();
+                resolve();
+            });
+            const failureEvent = api.onDidFailActivation(() => {
+                // Environment Manager may update registries and retry after this event.
+                // A failed registry update emits no further activation event.
+                failureCheck ??= setInterval(() => {
+                    if (!api.isActivating()) {
+                        dispose();
+                        this.activationError = new Error('Environment activation failed');
+                        reject(this.activationError);
+                    }
+                }, 100);
+            });
         });
     }
 }
 
 interface VcpkgManagerConstructor {
     new (vcpkgApi?: VcpkgManagerExtension): VcpkgManager;
-    readonly instance: VcpkgManager;
 }
 
 export const VcpkgManager: VcpkgManagerConstructor = VcpkgManagerImpl;

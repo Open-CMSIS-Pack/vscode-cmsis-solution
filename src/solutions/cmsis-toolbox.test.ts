@@ -21,12 +21,15 @@ import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { HandleBuildEnoent } from '../../src/tasks/build/handle-enoent';
 import { MockProcessManager, processManagerFactory } from '../vscode-api/runner/process-manager.factories';
 import { csolutionServiceFactory } from '../json-rpc/csolution-rpc-client.factory';
+import { environmentManagerFactory, MockEnvironmentManager } from '../desktop/env-manager.factories';
+import which from 'which';
 
 jest.mock('which', () => jest.fn((cmd) => Promise.resolve(path.join('path', 'to', cmd))));
 
 describe('CmsisToolbox', () => {
     let mockProcessManager: MockProcessManager;
     let mockHandleBuildEnoent : jest.MockedFunction<HandleBuildEnoent>;
+    let mockEnvironmentManager: MockEnvironmentManager;
     let toolbox: CmsisToolboxManager;
     let context: { subscriptions: Array<{ dispose: () => Promise<void> }>, workspaceState: { get: jest.Mock, update: jest.Mock } };
     let mockCsolutionService: jest.Mocked<ReturnType<typeof csolutionServiceFactory>>;
@@ -36,6 +39,7 @@ describe('CmsisToolbox', () => {
     beforeEach(async () => {
         mockProcessManager = processManagerFactory();
         mockHandleBuildEnoent = jest.fn();
+        mockEnvironmentManager = environmentManagerFactory({ PATH: path.join('activated', 'bin') });
         context = {
             subscriptions: [],
             workspaceState: { get: jest.fn(), update: jest.fn() }
@@ -46,7 +50,57 @@ describe('CmsisToolbox', () => {
             mockProcessManager,
             mockHandleBuildEnoent,
             mockCsolutionService,
+            mockEnvironmentManager,
         );
+    });
+
+    it('looks tools up in the activated PATH', async () => {
+        mockProcessManager.mockOutputLines(['Finished successfully']);
+
+        await toolbox.runCmsisTool('cpackget', ['arg'], onOutput);
+
+        expect(jest.mocked(which)).toHaveBeenCalledWith('cpackget',
+            { nothrow: true, path: path.join('activated', 'bin') });
+    });
+
+    it('runs tools in the active scope directory', async () => {
+        (mockEnvironmentManager as unknown as { activeScope?: { fsPath: string } }).activeScope =
+            { fsPath: path.join('/owning', 'B') };
+        mockProcessManager.mockOutputLines(['Finished successfully']);
+
+        await toolbox.runCmsisTool('cpackget', ['arg'], onOutput);
+
+        expect(mockProcessManager.spawn).toHaveBeenLastCalledWith(
+            expect.anything(), expect.anything(),
+            expect.objectContaining({ cwd: path.join('/owning', 'B') }),
+            expect.any(Function), undefined, undefined);
+    });
+
+    it('returns cancelled and releases the queue when cancelled while waiting for activation', async () => {
+        let releaseActivation!: () => void;
+        mockEnvironmentManager.resolveEnvironment.mockImplementationOnce(() =>
+            new Promise(resolve => { releaseActivation = () => resolve({ vars: {} } as never); }));
+        let cancelListener: (() => void) | undefined;
+        const cancellationToken = {
+            isCancellationRequested: false,
+            onCancellationRequested: jest.fn((listener: () => void) => {
+                cancelListener = listener;
+                return { dispose: jest.fn() };
+            }),
+        } as unknown as vscode.CancellationToken;
+        mockProcessManager.mockOutputLines(['Finished successfully']);
+
+        const cancelled = toolbox.runCmsisTool('cbuild', ['setup'], jest.fn(), cancellationToken);
+        const follower = toolbox.runCmsisTool('cbuild', ['--clean'], onOutput);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        cancelListener?.();
+
+        await expect(cancelled).resolves.toEqual([130, 'cbuild']);
+        await expect(follower).resolves.toEqual([0, path.join('path', 'to', 'cbuild')]);
+        expect(toolbox.isRunning()).toBe(false);
+        expect(mockProcessManager.spawn).not.toHaveBeenCalledWith(
+            expect.anything(), ['setup'], expect.anything(), expect.anything(), expect.anything(), expect.anything());
+        releaseActivation();
     });
 
     it('run tools sequentially in the right order', async () => {
@@ -83,12 +137,14 @@ describe('CmsisToolbox', () => {
 
     it('skip enqueuing redundant calls', async () => {
         mockProcessManager.mockOutputLines(['Finished successfully']);
+        const onSkipped = jest.fn();
         // call runCmsisTool concurrently
         const result1 = toolbox.runCmsisTool('cbuild', ['arg1', 'arg2'], onOutput);
-        const result2 = toolbox.runCmsisTool('cbuild', ['arg1', 'arg2'], onOutput);
+        const result2 = toolbox.runCmsisTool('cbuild', ['arg1', 'arg2'], onOutput, undefined, undefined, false, { onSkipped });
         // wait promises completion before checking expected values
         expect(await result1).toEqual([0, expect.anything()]);
         expect(await result2).toEqual([0, undefined]);
+        expect(onSkipped).toHaveBeenCalledTimes(1);
         expect(mockProcessManager.spawn).toHaveBeenCalledTimes(2);
         expect(mockProcessManager.spawn).toHaveBeenCalledWith(
             path.join('path', 'to', 'cbuild'), ['arg1', 'arg2'], expect.any(Object), expect.any(Function), undefined, undefined);

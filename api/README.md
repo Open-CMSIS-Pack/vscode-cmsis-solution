@@ -39,6 +39,142 @@ V3 is available through `getApi(3)`. It retains `getBoards`, `getDevices`,
 `getDraftProjects`, `createNewSolution`, and `build` with their V2 behavior.
 V2 is unchanged; the additional methods below are available only in V3.
 
+### Target documents
+
+`getDocuments()` reads the active target's device, board and core documentation from the
+inventory. It returns an empty list when no solution is loaded. Supply `{ device, board, cores }`
+to query explicitly using the full hardware names. Each result carries its `parent` and
+`name` and can be passed directly to the other document methods.
+
+```typescript
+const manual = await api.addDocument({ device: 'NXP::LPC4300' }, pdfUrl, { format: 'pdf' });
+const copy = await api.downloadDocument(manual);
+const localPath = copy.path;
+```
+
+`addDocument` registers a URL or copies a local file. Re-adding an entry makes it a user
+document and updates the supplied metadata. Use `format: 'pdf'` for a direct PDF URL
+without a filename extension. User-added Arm documentation under `{ common: 'arm-docs' }`
+appears for all targets. A download reuses the local copy by default. Pass `overwrite: true`
+to refresh it. The initiating caller can set `timeoutMs`, `maxBytes`, and `onProgress`.
+
+For a manual behind a login, register its landing page and call
+`await api.requestDocument(manual, { reason: 'Read the register map' })`. The user can
+open the page and select the downloaded file. The promise returns the document with its
+local path. Dismissing the prompt rejects with `error.kind === 'cancelled'` and leaves
+the request visible in the CMSIS view. `clearDocumentRequest` clears the mark.
+`importDocument(manual, localPath)` associates an existing file with the same URL.
+Omitting the path opens the file picker.
+
+`removeLocalCopy` deletes the managed copy and its derived files and retains the reference.
+`removeDocument` deletes a user entry and its managed folder. Subscribe to
+`onDidChangeDocuments` for inventory and copy updates. An event without `documents`
+indicates a full refresh. `onDidChangeActiveTarget` signals when to query the active
+target again.
+
+### Start a debugger
+
+`await api.loadAndDebug()` starts the active launch configuration. `await api.attachDebugger()`
+uses the active attach configuration instead. Both wait for any in-progress configuration
+update and then for VS Code's startup decision. They resolve to `true` when VS Code starts
+debugging, or `false` when startup fails. If the workspace folder or the applicable configuration
+is missing, they resolve to `false` without requesting a session. The result describes startup,
+not how long the session runs or how it ends.
+
+### Await a build result
+
+`build()` returns the same VS Code `TaskExecution` as V2. Use `getBuildResult()` to
+await completion and read the captured output of that execution:
+
+```typescript
+const api = extension.getApi(3);
+const execution = await api.build({ rebuild: true });
+// execution.terminate() uses the existing VS Code task cancellation mechanism.
+const { exitCode, output } = await api.getBuildResult(execution);
+console.log(execution.task.name, exitCode, output);
+if (exitCode !== 0) {
+    // Failed, skipped, cancelled, or unavailable: do not assume success.
+}
+```
+
+Capture starts automatically for all tasks executed through the CMSIS Solution build
+provider, including UI commands, V2/V3 API calls, setup tasks, and resolved CMSIS build tasks
+from `tasks.json`. A handle obtained from VS Code task events can also be passed to
+`getBuildResult()`, including after the build finishes and through another V3 API instance.
+This does not cover arbitrary shell tasks or external `cbuild` processes.
+
+The result captures combined output exactly as emitted to the terminal, including warnings
+on successful builds and terminal formatting. Output verbosity follows the existing build
+settings. It uses the existing task runner and toolbox queue; no diagnostic command is run.
+The runner binds an implicit solution and target before entering that queue, so subsequent
+selection changes do not change which context is built or receives the cached result.
+On cancellation, the result waits for the runner to finish and includes its final output,
+even if VS Code has already closed the task terminal.
+
+`exitCode` is the runner's code (including negative toolbox error codes), or `undefined` when
+the task is skipped or ends without an available code. Cancellation never reports a zero
+code as success. A failure to start VS Code task execution rejects `build()`; a runner startup
+exception produces an undefined code and the error emitted to the terminal.
+
+`getBuildResult(execution)` returns the same promise on repeated calls. It rejects executions with
+no capture, including builds from before result capture was active. Capture is associated
+with the actual execution handle, rather than a task name or the latest build. The shared
+provider stores results in a WeakMap: output stays in memory while the execution handle
+remains reachable, and garbage collection timing is not guaranteed. Holding the returned
+promise also retains its result.
+
+Without an argument, `getBuildResult()` returns the latest completed build for the active
+loaded solution and target, or `undefined` if none was observed. It does not wait for a
+running build. Clean and setup tasks are excluded from this lookup; explicit handle lookup
+still works for them.
+
+```typescript
+const latest = await api.getBuildResult();
+const lastBuildSucceeded = latest?.exitCode === 0;
+```
+
+Latest means most recently completed, including failures, cancellation, and unavailable
+exit codes. A newer failure replaces an older success. This is historical information:
+changes to sources, configuration, dependencies, or artifacts can make a successful build
+out of date. The provider retains one latest result per observed solution/target until it
+is replaced or the provider is disposed; these cached results outlive their execution handles.
+
+### Await a managed pyOCD task result
+
+Use API V3 `getPyocdTaskResult(execution)` to retrieve the result of a managed
+**CMSIS Load** or **CMSIS Run** task (`cmsis-csolution.pyocd`). Get the execution
+handle from a VS Code task event or `executeTask()`. For **CMSIS Load+Run**, use
+each child’s handle.
+
+```typescript
+const execution = await vscode.tasks.executeTask(managedLoadTask);
+const result = await api.getPyocdTaskResult(execution);
+console.log(result.exitCode, result.output);
+```
+
+Capture starts automatically and continues if the terminal UI closes. The promise
+resolves when the task finishes. Repeated lookups return the same promise while
+the result is retained, including across API V3 instances.
+
+- **`exitCode?: number`** reports `130` for stopped tasks, even if pyOCD exits
+  with `0`. It can be unavailable if the execution ends before capture starts.
+- **`output: string`** includes stdout, stderr, warnings, and extension or helper
+  diagnostics in the order received, with the same formatting as the terminal.
+
+The provider keeps the last **256 Ki UTF-16 code units** per execution and retains
+active executions plus the **20 most recently completed results** in memory.
+Truncated results start with `[Earlier pyOCD output truncated]\r\n`. Terminal
+forwarding continues independently. Lookups for unknown, unsupported, or evicted
+handles reject. Promises already returned remain valid after eviction.
+
+During cancellation, output streams have up to **two seconds** to close after
+process exit. On Windows, the **six-second deadline from Stop** caps this wait if
+the helper has already exited. The helper also bounds its own wait for pyOCD’s
+output streams. If forced termination is attempted, the task allows up to **two
+more seconds** for output, even if no `exit` event arrives. If a deadline
+expires, the result preserves the output received so far and includes a
+diagnostic.
+
 ### Solution and Hardware Getters
 
 ```typescript
@@ -133,6 +269,28 @@ The command reloads solution files and requests build-information conversion;
 conversion itself can finish after this method resolves. If refresh fails, the
 selection remains persisted. Settings-file failures may also be reported by the
 extension's standard file-error reporter.
+
+### Clangd Context
+
+```typescript
+const current = await api.getClangdContext();
+// { projectFile: 'C:\\workspace\\App\\App.cproject.yml',
+//   context: 'App.Debug+Board',
+//   compileCommandsDir: 'C:\\workspace\\out\\App\\Board\\Debug' }
+await api.setClangdContext('C:\\workspace\\Other\\Other.cproject.yml');
+```
+
+`getClangdContext(): Promise<CsolutionApiV3.ClangdContext | undefined>` returns the
+loaded solution's active clangd context (`projectFile`, `context`, and absolute
+`compileCommandsDir`), or `undefined` when no solution is loaded, no clangd context
+is set, or `cmsis-csolution.generateClangSetup` is `false`.
+
+`setClangdContext(projectFile: string): Promise<void>` activates clangd information
+for the matching project file (`*.cproject.yml`, absolute or relative to the solution
+directory) in the loaded solution, writes the clangd configuration, and runs
+`clangd.restart` when registered. The promise does not wait for the language client
+or for the index. It rejects when `projectFile` is empty or does not match an active
+context, when no solution is loaded, or when `generateClangSetup` is `false`.
 
 ### Convert the Loaded Solution
 
@@ -401,6 +559,29 @@ deactivation. It logs both results and an explicit success message, then
 deactivates the solution and disposes the API in `finally`. Conversion event
 suppression is covered by the focused converter unit tests, not observable through
 the public extension API.
+
+#### Build and Build Result Smoke Mode
+
+Choose **Build and Build Results (Loaded Solution)** from the **API V3 Smoke Tests**
+picker. Preparation creates a fresh copy of the selection fixture with a small
+library project and [a controlled compiler warning](../test-data/api-v3-packs/build.c).
+Requires installed `ARM::CMSIS` and `ARM::Cortex_DFP` packs, a working registered
+AC6 compiler with its license, and the usual CMake/Ninja build tools. Downloads,
+web services, and automatic refresh on file changes are disabled. No board or
+debug probe is used.
+
+The scenario calls V3 `build()` and immediately awaits `getBuildResult(execution)`.
+It checks the returned task handle, exit code `0`, retained warning text, repeated
+promise lookup, JSON serialization, cross-instance lookup, and the latest result.
+It then replaces the disposable C source with a deliberate compiler error and
+builds again, checking a nonzero exit code, captured diagnostics, separate execution
+handles, output isolation, an unchanged first result, and the newer failure as
+the latest result. Initial setup must not populate latest results, unknown handles
+must reject, and V2 must not expose the new method.
+
+Each result wait has a two-minute deadline. Cleanup restores the C source,
+deactivates the solution, and disposes both API instances. Check the Debug Console
+for the explicit `API V3 build:` success message and any extension-host errors.
 
 #### Pack Smoke Modes
 

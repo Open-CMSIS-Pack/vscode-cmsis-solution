@@ -19,7 +19,10 @@ import * as vscode from 'vscode';
 import { DataManager } from '../../data-manager/data-manager';
 import * as manifest from '../../manifest';
 import { SolutionCreator } from '../../solutions/solution-creator';
+import { SolutionEventHub } from '../../solutions/solution-event-hub';
+import { SolutionManager } from '../../solutions/solution-manager';
 import { CommandsProvider } from '../../vscode-api/commands-provider';
+import { ConfigurationProvider } from '../../vscode-api/configuration-provider';
 import { MessageProvider } from '../../vscode-api/message-provider';
 import { WorkspaceFoldersProvider } from '../../vscode-api/workspace-folders-provider';
 import { WebviewManager, WebviewManagerOptions } from '../webview-manager';
@@ -48,9 +51,12 @@ export class CreateSolutionWebviewMain {
         context: vscode.ExtensionContext,
         solutionCreator: SolutionCreator,
         dataManager: DataManager,
-        messageProvider: MessageProvider,
-        commandsProvider: CommandsProvider,
+        private readonly messageProvider: MessageProvider,
+        private readonly commandsProvider: CommandsProvider,
         workspaceFoldersProvider: WorkspaceFoldersProvider,
+        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState' | 'onDidChangeLoadState'>,
+        private readonly eventHub: Pick<SolutionEventHub, 'onDidLoadPacks'>,
+        private readonly configuration: ConfigurationProvider,
         webviewManager?: WebviewManager<Messages.IncomingMessage, Messages.OutgoingMessage>,
         controller?: CreateSolutionController,
         dataModel?: CreateSolutionData,
@@ -64,6 +70,18 @@ export class CreateSolutionWebviewMain {
             context,
             this.webviewManager.asWebviewUri.bind(this.webviewManager),
             dataManager,
+            () => {
+                if (solutionManager.loadState.loaded) {
+                    const solution = solutionManager.getCsolution();
+                    const target = solution?.getActiveTargetTypeWrap();
+                    return {
+                        board: target?.board || solution?.getCbuildValue('board'),
+                        device: target?.device || solution?.getCbuildValue('device'),
+                    };
+                }
+                return undefined;
+            },
+            () => configuration.getConfigVariableOrDefault(manifest.CONFIG_USE_TARGET_HISTORY, true),
         );
         this.controller = controller ?? new CreateSolutionController(
             this.dataModel,
@@ -76,10 +94,36 @@ export class CreateSolutionWebviewMain {
 
     public async activate(context: vscode.ExtensionContext): Promise<void> {
         context.subscriptions.push(
+            this.commandsProvider.registerCommand(manifest.CLEAR_TARGET_HISTORY_COMMAND_ID, this.clearTargetHistory, this),
             this.webviewManager.onDidReceiveMessage(this.handleMessage, this),
+            this.webviewManager.onDidDispose(this.dataModel.reset, this.dataModel),
+            this.eventHub.onDidLoadPacks(() => this.refreshHardware(false)),
+            this.solutionManager.onDidChangeLoadState(({ previousState, newState }) => {
+                if (newState.loaded && (!previousState.loaded || previousState.solutionPath !== newState.solutionPath)) {
+                    this.refreshHardware(true);
+                }
+            }),
         );
-        this.webviewManager.activate(context);
-        this.webviewManager.onDidDispose(this.dataModel.reset.bind(this.dataModel));
+        this.configuration.onChangeConfiguration(() => {
+            void this.webviewManager.sendMessage({ type: 'REFRESH_HARDWARE_HISTORY' });
+        }, manifest.CONFIG_USE_TARGET_HISTORY);
+        await this.webviewManager.activate(context);
+    }
+
+    private async clearTargetHistory(): Promise<void> {
+        try {
+            await this.dataModel.clearHardwareHistory();
+            await this.webviewManager.sendMessage({ type: 'REFRESH_HARDWARE_HISTORY' });
+        } catch (error) {
+            this.messageProvider.showErrorMessage(`Failed to clear target history: ${error}`);
+        }
+    }
+
+    private refreshHardware(resetSelection: boolean): void {
+        if (this.webviewManager.isPanelActive) {
+            this.dataModel.resetHardware();
+            void this.webviewManager.sendMessage({ type: 'REFRESH_HARDWARE', resetSelection });
+        }
     }
 
     private async handleMessage(message: Messages.OutgoingMessage): Promise<void> {

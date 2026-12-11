@@ -22,19 +22,21 @@ import { CbuildRunYaml, CbuildRunYamlFile, DebugTopology } from '../solutions/fi
 import { solutionManagerFactory } from '../solutions/solution-manager.factories';
 import { commandsProviderFactory } from '../vscode-api/commands-provider.factories';
 import { AdapterJson, AdapterJsonFile } from './adapter-json-file';
-import { DebugLaunchProviderImpl } from './debug-launch-provider';
+import { DebugLaunchProviderImpl, UPDATE_DEBUG_TASKS_COMMAND_ID } from './debug-launch-provider';
 import { Configuration, LaunchJsonFile } from './launch-json-file';
 import { DebugAdapter, DebugAdaptersYamlFile, UISection } from './debug-adapters-yaml-file';
+import { sectionYamlNodeName } from './section-yaml-binding';
 import path from 'path';
 import { configurationProviderFactory } from '../vscode-api/configuration-provider.factories';
 import { DEBUG_ADAPTERS_YAML_FILE_PATH, DEBUG_TEMPLATES_FOLDER, PACKAGE_NAME } from '../manifest';
-import { Uri } from 'vscode';
+import { ConfigurationChangeEvent, EventEmitter, Uri, workspace, WorkspaceConfiguration } from 'vscode';
 import { TestDataHandler } from '../__test__/test-data';
+import { waitForPromises } from '../__test__/test-waits';
 import yaml from 'yaml';
 import { csolutionFactory } from '../solutions/csolution.factory';
 import { TasksJsonFile } from './tasks-json-file';
 import { PYOCD_TASK_TYPE } from './pyocd-task-provider';
-import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
+import { ETextFileResult, TextFile } from '@open-cmsis-pack/cmsis-common/text-file';
 
 class DebugLaunchProviderTest extends DebugLaunchProviderImpl   {
 
@@ -105,11 +107,18 @@ describe('DebugLaunchProvider', () => {
     const solutionFolder = path.join(workspaceFolder, 'solution');
     const solutionVscodeDir = path.join(solutionFolder, '.vscode.d');
 
+    beforeEach(() => {
+        jest.spyOn(workspace, 'getConfiguration').mockReturnValue({
+            get: () => JSON.parse(fs.readFileSync(launchJsonFile, 'utf8')).configurations,
+        } as unknown as WorkspaceConfiguration);
+    });
+
     afterAll(async () => {
         testDataHandler.dispose();
     });
 
     afterEach(() => {
+        jest.restoreAllMocks();
         testDataHandler.rmFile(tasksJsonFile);
         testDataHandler.rmFile(launchJsonFile);
         testDataHandler.rmDir(solutionVscodeDir);
@@ -632,6 +641,9 @@ describe('DebugLaunchProvider', () => {
                             if (section.options.every(opt => opt.default === undefined)) {
                                 return undefined;
                             } else if ('pname-options' in section) {
+                                if (section['yml-node'] === 'stdio') {
+                                    return [{ port: 4444 }];
+                                }
                                 return undefined;
                             } else {
                                 return {};
@@ -641,7 +653,7 @@ describe('DebugLaunchProvider', () => {
                         // eslint-disable-next-line @typescript-eslint/no-explicit-any
                         const debugParams = params.debug as Record<string, any>;
                         for (const section of adapter['user-interface'] ?? []) {
-                            const yamlNode = section['yml-node'] ? (debugParams[section['yml-node']] ??= initYamlNode(section)) : debugParams;
+                            const yamlNode = sectionYamlNodeName(section) ? (debugParams[sectionYamlNodeName(section)!] ??= initYamlNode(section)) : debugParams;
                             for (const option of section.options) {
                                 if (option.default) {
                                     if ('pname-options' in section && Array.isArray(yamlNode)) {
@@ -709,7 +721,7 @@ describe('DebugLaunchProvider', () => {
                             if (section.options.every(opt => opt.default === undefined)) {
                                 return undefined;
                             } else if ('pname-options' in section) {
-                                if (section['yml-node'] === 'telnet') {
+                                if (sectionYamlNodeName(section) === 'stdio') {
                                     return params.processors.map((p, idx) => ({ pname: p.pname, port: 4444 + idx }));
                                 }
                                 return params.processors.map(p => ({ pname: p.pname }));
@@ -721,7 +733,7 @@ describe('DebugLaunchProvider', () => {
                         // eslint-disable-next-line @typescript-eslint/no-explicit-any
                         const debugParams = params.debug as Record<string, any>;
                         for (const section of adapter['user-interface'] ?? []) {
-                            const yamlNode = section['yml-node'] ? (debugParams[section['yml-node']] ??= initYamlNode(section)) : debugParams;
+                            const yamlNode = sectionYamlNodeName(section) ? (debugParams[sectionYamlNodeName(section)!] ??= initYamlNode(section)) : debugParams;
                             for (const option of section.options) {
                                 if (option.default) {
                                     if ('pname-options' in section && Array.isArray(yamlNode)) {
@@ -751,6 +763,53 @@ describe('DebugLaunchProvider', () => {
                 });
             }
         });
+    });
+
+    it.each([
+        { adapterName: 'CMSIS-DAP@pyOCD', key: 'stdio' },
+        { adapterName: 'CMSIS-DAP@pyOCD', key: 'telnet' },
+        { adapterName: 'J-Link Server', key: 'stdio' },
+        { adapterName: 'J-Link Server', key: 'telnet' },
+    ])('generates single-core serial I/O launch arguments for $adapterName with $key YAML', async ({ adapterName, key }) => {
+        const source = new TextFile(path.join(workspaceFolder, 'serial.cbuild-run.yml'));
+        source.text = `cbuild-run:
+  solution: solution.csolution.yml
+  output:
+    - file: image.elf
+      type: elf
+      load: image+symbols
+  debugger:
+    name: ${adapterName}
+    gdbserver:
+      - port: 3333
+    ${key}:
+      - mode: monitor
+        port: 5555
+`;
+        expect(await source.save()).toBe(ETextFileResult.Success);
+        const buildRun = new CbuildRunYamlFile(source.fileName);
+        expect(await buildRun.load()).toBe(ETextFileResult.Success);
+
+        const provider = new DebugLaunchProviderTest();
+        provider.etaMock.renderObject.mockImplementation(EtaExt.prototype.renderObject);
+        provider.solutionManagerMock.workspaceFolder = workspaceFolderUri;
+        provider.solutionManagerMock.getCsolution.mockReturnValue(csolutionFactory({
+            solutionPath: path.join(workspaceFolder, 'solution.csolution.yml'), solutionDir: workspaceFolder,
+        }));
+        jest.spyOn(provider, 'loadCbuildRunYml').mockResolvedValue(buildRun);
+
+        await provider.handleUpdateDebugTasks();
+
+        const launchFile = new LaunchJsonFile(launchJsonFile);
+        expect(await launchFile.load()).toBe(ETextFileResult.Success);
+        const launch = launchFile.findConfigItem('request', 'launch');
+        const serverParameters = launch?.getChild('target')?.getValuesAsArray('serverParameters');
+        if (adapterName === 'J-Link Server') {
+            expect(serverParameters).toEqual(expect.arrayContaining(['-TelnetPort', '5555']));
+            expect(launch?.getValuesAsArray('initCommands')).toContain('monitor semihosting enable');
+        } else {
+            expect(serverParameters).toContain('--semihosting');
+        }
     });
 
     describe('handleUpdateDebugTasks', () => {
@@ -790,6 +849,50 @@ describe('DebugLaunchProvider', () => {
 
         beforeEach(() => {
             jest.clearAllMocks();
+        });
+
+        it('keeps the registered update and readiness pending until the launch configuration is prepared', async () => {
+            const provider = new DebugLaunchProviderTest();
+            provider.solutionManagerMock.workspaceFolder = workspaceFolderUri;
+            provider.etaMock.renderObject.mockImplementation(EtaExt.prototype.renderObject);
+            let finishLoading!: () => void;
+            const fileLoad = new Promise<CbuildRunYamlFile>(resolve => { finishLoading = () => resolve(cbuildRunYml); });
+            const load = jest.spyOn(provider, 'loadCbuildRunYml').mockReturnValue(fileLoad);
+            jest.spyOn(debugAdaptersYml, 'getAdapterByName').mockReturnValueOnce({ ...debugAdapter, template: 'STLink-pyOCD.adapter.json' });
+            jest.spyOn(provider, 'loadDebugAdaptersYml').mockResolvedValue(debugAdaptersYml);
+
+            await provider.activate({ subscriptions: [], extensionPath: '' });
+            const completed = jest.fn();
+            const update = provider.commandsProviderMock.mockRunRegistered(UPDATE_DEBUG_TASKS_COMMAND_ID).then(completed);
+            await waitForPromises();
+            expect(load).toHaveBeenCalledTimes(1);
+            const ready = jest.fn();
+            const readiness = provider.waitForConfiguration().then(ready);
+            await waitForPromises();
+            expect(ready).not.toHaveBeenCalled();
+            expect(completed).not.toHaveBeenCalled();
+
+            const changes = new EventEmitter<ConfigurationChangeEvent>();
+            jest.mocked(workspace.getConfiguration).mockReturnValue({ get: () => [] } as unknown as WorkspaceConfiguration);
+            let subscribed!: () => void;
+            const waiting = new Promise<void>(resolve => { subscribed = resolve; });
+            jest.spyOn(workspace, 'onDidChangeConfiguration').mockImplementation(handler => {
+                subscribed();
+                return changes.event(handler);
+            });
+            provider.configurationProviderMock.getConfigVariableOrDefault.mockReturnValue(true);
+            finishLoading();
+            await waiting;
+            expect(ready).not.toHaveBeenCalled();
+            expect(completed).not.toHaveBeenCalled();
+            jest.mocked(workspace.getConfiguration).mockReturnValue({
+                get: () => [provider.activeLaunchConfiguration, provider.activeAttachConfiguration].map(name => ({ name })),
+            } as unknown as WorkspaceConfiguration);
+            changes.fire({ affectsConfiguration: () => true });
+            await update;
+            expect(provider.activeLaunchConfiguration).toBe('STLink@pyOCD (launch)');
+            await readiness;
+            expect(ready).toHaveBeenCalledTimes(1);
         });
 
         it('should update debug tasks and set hideSlowPreLaunchWarning', async () => {

@@ -15,7 +15,6 @@
  */
 
 import * as path from 'node:path';
-import * as fs from 'node:fs';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL, URL } from 'node:url';
 import { JsonFile } from '@open-cmsis-pack/cmsis-common/json-file';
@@ -26,7 +25,7 @@ import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { TestDataHandler } from '../__test__/test-data';
 import { ArmDoc, armDocName } from './arm-docs';
 import { DocDownload } from './doc-download';
-import { fileExists, writeTextFile } from '../utils/fs-utils';
+import { documentKey } from './document-info';
 import * as fsUtils from '../utils/fs-utils';
 
 describe('DocManager catalog registration', () => {
@@ -78,7 +77,7 @@ describe('DocManager catalog registration', () => {
         doc.path = storedPath === undefined ? undefined : path.join(testData.tmpDir, storedPath);
         doc.error = 'Download failed';
         expect(await manager.file.save()).toBe(ETextFileResult.Success);
-        writeTextFile(destination, '%PDF-1.7');
+        fsUtils.writeTextFile(destination, '%PDF-1.7');
 
         expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Success);
 
@@ -92,8 +91,8 @@ describe('DocManager catalog registration', () => {
     it('preserves a valid custom Arm path and unrelated error even when the default download exists', async () => {
         const doc = manager.file.getDocs('arm-docs', 'common')[0];
         const customPath = path.join(testData.tmpDir, 'selected.pdf');
-        writeTextFile(customPath, '%PDF-1.7');
-        writeTextFile(doc.getDestinationPath(), '%PDF-1.7');
+        fsUtils.writeTextFile(customPath, '%PDF-1.7');
+        fsUtils.writeTextFile(doc.getDestinationPath(), '%PDF-1.7');
         doc.path = customPath;
         doc.error = 'Previous download failed';
         expect(await manager.file.save()).toBe(ETextFileResult.Success);
@@ -112,7 +111,7 @@ describe('DocManager catalog registration', () => {
         const name = 'https://example.com/manual.pdf';
         const missingPath = path.join(testData.tmpDir, 'missing.pdf');
         const existingPath = path.join(testData.tmpDir, 'existing.pdf');
-        writeTextFile(existingPath, '%PDF-1.7');
+        fsUtils.writeTextFile(existingPath, '%PDF-1.7');
         const missing = manager.file.ensureDoc(name, parentId, parentTag);
         missing.path = missingPath;
         missing.mode = 'user';
@@ -142,7 +141,7 @@ describe('DocManager catalog registration', () => {
             path: undefined, error: 'HTTP 404',
         }));
 
-        writeTextFile(missingPath, '%PDF-1.7');
+        fsUtils.writeTextFile(missingPath, '%PDF-1.7');
         expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Success);
 
         expect(await reloaded.load()).toBe(ETextFileResult.Success);
@@ -282,10 +281,10 @@ describe('DocManager', () => {
 
     it.each(['relative path', 'file URL'])('copies a user book from a %s and persists its managed path', async inputType => {
         const source = path.join(testData.tmpDir, 'books', 'user.pdf');
-        writeTextFile(source, 'User document');
+        fsUtils.writeTextFile(source, 'User document');
         const input = inputType === 'file URL' ? pathToFileURL(source).href : path.relative(process.cwd(), source);
 
-        const doc = await manager.addUserBook(`${deviceId}:CPU0`, 'device', input, 'User manual', 'reference');
+        const doc = await manager.addDocument({ device: `${deviceId}:CPU0` }, input, { title: 'User manual', category: 'reference' });
 
         const destination = path.join(testData.tmpDir, 'docs', 'Vendor', 'Device', 'user', 'user.pdf');
         expect(doc).toEqual(expect.objectContaining({ name: source, path: destination, title: 'User manual', category: 'reference', mode: 'user' }));
@@ -299,37 +298,40 @@ describe('DocManager', () => {
     it.each([false, true])('reuses a same-filename user entry and confirms overwriting its managed file, approved: %s', async approved => {
         const source = path.join(testData.tmpDir, 'old', 'manual.pdf');
         const replacement = path.join(testData.tmpDir, 'new', 'manual.pdf');
-        writeTextFile(source, 'Original document');
-        writeTextFile(replacement, 'Replacement document');
-        const original = await manager.addUserBook(boardId, 'board', source, 'Original title', 'reference');
-        const other = await manager.addUserBook(deviceId, 'device', source, 'Device manual');
+        fsUtils.writeTextFile(source, 'Original document');
+        fsUtils.writeTextFile(replacement, 'Replacement document');
+        const original = await manager.addDocument({ board: boardId }, source, { title: 'Original title', category: 'reference' });
+        const other = await manager.addDocument({ device: deviceId }, source, { title: 'Device manual' });
         const destination = original!.path!;
         const before = manager.file.stringify();
         const changed = jest.fn();
-        manager.onDidChange(changed);
+        manager.onDidChangeDocuments(changed);
         const confirm = jest.fn().mockResolvedValue(approved);
 
-        const result = await manager.addUserBook(boardId, 'board', replacement, 'New title', 'other', confirm);
+        const result = manager.addDocument({ board: boardId }, replacement, { title: 'New title', category: 'other' }, confirm);
 
+        if (approved) {
+            await result;
+        } else {
+            await expect(result).rejects.toMatchObject({ error: { kind: 'cancelled' } });
+        }
         expect(confirm).toHaveBeenCalledWith([destination]);
-        expect(changed).not.toHaveBeenCalled();
+        expect(changed).toHaveBeenCalledTimes(approved ? 1 : 0);
         expect(manager.getBooks(boardId, 'board')).toEqual([expect.objectContaining({
-            name: source, path: destination, title: 'Original title', category: 'reference', mode: 'user',
+            name: source, path: destination, title: approved ? 'New title' : 'Original title', category: approved ? 'other' : 'reference', mode: 'user',
         })]);
         expect(readFileSync(destination, 'utf8')).toBe(approved ? 'Replacement document' : 'Original document');
         expect(readFileSync(other!.path!, 'utf8')).toBe('Original document');
         expect(readFileSync(source, 'utf8')).toBe('Original document');
         expect(readFileSync(replacement, 'utf8')).toBe('Replacement document');
         if (!approved) {
-            expect(result).toBeNull();
             expect(manager.file.stringify()).toBe(before);
         }
     });
 
     it.each([
         { name: webName, format: 'pdf', locationType: 'W' },
-        { name: 'https://example.com/manual.html', format: 'html', locationType: 'H' },
-        { name: 'https://example.com/manual', format: undefined, locationType: 'H' },
+        { name: 'https://example.com/manual', format: 'pdf', locationType: 'W' },
     ])('imports only the selected $locationType reference while retaining its identity and metadata', async ({ name, format, locationType }) => {
         await manager.addBooks(createBuild({
             board: boardId, device: deviceId,
@@ -344,11 +346,11 @@ describe('DocManager', () => {
         doc.error = 'Download failed';
         await manager.file.save();
         const source = path.join(testData.tmpDir, 'replacement.pdf');
-        writeTextFile(source, 'Imported document');
+        fsUtils.writeTextFile(source, 'Imported document');
         const changed = jest.fn();
-        manager.onDidChange(changed);
+        manager.onDidChangeDocuments(changed);
 
-        expect(await manager.importDocument(boardId, 'board', name, pathToFileURL(source).href)).toBe(true);
+        expect(await manager.importDocument(documentKey(boardId, 'board', name), pathToFileURL(source).href)).toHaveProperty('path');
 
         const stored = new DocsYamlFile(manager.file.fileName);
         expect(await stored.load()).toBe(ETextFileResult.Success);
@@ -367,14 +369,14 @@ describe('DocManager', () => {
         const doc = manager.file.ensureDoc(webName, boardId, 'board');
         await manager.file.save();
         const destination = doc.getDestinationPath();
-        writeTextFile(destination, 'Existing document');
+        fsUtils.writeTextFile(destination, 'Existing document');
         const confirm = jest.fn();
         const copy = jest.spyOn(fsUtils, 'copyFile');
 
         if (operation === 'add') {
-            expect(await manager.addUserBook(boardId, 'board', destination, 'Manual', undefined, confirm)).toEqual(expect.objectContaining({ path: destination }));
+            expect(await manager.addDocument({ board: boardId }, destination, { title: 'Manual' }, confirm)).toEqual(expect.objectContaining({ path: destination }));
         } else {
-            expect(await manager.importDocument(boardId, 'board', webName, destination, confirm)).toBe(true);
+            expect(await manager.importDocument(documentKey(boardId, 'board', webName), destination, {}, confirm)).toHaveProperty('path');
         }
         expect(confirm).not.toHaveBeenCalled();
         expect(copy).not.toHaveBeenCalled();
@@ -384,15 +386,8 @@ describe('DocManager', () => {
     it.each(['missing', 'directory'])('rejects a %s source without adding an inventory entry', async sourceType => {
         const source = sourceType === 'directory' ? testData.tmpDir : path.join(testData.tmpDir, 'missing.pdf');
         const before = manager.file.stringify();
-        const reporter = jest.fn();
-        DocManager.setErrorReporter(reporter);
-        try {
-            expect(await manager.addUserBook(boardId, 'board', source, 'Manual')).toBeUndefined();
-            expect(manager.file.stringify()).toBe(before);
-            expect(reporter).toHaveBeenCalledTimes(1);
-        } finally {
-            DocManager.setErrorReporter();
-        }
+        await expect(manager.addDocument({ board: boardId }, source)).rejects.toMatchObject({ error: { kind: 'missing-file' } });
+        expect(manager.file.stringify()).toBe(before);
     });
 
     it('reports a copy failure without updating the inventory', async () => {
@@ -402,42 +397,40 @@ describe('DocManager', () => {
         await manager.file.save();
         const destination = doc.getDestinationPath();
         const source = path.join(testData.tmpDir, 'source.pdf');
-        writeTextFile(source, 'Replacement document');
-        writeTextFile(destination, 'Original document');
+        fsUtils.writeTextFile(source, 'Replacement document');
+        fsUtils.writeTextFile(destination, 'Original document');
         const before = manager.file.stringify();
         const changed = jest.fn();
-        manager.onDidChange(changed);
-        const reporter = jest.fn();
-        DocManager.setErrorReporter(reporter);
+        manager.onDidChangeDocuments(changed);
         jest.spyOn(fsUtils, 'copyFile').mockImplementationOnce(() => { throw new Error('Copy failed'); });
-        try {
-            expect(await manager.importDocument(boardId, 'board', webName, source, async () => true)).toBe(false);
-            expect(manager.file.stringify()).toBe(before);
-            expect(changed).not.toHaveBeenCalled();
-            expect(reporter).toHaveBeenCalledTimes(1);
-        } finally {
-            DocManager.setErrorReporter();
-        }
+        await expect(manager.importDocument(documentKey(boardId, 'board', webName), source, { overwrite: true })).rejects.toThrow('Copy failed');
+        expect(manager.file.stringify()).toBe(before);
+        expect(changed).not.toHaveBeenCalled();
     });
 
     it.each([false, true])('confirms an existing download destination before changing state, approved: %s', async approved => {
         manager.dispose();
         const downloader = new DocDownload();
-        const download = jest.spyOn(downloader, 'downloadDoc').mockResolvedValue(undefined);
+        const download = jest.spyOn(downloader, 'downloadDocument').mockResolvedValue(undefined);
         manager = new DocManager(path.join(__dirname, 'arm-docs.json'), downloader);
         await manager.initialize(testData.tmpDir);
         const doc = manager.file.ensureDoc(webName, boardId, 'board');
         const destination = path.join(testData.tmpDir, 'docs', 'Vendor', 'Board', 'manual', 'manual.pdf');
-        writeTextFile(destination, 'Original document');
+        fsUtils.writeTextFile(destination, 'Original document');
         doc!.path = path.join(testData.tmpDir, 'previous.pdf');
         doc!.error = 'Previous error';
         await manager.file.save();
         const before = manager.file.stringify();
         const changed = jest.fn();
-        manager.onDidChange(changed);
+        manager.onDidChangeDocuments(changed);
         const confirm = jest.fn().mockResolvedValue(approved);
 
-        await manager.downloadDocument(boardId, 'board', webName, confirm);
+        const result = manager.downloadDocument(documentKey(boardId, 'board', webName), {}, confirm);
+        if (approved) {
+            await result;
+        } else {
+            await expect(result).rejects.toMatchObject({ error: { kind: 'cancelled' } });
+        }
 
         expect(confirm).toHaveBeenCalledWith([destination]);
         expect(download).toHaveBeenCalledTimes(approved ? 1 : 0);
@@ -450,109 +443,25 @@ describe('DocManager', () => {
         }
     });
 
-    it.each([
-        { failure: new Error('HTTP 404'), reason: 'HTTP 404' },
-        { failure: 'Connection reset', reason: 'Connection reset' },
-        { failure: undefined, reason: 'Error downloading file' },
-    ])('reports the download reason "$reason" without persisting it or logging to console', async ({ failure, reason }) => {
-        manager.file.ensureDoc(webName, boardId, 'board');
+    it('rejects a failed refresh and preserves the readable copy and error details', async () => {
+        const key = documentKey(boardId, 'board', webName);
+        const doc = await manager.addDocument(key.parent, webName);
+        const previous = path.join(testData.tmpDir, 'existing.pdf');
+        fsUtils.writeTextFile(previous, 'Existing');
+        doc.path = previous;
         await manager.file.save();
-        const download = jest.spyOn(DocDownload.prototype, 'downloadDoc').mockRejectedValueOnce(failure);
-        const errorReporter = jest.fn();
-        const consoleError = jest.spyOn(console, 'error').mockImplementation();
-        const consoleWarn = jest.spyOn(console, 'warn').mockImplementation();
-        const consoleLog = jest.spyOn(console, 'log').mockImplementation();
-        DocManager.setErrorReporter(errorReporter);
-
-        try {
-            await expect(manager.downloadDocument(boardId, 'board', webName)).resolves.toBeUndefined();
-
-            expect(errorReporter).toHaveBeenCalledTimes(1);
-            expect(errorReporter).toHaveBeenCalledWith(`Error : download failed ${webName} : ${reason}`);
-            const stored = new DocsYamlFile(manager.file.fileName);
-            expect(await stored.load()).toBe(ETextFileResult.Success);
-            expect(stored.getDoc(webName, boardId, 'board')?.error).toBe('Download failed');
-            expect(consoleError).not.toHaveBeenCalled();
-            expect(consoleWarn).not.toHaveBeenCalled();
-            expect(consoleLog).not.toHaveBeenCalled();
-        } finally {
-            DocManager.setErrorReporter();
-            download.mockRestore();
-            consoleError.mockRestore();
-            consoleWarn.mockRestore();
-            consoleLog.mockRestore();
-        }
-    });
-
-    it('preserves the previous path and persists errors when destination preparation fails', async () => {
-        const name = 'https://developer.arm.com/documentation/invalid/latest';
-        const doc = manager.file.ensureDoc(name, 'arm-docs', 'common');
-        doc.format = 'pdf';
-        const previousPath = path.join(testData.tmpDir, 'old.pdf');
-        doc.path = previousPath;
-        await manager.file.save();
-        const changed = jest.fn();
-        manager.onDidChange(changed);
-
-        const errorReporter = jest.fn();
-        DocManager.setErrorReporter(errorReporter);
-        try {
-            await expect(manager.downloadDocument('arm-docs', 'common', name)).resolves.toBeUndefined();
-
-            expect(errorReporter).toHaveBeenCalledTimes(1);
-            expect(errorReporter).toHaveBeenCalledWith(`Error : download failed ${name} : Invalid document id: (missing)`);
-            const stored = new DocsYamlFile(manager.file.fileName);
-            expect(await stored.load()).toBe(ETextFileResult.Success);
-            expect(stored.getDoc(name, 'arm-docs', 'common')).toEqual(expect.objectContaining({
-                path: previousPath, error: 'Download failed',
-            }));
-            expect(changed).toHaveBeenCalledTimes(1);
-        } finally {
-            DocManager.setErrorReporter();
-        }
-    });
-
-    it.each([false, true])('assigns the destination before transfer and persists download state, failure: %s', async fails => {
-        manager.dispose();
-        const downloader = new DocDownload();
-        const destination = path.join(testData.tmpDir, 'docs', 'Vendor', 'Board', 'manual', 'manual.pdf');
-        let transferState: { path: string | undefined; error: string | undefined } | undefined;
-        const download = jest.spyOn(downloader, 'downloadDoc').mockImplementationOnce(async () => {
-            const current = manager.file.getDoc(webName, boardId, 'board')!;
-            transferState = { path: current.path, error: current.error };
-            if (fails) {
-                throw new Error('Transfer failed');
-            }
-        });
-        manager = new DocManager(path.join(__dirname, 'arm-docs.json'), downloader);
-        await manager.initialize(testData.tmpDir);
-        const doc = manager.file.ensureDoc(webName, boardId, 'board');
-        doc!.path = path.join(testData.tmpDir, 'previous.pdf');
-        doc!.error = 'Previous error';
-        await manager.file.save();
-        const changed = jest.fn();
-        manager.onDidChange(changed);
-
-        try {
-            await expect(manager.downloadDocument(boardId, 'board', webName)).resolves.toBeUndefined();
-
-            expect(transferState).toEqual({ path: destination, error: undefined });
-            const stored = new DocsYamlFile(manager.file.fileName);
-            expect(await stored.load()).toBe(ETextFileResult.Success);
-            expect(stored.getDoc(webName, boardId, 'board')).toEqual(expect.objectContaining({
-                name: webName, title: webName, mode: undefined, path: destination, error: fails ? 'Download failed' : undefined,
-            }));
-            expect(download).toHaveBeenCalledWith(new URL(webName), destination, false, undefined);
-            expect(changed).toHaveBeenCalledTimes(1);
-        } finally {
-            download.mockRestore();
-        }
+        const download = jest.spyOn(DocDownload.prototype, 'downloadDocument').mockRejectedValue(new Error('Connection reset'));
+        expect((await manager.downloadDocument(key)).path).toBe(previous);
+        expect(download).not.toHaveBeenCalled();
+        await expect(manager.downloadDocument(key, { overwrite: true })).rejects.toMatchObject({ error: { kind: 'network' } });
+        const [result] = await manager.getDocuments({ board: boardId });
+        expect(result).toMatchObject({ path: previous, error: { kind: 'network', detail: 'Connection reset' } });
     });
 
     it('prepares common Arm PDF metadata and transfer arguments', async () => {
         manager.dispose();
         const downloader = new DocDownload();
-        const download = jest.spyOn(downloader, 'downloadDoc').mockResolvedValue(undefined);
+        const download = jest.spyOn(downloader, 'downloadDocument').mockResolvedValue(undefined);
         manager = new DocManager(path.join(__dirname, 'arm-docs.json'), downloader);
         await manager.initialize(testData.tmpDir);
         const name = 'https://developer.arm.com/documentation/100230/latest';
@@ -566,9 +475,9 @@ describe('DocManager', () => {
         await manager.file.save();
 
         try {
-            await expect(manager.downloadDocument('arm-docs', 'common', name)).resolves.toBeUndefined();
+            expect((await manager.downloadDocument(documentKey('arm-docs', 'common', name))).path).toBe(destination);
 
-            expect(download).toHaveBeenCalledWith(new URL(doc.metadataUrl), destination, true, '100230');
+            expect(download).toHaveBeenCalledWith(new URL(doc.metadataUrl), destination, true, '100230', {});
             const stored = new DocsYamlFile(manager.file.fileName);
             expect(await stored.load()).toBe(ETextFileResult.Success);
             expect(stored.getDoc(name, 'arm-docs', 'common')).toEqual(expect.objectContaining({
@@ -580,85 +489,66 @@ describe('DocManager', () => {
         }
     });
 
-    it.each([false, true])('preserves the current path when a document is replaced during a download, failure: %s', async fails => {
-        const previousPath = path.join(testData.tmpDir, 'previous.pdf');
-        const failure = new Error('Transfer failed');
-        const original = manager.file.ensureDoc(webName, boardId, 'board');
-        original!.path = previousPath;
-        original!.error = 'Previous error';
-        await manager.file.save();
-        await manager.file.save();
-        const download = jest.spyOn(DocDownload.prototype, 'downloadDoc').mockImplementationOnce(async () => {
-            manager.file.removeDoc(webName, boardId, 'board');
-            const current = manager.file.ensureDoc(webName, boardId, 'board');
-            current.title = 'Updated manual';
-            current.path = previousPath;
-            current.error = 'Previous error';
-            if (fails) {
-                throw failure;
-            }
+    it('shares one transfer and preserves metadata changed during the download', async () => {
+        const key = documentKey(boardId, 'board', webName);
+        await manager.addDocument(key.parent, webName);
+        const download = jest.spyOn(DocDownload.prototype, 'downloadDocument').mockImplementation(async (_url, destination) => {
+            await manager.addDocument(key.parent, webName, { title: 'Updated manual' });
+            fsUtils.writeTextFile(destination, '%PDF-manual');
         });
-
-        try {
-            await expect(manager.downloadDocument(boardId, 'board', webName)).resolves.toBeUndefined();
-
-            const stored = new DocsYamlFile(manager.file.fileName);
-            expect(await stored.load()).toBe(ETextFileResult.Success);
-            expect(stored.getDoc(webName, boardId, 'board')).toEqual(expect.objectContaining({
-                title: 'Updated manual',
-                path: previousPath,
-                error: fails ? 'Download failed' : 'Previous error',
-            }));
-            expect(original!.path).toEqual(expect.stringContaining(path.join('Vendor', 'Board', 'manual', 'manual.pdf')));
-            expect(original!.error).toBeUndefined();
-        } finally {
-            download.mockRestore();
-        }
+        const [first, second] = await Promise.all([manager.downloadDocument(key), manager.downloadDocument(key)]);
+        expect(download).toHaveBeenCalledTimes(1);
+        expect(first.path).toBe(second.path);
+        expect(first.title).toBe('Updated manual');
     });
 
-    it.each([false, true])('does not recreate a document removed during a download, failure: %s', async fails => {
-        manager.file.ensureDoc(webName, boardId, 'board');
-        const failure = new Error('Transfer failed');
-        const changed = jest.fn();
-        manager.onDidChange(changed);
-        await manager.file.save();
-        const download = jest.spyOn(DocDownload.prototype, 'downloadDoc').mockImplementationOnce(async () => {
+    it('does not recreate an entry removed during a download', async () => {
+        const key = documentKey(boardId, 'board', webName);
+        await manager.addDocument(key.parent, webName);
+        jest.spyOn(DocDownload.prototype, 'downloadDocument').mockImplementation(async () => {
             manager.file.removeDoc(webName, boardId, 'board');
-            if (fails) {
-                throw failure;
-            }
-        });
-
-        try {
-            await expect(manager.downloadDocument(boardId, 'board', webName)).resolves.toBeUndefined();
-
-            expect(manager.file.getDoc(webName, boardId, 'board')).toBeUndefined();
-            expect(changed).toHaveBeenCalledTimes(1);
-        } finally {
-            download.mockRestore();
-        }
-    });
-
-    it.each([
-        { name: 'missing', mode: undefined },
-        { name: 'https://example.com/manual.html', mode: undefined },
-        { name: '${CMSIS_PACK_ROOT}/manual.pdf', mode: undefined },
-        { name: webName, mode: 'user' as const },
-    ])('rejects Import and Download for an ineligible document: $name ($mode)', async ({ name, mode }) => {
-        if (name !== 'missing') {
-            manager.file.ensureDoc(name, boardId, 'board').mode = mode;
             await manager.file.save();
-        }
-        const before = manager.file.stringify();
-        const download = jest.spyOn(DocDownload.prototype, 'downloadDoc');
-        const changed = jest.fn();
-        manager.onDidChange(changed);
+        });
+        await expect(manager.downloadDocument(key)).rejects.toMatchObject({ error: { kind: 'missing-file' } });
+        expect(await manager.getDocuments({ board: boardId })).toEqual([]);
+    });
 
-        await expect(manager.downloadDocument(boardId, 'board', name)).resolves.toBeUndefined();
-        expect(await manager.importDocument(boardId, 'board', name, 'manual.pdf')).toBe(false);
-        expect(download).not.toHaveBeenCalled();
-        expect(manager.file.stringify()).toBe(before);
-        expect(changed).not.toHaveBeenCalled();
+    it('lists explicit additions under their hardware or common Arm parent after a reload', async () => {
+        await manager.addBooks(createBuild({ device: deviceId, 'device-books': [{ name: webName, title: 'Pack title' }] }));
+        const key = documentKey(deviceId, 'device', webName);
+        await manager.addDocument(key.parent, key.name, { title: 'My manual' });
+        const arm = await manager.addDocument({ common: 'arm-docs' }, 'https://developer.arm.com/documentation/123456/latest');
+        const changed = jest.fn();
+        manager.onDidChangeDocuments(changed);
+        const otherWindow = new DocsYamlFile(manager.file.fileName);
+        await otherWindow.load();
+        otherWindow.getDoc(webName, deviceId, 'device')!.category = 'reference';
+        await otherWindow.save();
+        await manager.refreshDocuments(otherWindow.fileName);
+        expect(changed).toHaveBeenCalledWith({});
+        expect(await manager.getDocuments({ device: deviceId })).toEqual([
+            expect.objectContaining({ name: webName, title: 'My manual', category: 'reference', user: true }),
+            expect.objectContaining({ name: arm.name, arm: expect.objectContaining({ id: '123456', version: 'latest' }) }),
+        ]);
+        expect((await manager.getDocuments({ board: boardId })).map(doc => doc.name)).toEqual([arm.name]);
+    });
+
+    it('accepts a manual import for a page and clears its request', async () => {
+        const name = 'https://example.com/manual.html';
+        const key = documentKey(boardId, 'board', name);
+        await manager.addDocument(key.parent, name);
+        await expect(manager.downloadDocument(key)).rejects.toMatchObject({ error: { kind: 'not-pdf' } });
+        await manager.requestDocument(key, { reason: 'Read the register map' });
+        const [pending] = await manager.getDocuments({ board: boardId });
+        expect(pending.requested).toMatchObject({ by: 'agent', reason: 'Read the register map' });
+        const source = path.join(testData.tmpDir, 'source.pdf');
+        fsUtils.writeTextFile(source, '%PDF-local');
+        const imported = await manager.importDocument(key, source);
+        expect(readFileSync(imported.path!, 'utf8')).toBe('%PDF-local');
+        expect(imported.requested).toBeUndefined();
+        expect(imported.documentError).toBeUndefined();
+        expect((await manager.getDocuments({ board: boardId }))[0]).toMatchObject({ name, location: 'link', user: true, path: imported.path });
+        expect(await manager.removeLocalCopy(key)).toBe(true);
     });
 
     it.each([
@@ -674,27 +564,149 @@ describe('DocManager', () => {
             expect(await manager.file.save()).toBe(ETextFileResult.Success);
         }
         const changed = jest.fn();
-        manager.onDidChange(changed);
+        manager.onDidChangeDocuments(changed);
 
-        expect(await manager.importDocument(boardId, 'board', name, localPath)).toBe(false);
+        await expect(manager.importDocument(documentKey(boardId, 'board', name), localPath)).rejects.toThrow();
         expect(manager.file.getDoc(name, boardId, 'board')?.path).toBe(name === 'missing' ? undefined : originalPath);
         expect(changed).not.toHaveBeenCalled();
     });
 
+    it.each(['board', 'device', 'common'].flatMap(parentTag => ['import', 'download'].map(operation => ({ parentTag, operation }))))(
+        'removes a local $parentTag $operation copy and persists the remote reference', async ({ parentTag, operation }) => {
+            const parentId = parentTag === 'common' ? 'arm-docs' : parentTag === 'board' ? boardId : deviceId;
+            const doc = parentTag === 'common' ? manager.file.getDocs(parentId, parentTag)[0] : manager.file.ensureDoc(webName, parentId, parentTag);
+            doc.title = 'Selected manual';
+            doc.category = 'reference';
+            await manager.file.save();
+            const source = path.join(testData.tmpDir, 'source.pdf');
+            fsUtils.writeTextFile(source, 'Original');
+            if (operation === 'import') {
+                expect(await manager.importDocument(documentKey(parentId, parentTag, doc.name), source)).toHaveProperty('path');
+            } else {
+                jest.spyOn(DocDownload.prototype, 'downloadDocument').mockImplementationOnce(async (_url, destination) => {
+                    fsUtils.writeTextFile(destination, 'Original');
+                });
+                await manager.downloadDocument(documentKey(parentId, parentTag, doc.name));
+            }
+            const destination = doc.path!;
+            const companion = path.join(doc.indexDir!, 'companion.txt');
+            fsUtils.writeTextFile(companion, 'Companion');
+            const other = manager.file.ensureDoc('https://example.com/other.pdf', parentId, parentTag);
+            other.path = source;
+            doc.error = 'Previous error';
+            await manager.file.save();
+            const changed = jest.fn();
+            manager.onDidChangeDocuments(changed);
+
+            expect(manager.hasLocalCopy(doc)).toBe(true);
+            expect(await manager.removeLocalCopy(documentKey(parentId, parentTag, doc.name))).toBe(true);
+
+            expect(fsUtils.fileExists(destination)).toBe(false);
+            expect(readFileSync(source, 'utf8')).toBe('Original');
+            expect(fsUtils.fileExists(companion)).toBe(false);
+            const stored = new DocsYamlFile(manager.file.fileName);
+            expect(await stored.load()).toBe(ETextFileResult.Success);
+            expect(stored.getDoc(doc.name, parentId, parentTag)).toEqual(expect.objectContaining({
+                name: doc.name, title: 'Selected manual', category: 'reference', locationType: 'W',
+                id: doc.id, version: doc.version, format: doc.format, metadataUrl: doc.metadataUrl,
+                path: undefined, error: undefined, mode: undefined,
+            }));
+            expect(stored.getDoc(other.name, parentId, parentTag)?.path).toBe(source);
+            expect(manager.hasLocalCopy(doc)).toBe(false);
+            expect(changed).toHaveBeenCalledTimes(1);
+            await manager.initialize(testData.tmpDir);
+            expect(manager.file.getDoc(doc.name, parentId, parentTag)?.path).toBeUndefined();
+        },
+    );
+
+    it.each(['L', 'P', 'remote', 'missing-file', 'external', 'other-destination', 'directory', 'missing-record'])(
+        'rejects local-copy removal for %s without changing files or inventory', async state => {
+            const name = state === 'H' ? 'https://example.com/manual.html' : state === 'L' ? path.join(testData.tmpDir, 'local.pdf')
+                : state === 'P' ? '${CMSIS_PACK_ROOT}/manual.pdf' : webName;
+            const doc = manager.file.ensureDoc(name, boardId, 'board');
+            const destination = path.join(testData.tmpDir, 'docs', 'Vendor', 'Board', 'manual', 'manual.pdf');
+            const external = path.join(testData.tmpDir, 'external.pdf');
+            fsUtils.writeTextFile(external, 'External');
+            if (state === 'directory') {
+                fsUtils.createDirectory(destination);
+            } else if (state !== 'missing-file') {
+                fsUtils.writeTextFile(destination, 'Original');
+            }
+            const otherDestination = path.join(path.dirname(destination), 'other.pdf');
+            fsUtils.writeTextFile(otherDestination, 'Other');
+            doc.path = state === 'remote' ? undefined : state === 'external' ? external : state === 'other-destination' ? otherDestination : destination;
+            doc.mode = state === 'user' ? 'user' : undefined;
+            doc.error = 'Previous error';
+            await manager.file.save();
+            const before = manager.file.stringify();
+            const changed = jest.fn();
+            manager.onDidChangeDocuments(changed);
+
+            expect(manager.hasLocalCopy(doc)).toBe(state === 'missing-record');
+            expect(await manager.removeLocalCopy(documentKey(boardId, 'board', state === 'missing-record' ? 'missing' : name))).toBe(false);
+
+            expect(manager.file.stringify()).toBe(before);
+            expect(readFileSync(external, 'utf8')).toBe('External');
+            expect(readFileSync(otherDestination, 'utf8')).toBe('Other');
+            expect(fsUtils.fileExists(destination)).toBe(state !== 'missing-file');
+            expect(changed).not.toHaveBeenCalled();
+        },
+    );
+
+    it('retains the local copy and inventory when deletion fails', async () => {
+        const doc = manager.file.ensureDoc(webName, boardId, 'board');
+        doc.path = doc.getDestinationPath();
+        fsUtils.writeTextFile(doc.path, 'Original');
+        doc.error = 'Previous error';
+        await manager.file.save();
+        const before = manager.file.stringify();
+        const changed = jest.fn();
+        manager.onDidChangeDocuments(changed);
+        jest.spyOn(fsUtils, 'deleteDirectory').mockImplementationOnce(() => { throw new Error('Access denied'); });
+        await expect(manager.removeLocalCopy(documentKey(boardId, 'board', webName))).rejects.toThrow('Access denied');
+        expect(manager.file.stringify()).toBe(before);
+        expect(readFileSync(doc.path!, 'utf8')).toBe('Original');
+    });
+
+    it('removes the final copy after an active download completes', async () => {
+        const doc = manager.file.ensureDoc(webName, boardId, 'board');
+        doc.path = doc.getDestinationPath();
+        fsUtils.writeTextFile(doc.path, 'Original');
+        await manager.file.save();
+        let finishDownload!: () => void;
+        const completed = new Promise<void>(resolve => { finishDownload = resolve; });
+        let downloadStarted!: () => void;
+        const started = new Promise<void>(resolve => { downloadStarted = resolve; });
+        jest.spyOn(DocDownload.prototype, 'downloadDocument').mockImplementationOnce(async (_url, destination) => {
+            downloadStarted();
+            await completed;
+            fsUtils.writeTextFile(destination, 'Downloaded');
+        });
+
+        const download = manager.downloadDocument(documentKey(boardId, 'board', webName), { overwrite: true });
+        await started;
+        const removal = manager.removeLocalCopy(documentKey(boardId, 'board', webName));
+        finishDownload();
+        await download;
+        expect(await removal).toBe(true);
+        expect(fsUtils.fileExists(doc.getDestinationPath())).toBe(false);
+        expect(manager.file.getDoc(webName, boardId, 'board')?.path).toBeUndefined();
+    });
+
     it('removes the selected managed directory and companions while retaining other documents and the source', async () => {
         const source = path.join(testData.tmpDir, 'source', 'manual.pdf');
-        writeTextFile(source, 'Original');
-        const selected = await manager.addUserBook(boardId, 'board', source, 'Board user manual');
-        const other = await manager.addUserBook(deviceId, 'device', source, 'Device user manual');
+        fsUtils.writeTextFile(source, 'Original');
+        const selected = await manager.addDocument({ board: boardId }, source, { title: 'Board user manual' });
+        const other = await manager.addDocument({ device: deviceId }, source, { title: 'Device user manual' });
         const siblingSource = path.join(testData.tmpDir, 'source', 'other.pdf');
-        writeTextFile(siblingSource, 'Other');
-        const sibling = await manager.addUserBook(boardId, 'board', siblingSource, 'Other manual');
-        writeTextFile(path.join(selected!.indexDir!, 'generated', 'index.txt'), 'Companion');
+        fsUtils.writeTextFile(siblingSource, 'Other');
+        const sibling = await manager.addDocument({ board: boardId }, siblingSource, { title: 'Other manual' });
+        fsUtils.writeTextFile(path.join(selected!.indexDir!, 'generated', 'index.txt'), 'Companion');
 
-        expect(await manager.removeDocument(boardId, 'board', selected!.name)).toBe(true);
+        expect(await manager.removeDocument(documentKey(boardId, 'board', selected!.name))).toBe(true);
 
-        expect(fileExists(selected!.indexDir)).toBe(false);
-        expect(fileExists(path.dirname(selected!.indexDir!))).toBe(true);
+        expect(fsUtils.fileExists(selected!.indexDir)).toBe(false);
+        expect(fsUtils.fileExists(path.dirname(selected!.indexDir!))).toBe(true);
         expect(readFileSync(other!.path!, 'utf8')).toBe('Original');
         expect(readFileSync(sibling!.path!, 'utf8')).toBe('Other');
         expect(readFileSync(source, 'utf8')).toBe('Original');
@@ -710,47 +722,39 @@ describe('DocManager', () => {
         doc.path = doc.getDestinationPath();
         await manager.file.save();
 
-        expect(await manager.removeDocument(boardId, 'board', doc.name)).toBe(true);
+        expect(await manager.removeDocument(documentKey(boardId, 'board', doc.name))).toBe(true);
         expect(manager.file.getDoc(doc.name, boardId, 'board')).toBeUndefined();
     });
 
     it('removes a legacy external entry without deleting its file', async () => {
         const source = path.join(testData.tmpDir, 'external', 'manual.pdf');
-        writeTextFile(source, 'Original');
+        fsUtils.writeTextFile(source, 'Original');
         const doc = manager.file.ensureDoc(source, boardId, 'board');
         doc.mode = 'user';
         doc.path = source;
         await manager.file.save();
 
-        expect(await manager.removeDocument(boardId, 'board', source)).toBe(true);
+        expect(await manager.removeDocument(documentKey(boardId, 'board', source))).toBe(true);
         expect(readFileSync(source, 'utf8')).toBe('Original');
     });
 
     it('retains the entry and reports a managed-directory deletion failure', async () => {
         const source = path.join(testData.tmpDir, 'source.pdf');
-        writeTextFile(source, 'Original');
-        const doc = await manager.addUserBook(boardId, 'board', source, 'Manual');
+        fsUtils.writeTextFile(source, 'Original');
+        const doc = await manager.addDocument({ board: boardId }, source, { title: 'Manual' });
         const before = manager.file.stringify();
-        const reporter = jest.fn();
-        DocManager.setErrorReporter(reporter);
-        const remove = jest.spyOn(jest.requireActual<typeof fs>('node:fs'), 'rmSync').mockImplementationOnce(() => { throw new Error('Access denied'); });
-        try {
-            expect(await manager.removeDocument(boardId, 'board', source)).toBe(false);
-            expect(manager.file.stringify()).toBe(before);
-            expect(readFileSync(doc!.path!, 'utf8')).toBe('Original');
-            expect(reporter).toHaveBeenCalledWith(expect.stringContaining('Access denied'));
-        } finally {
-            remove.mockRestore();
-            DocManager.setErrorReporter();
-        }
+        jest.spyOn(fsUtils, 'deleteDirectory').mockImplementationOnce(() => { throw new Error('Access denied'); });
+        await expect(manager.removeDocument(documentKey(boardId, 'board', source))).rejects.toThrow('Access denied');
+        expect(manager.file.stringify()).toBe(before);
+        expect(readFileSync(doc.path!, 'utf8')).toBe('Original');
     });
 
     it.each([webName, 'missing'])('does not remove an imported or missing document: %s', async name => {
         await manager.addBooks(createBuild({ board: boardId, 'board-books': [{ name: webName }] }));
         const changed = jest.fn();
-        manager.onDidChange(changed);
+        manager.onDidChangeDocuments(changed);
 
-        expect(await manager.removeDocument(boardId, 'board', name)).toBe(false);
+        expect(await manager.removeDocument(documentKey(boardId, 'board', name))).toBe(false);
         expect(manager.getBooks(boardId, 'board')).toEqual([expect.objectContaining({ name: webName, mode: undefined })]);
         expect(changed).not.toHaveBeenCalled();
     });
@@ -759,7 +763,7 @@ describe('DocManager', () => {
         const userName = 'https://example.com/user.pdf';
         await Promise.all([
             manager.addBooks(createBuild({ board: boardId, 'board-books': [{ name: webName }] })),
-            manager.addUserBook(boardId, 'board', userName, 'User manual'),
+            manager.addDocument({ board: boardId }, userName, { title: 'User manual' }),
         ]);
 
         expect(manager.getBooks(boardId, 'board')).toEqual([
@@ -768,13 +772,13 @@ describe('DocManager', () => {
         ]);
     });
 
-    it('does not notify during initialization or build imports', async () => {
+    it('notifies when conversion changes the document inventory', async () => {
         const changed = jest.fn();
-        manager.onDidChange(changed);
+        manager.onDidChangeDocuments(changed);
 
         await manager.initialize(testData.tmpDir);
         await manager.addBooks(createBuild({ board: boardId, 'board-books': [{ name: webName }] }));
 
-        expect(changed).not.toHaveBeenCalled();
+        expect(changed).toHaveBeenCalledTimes(1);
     });
 });

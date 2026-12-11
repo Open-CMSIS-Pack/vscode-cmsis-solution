@@ -135,13 +135,9 @@ export interface INodeComponent {
  * const selectedComponents = selectComponentsFromAggregate(aggregate);
  * // selectedComponents will contain the components of the active variant or the first variant.
  */
-const selectComponentsFromAggregate = (a: CtAggregate): Component[] => {
-    if (a.activeVariant && a.activeVariant !== '') {
-        return a.variants
-            .sort((a, b) => a.name.localeCompare(b.name))
-            .find(v => v.name === a.activeVariant)?.components ?? [];
-    }
-    return a.variants[0].components;
+export const selectComponentsFromAggregate = (a: CtAggregate): Component[] => {
+    const variant = a.activeVariant ? a.variants.find(v => v.name === a.activeVariant) : a.variants[0];
+    return variant?.components ?? [];
 };
 
 function filterAggregatesByBundle(conditionAggregates: string[] | undefined, parsedComponent: INodeComponent | undefined): string[] | undefined {
@@ -188,48 +184,40 @@ const variantComponents = (
         .sort((a, b) => a.name.localeCompare(b.name))
         .forEach(a => {
             const components = selectComponentsFromAggregate(a);
-            if (components.length === 0) {
-                components.push({
-                    id: a.id,
-                    pack: '',
-                    description: `${a.name} ${a.result ? `(${a.result})` : ''}`,
+            const availableComponent = components.find(component =>
+                (parseComponentId(component.id)?.version ?? '') === (a.activeVersion ?? '')
+            ) ?? components[0];
+            const component: Component = availableComponent ?? {
+                id: a.id,
+                pack: '',
+                description: `${a.name} ${a.result ? `(${a.result})` : ''}`,
+            };
+            const parsedComponent = parseComponentId(component.id);
+            const parsed = parsedComponent ?? { vendor: '', class: a.name ?? groupName, variant: '' };
+            let validationResult = validations?.find(validation => {
+                const parsedValidation = parseComponentId(validation.id);
+                return parsedValidation !== undefined && parsedComponent !== undefined &&
+                    parsedValidation.class === parsedComponent.class &&
+                    parsedValidation.group === parsedComponent.group &&
+                    parsedValidation.bundle === parsedComponent.bundle &&
+                    parsedValidation.sub === parsedComponent.sub;
+            });
+            if (validationResult?.conditions) {
+                validationResult.conditions.forEach(condition => {
+                    condition.aggregates = filterAggregatesByBundle(condition.aggregates, parsedComponent);
                 });
             }
-            components.forEach(component => {
-                const parsedComponent = parseComponentId(component.id);
-                let validationResult = validations?.find(validation => {
-                    const parsedValidation = parseComponentId(validation.id);
-                    return parsedValidation !== undefined && parsedComponent !== undefined &&
-                        parsedValidation.class === parsedComponent.class &&
-                        parsedValidation.group === parsedComponent.group &&
-                        parsedValidation.bundle === parsedComponent.bundle &&
-                        parsedValidation.sub === parsedComponent.sub;
-                });
-                if (validationResult?.conditions) {
-                    validationResult.conditions.forEach(condition => {
-                        condition.aggregates = filterAggregatesByBundle(condition.aggregates, parsedComponent);
-                    });
-                }
-                // Handle aggregates that are dependencies (CONFLICT_ONCE logic)
-                validationResult = getConflictOnceValidation(a, component, validations, validationResult);
-                if ((a.activeVersion ?? '') === (parsedComponent?.version ?? '')) {
-                    tree.push({
-                        name: parsedComponent?.sub ?? parsedComponent?.group ?? component.id,
-                        data: {
-                            id: component.id,
-                            pack: component.pack,
-                            description: component.description,
-                            doc: component.doc,
-                            maxInstances: component.maxInstances,
-                        },
-                        aggregate: a,
-                        parsed: parsedComponent ?? { vendor: '', class: a.name ?? groupName, variant: '' },
-                        variants: a.variants.length > 0 ? a.variants.map(v => v.name) : [],
-                        children: [],
-                        key: component.id,
-                        validation: validationResult,
-                    });
-                }
+            // Handle aggregates that are dependencies (CONFLICT_ONCE logic)
+            validationResult = getConflictOnceValidation(a, component, validations, validationResult);
+            tree.push({
+                name: parsedComponent?.sub ?? parsedComponent?.group ?? component.id,
+                data: { ...component },
+                aggregate: a,
+                parsed: !availableComponent && a.activeVersion ? { ...parsed, version: a.activeVersion } : parsed,
+                variants: a.variants.map(v => v.name),
+                children: [],
+                key: component.id,
+                validation: validationResult,
             });
         });
 

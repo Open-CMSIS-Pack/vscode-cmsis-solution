@@ -15,6 +15,7 @@
  */
 
 import 'jest';
+import '@testing-library/jest-dom';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { simulateChangeEvent } from '../../../../__test__/dom-events';
@@ -132,7 +133,7 @@ describe('CreateSolution', () => {
                             memoryInfo: {},
                             image: '',
                             debugInterfacesList: [],
-                            boardInfo: boardHardwareOptionFactory(),
+                            boardInfo: targetDataWindowMessage.data.boards[0].items.find(({ value }) => value.key === message.boardKey)?.value,
                         },
                     });
                     break;
@@ -187,8 +188,8 @@ describe('CreateSolution', () => {
         expect(elements.createBtn.disabled).toBe(true);
         expect(elements.cancelBtn.disabled).toBeFalsy();
         expect(elements.fInput.disabled).toBeFalsy();
-        expect(elements.boardDropdown.getAttribute('aria-disabled')).toBe('false');
-        expect(elements.deviceDropdown.getAttribute('aria-disabled')).toBe('false');
+        expect(elements.boardDropdown).toBeEnabled();
+        expect(elements.deviceDropdown).toBeEnabled();
         expect(elements.gitCheckbox.disabled).toBeFalsy();
     });
 
@@ -241,8 +242,8 @@ describe('CreateSolution', () => {
             expect(elements.createBtn.disabled).toBe(true);
             expect(elements.cancelBtn.disabled).toBe(true);
             expect(elements.fInput.disabled).toBe(true);
-            expect(elements.boardDropdown.getAttribute('aria-disabled')).toBe('true');
-            expect(elements.deviceDropdown.getAttribute('aria-disabled')).toBe('true');
+            expect(elements.boardDropdown).toBeDisabled();
+            expect(elements.deviceDropdown).toBeDisabled();
             expect(elements.gitCheckbox.disabled).toBe(true);
         });
     });
@@ -305,7 +306,7 @@ describe('CreateSolution', () => {
         expect(getElements().createBtn.disabled).toBe(true);
     });
 
-    it('auto selects a board if it is connected', async () => {
+    it('shows the default board on the browse button without history', async () => {
         const connectedBoard = targetDataWindowMessage.data.boards[0].items[1].value;
         listener.mockImplementation(async (message: OutgoingMessage) => {
             if (message.type === 'WEBVIEW_CLOSE') {
@@ -315,16 +316,17 @@ describe('CreateSolution', () => {
                 case 'DATA_GET_TARGETS':
                     messageHandler.postWindowMessage({ ...targetDataWindowMessage, requestId: message.requestId });
                     break;
-                case 'DATA_GET_CONNECTED_DEVICE':
-                    messageHandler.postWindowMessage({ type: 'CONNECTED_BOARD', requestId: message.requestId, data: { name: connectedBoard.id.name } });
+                case 'DATA_GET_HARDWARE_DEFAULTS':
+                    messageHandler.postWindowMessage({ type: 'HARDWARE_DEFAULTS', requestId: message.requestId, data: { board: connectedBoard } });
                     break;
             }
         });
 
         await renderCreateSolution();
 
-        const boardSelection = getElements().boardDropdown.querySelector('.dropdown-select-input-text');
-        expect(boardSelection?.innerHTML).toBe(`${connectedBoard.id.name} (${connectedBoard.id.revision})`);
+        expect(getElements().boardDropdown.textContent).toBe(
+            `${connectedBoard.id.name} (${connectedBoard.id.revision})`,
+        );
     });
 
 });

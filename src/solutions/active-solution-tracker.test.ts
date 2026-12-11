@@ -21,6 +21,7 @@ import {
     COMMAND_DEACTIVATE_SOLUTION,
     COMMAND_GET_SOLUTION_DIR,
     COMMAND_GET_SOLUTION_NAME,
+    COMMAND_OPEN_SOLUTION,
     dbgconfFileWatchPattern,
     solutionFileWatchPattern,
 } from './active-solution-tracker';
@@ -116,13 +117,18 @@ describe('ActiveSolutionTracker', () => {
         jest.spyOn(CmsisSettingsJsonFile.prototype, 'get').mockReturnValue(activeSolution as never);
     };
 
-    it('searches for solution files on activation', async () => {
-        activeSolutionTracker.activate(context as unknown as vscode.ExtensionContext);
-        await waitForCondition(
-            async () => workspaceFoldersProvider.findFiles.mock.calls.length > 0,
-            'solution file search to complete',
-            200,
-        );
+    it('searches immediately on activation, including any pending file watcher refresh', async () => {
+        jest.useFakeTimers();
+        try {
+            context.extension.activate.mockResolvedValue(undefined);
+            const activation = activeSolutionTracker.activate(context as unknown as vscode.ExtensionContext);
+            fileWatcherProvider.mockFireEvent(ActiveSolutionTrackerImpl.GLOB_PATTERN, SOLUTION_URI_FOO.fsPath, 'create');
+            await activation;
+            expect(workspaceFoldersProvider.findFiles).toHaveBeenCalledTimes(1);
+            jest.runOnlyPendingTimers();
+        } finally {
+            jest.useRealTimers();
+        }
         expect(workspaceFoldersProvider.findFiles).toHaveBeenCalledTimes(1);
         expect(workspaceFoldersProvider.findFiles).toHaveBeenCalledWith(
             expect.objectContaining({ pattern: ActiveSolutionTrackerImpl.GLOB_PATTERN }),
@@ -294,7 +300,7 @@ describe('ActiveSolutionTracker', () => {
         expect(activeSolutionTracker.activeSolution).toBe(SOLUTION_URI_DEFAULT.fsPath);
     });
 
-    it('reads cmsis.json from the first workspace folder', async () => {
+    it('uses the first valid folder-local default in workspace order', async () => {
         const firstWorkspaceFolder = { uri: URI.file(path.join(WORKSPACE_PATH, 'workspace-1')), name: 'Workspace Folder 1', index: 0 } as WorkspaceFolder;
         const secondWorkspaceFolder = { uri: URI.file(path.join(WORKSPACE_PATH, 'workspace-2')), name: 'Workspace Folder 2', index: 1 } as WorkspaceFolder;
         const firstSolution = URI.file(path.join(firstWorkspaceFolder.uri.fsPath, 'First.csolution.yml'));
@@ -317,6 +323,35 @@ describe('ActiveSolutionTracker', () => {
         expect(loadCmsisJson).toHaveBeenCalledTimes(1);
         expect(cmsisJsonPath).toBe(path.join(firstWorkspaceFolder.uri.fsPath, '.vscode', 'cmsis.json'));
         expect(activeSolutionTracker.activeSolution).toBe(firstSolution.fsPath);
+    });
+
+    it.each(['missing', 'error', 'stale', 'other folder'])('uses a later folder default when the first is %s', async firstDefault => {
+        const firstFolder = { uri: URI.file(path.join(WORKSPACE_PATH, 'first')), name: 'First', index: 0 };
+        const secondFolder = { uri: URI.file(path.join(WORKSPACE_PATH, 'second')), name: 'Second', index: 1 };
+        const firstSolution = URI.file(path.join(firstFolder.uri.fsPath, 'First.csolution.yml'));
+        const secondSolution = URI.file(path.join(secondFolder.uri.fsPath, 'nested', 'Second.csolution.yml'));
+        workspaceFoldersProvider.updateWorkspaceFolders([firstFolder, secondFolder]);
+        workspaceFoldersProvider.findFiles
+            .mockResolvedValueOnce([firstSolution])
+            .mockResolvedValueOnce([secondSolution]);
+        const firstSettings = path.join(firstFolder.uri.fsPath, '.vscode', 'cmsis.json');
+        jest.spyOn(CmsisSettingsJsonFile.prototype, 'exists').mockImplementation(function (this: CmsisSettingsJsonFile) {
+            return this.fileName !== firstSettings || firstDefault !== 'missing';
+        });
+        jest.spyOn(CmsisSettingsJsonFile.prototype, 'load').mockImplementation(async function (this: CmsisSettingsJsonFile) {
+            return this.fileName === firstSettings && firstDefault === 'error'
+                ? ETextFileResult.Error : ETextFileResult.Success;
+        });
+        jest.spyOn(CmsisSettingsJsonFile.prototype, 'get').mockImplementation(function (this: CmsisSettingsJsonFile) {
+            return this.fileName === firstSettings
+                ? (firstDefault === 'other folder' ? '../../second/nested/Second.csolution.yml' : '../stale.csolution.yml')
+                : '../nested/Second.csolution.yml';
+        });
+
+        activeSolutionTracker.activate(context as unknown as vscode.ExtensionContext);
+        await waitForEvent(activeSolutionTracker.onDidChangeActiveSolution, undefined, 200);
+
+        expect(activeSolutionTracker.activeSolution).toBe(secondSolution.fsPath);
     });
 
     it('uses the existing root solution when cmsis.json cannot be loaded', async () => {
@@ -464,6 +499,40 @@ describe('ActiveSolutionTracker', () => {
         );
 
         expect(activeSolutionTracker.activeSolution).toBe(SOLUTION_URI_FOO.fsPath);
+    });
+
+    it.each([
+        [COMMAND_OPEN_SOLUTION, SOLUTION_URI_FOO.fsPath],
+        [COMMAND_DEACTIVATE_SOLUTION, undefined],
+    ])('waits for confirmation before changing the active solution through %s', async (command, nextPath) => {
+        let finishConfirmation!: (confirmed: boolean) => void;
+        const confirmation = new Promise<boolean>(resolve => { finishConfirmation = resolve; });
+        let startConfirmation!: () => void;
+        const confirmationStarted = new Promise<void>(resolve => { startConfirmation = resolve; });
+        const confirm = jest.fn().mockResolvedValueOnce(false).mockImplementationOnce(() => {
+            startConfirmation();
+            return confirmation;
+        });
+        const initialized = waitForEvent(activeSolutionTracker.onDidChangeActiveSolution);
+        await activeSolutionTracker.activate(context as unknown as vscode.ExtensionContext, confirm);
+        await initialized;
+        changeActiveListener.mockClear();
+        context.workspaceState.update.mockClear();
+        const run = () => commandsProvider.mockRunRegistered<boolean>(command, ...(nextPath ? [nextPath] : []));
+
+        expect(await run()).toBe(false);
+        expect(activeSolutionTracker.activeSolution).toBe(SOLUTION_URI_DEFAULT.fsPath);
+        expect(changeActiveListener).not.toHaveBeenCalled();
+        expect(context.workspaceState.update).not.toHaveBeenCalled();
+
+        const change = run();
+        await confirmationStarted;
+        expect(activeSolutionTracker.activeSolution).toBe(SOLUTION_URI_DEFAULT.fsPath);
+        finishConfirmation(true);
+        expect(await change).toBe(true);
+        expect(confirm.mock.calls).toEqual([[SOLUTION_URI_DEFAULT.fsPath], [SOLUTION_URI_DEFAULT.fsPath]]);
+        expect(activeSolutionTracker.activeSolution).toBe(nextPath);
+        expect(changeActiveListener).toHaveBeenCalledTimes(1);
     });
 
     describe('after activation', () => {

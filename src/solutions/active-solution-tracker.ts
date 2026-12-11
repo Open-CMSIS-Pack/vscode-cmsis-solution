@@ -96,6 +96,7 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
     private _activeSolution: string | undefined;
     private _solutions: string[] = [];
     private workspaceState: vscode.Memento | undefined;
+    private solutionChangePending = false;
 
     public constructor(
         protected readonly commandsProvider: CommandsProvider,
@@ -108,7 +109,10 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
         this.debouncedRefresh = debounce(this.refresh, this.debounceMillis);
     }
 
-    public async activate(context: vscode.ExtensionContext): Promise<void> {
+    public async activate(
+        context: vscode.ExtensionContext,
+        confirmSolutionChange?: (currentPath: string) => Promise<boolean>,
+    ): Promise<void> {
         this.workspaceState = context.workspaceState;
 
         context.subscriptions.push(
@@ -129,9 +133,9 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
             this.fileWatcherProvider.watchFiles(dbgconfFileWatchPattern, {
                 onChange: this.handleActiveSolutionFileChange,
             }, this),
-            this.commandsProvider.registerCommand(COMMAND_OPEN_SOLUTION, this.handleActivateSolution, this),
-            this.commandsProvider.registerCommand(COMMAND_ACTIVATE_SOLUTION, this.handleActivateSolution, this),
-            this.commandsProvider.registerCommand(COMMAND_DEACTIVATE_SOLUTION, this.handleDeactivateSolution, this),
+            this.commandsProvider.registerCommand(COMMAND_OPEN_SOLUTION, input => this.handleActivateSolution(input, confirmSolutionChange), this),
+            this.commandsProvider.registerCommand(COMMAND_ACTIVATE_SOLUTION, input => this.handleActivateSolution(input, confirmSolutionChange), this),
+            this.commandsProvider.registerCommand(COMMAND_DEACTIVATE_SOLUTION, () => this.changeSolution(undefined, confirmSolutionChange), this),
             this.commandsProvider.registerCommand(COMMAND_GET_SOLUTION_FILE, this.handleGetSolutionFile, this),
             this.commandsProvider.registerCommand(COMMAND_GET_SOLUTION_NAME, this.handleGetSolutionName, this),
             this.commandsProvider.registerCommand(COMMAND_GET_SOLUTION_DIR, this.handleGetSolutionDir, this),
@@ -142,8 +146,11 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
 
         this.configurationProvider.onChangeConfiguration(this.debouncedRefresh.bind(this), manifest.CONFIG_EXCLUDE);
 
-        // No await here to avoid unnecessarily slowing extension start
-        context.extension.activate().then(() => this.debouncedRefresh());
+        // Discover the active solution as soon as all extension listeners are registered.
+        void context.extension.activate().then(() => {
+            this.debouncedRefresh.cancel();
+            return this.refresh();
+        });
     }
 
     private handleFileDeleted(fsPath: string) {
@@ -183,32 +190,32 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
         return [...new Set(solutionPaths)].sort();
     }
 
-    private async getConfiguredDefaultSolution(): Promise<string | undefined> {
-        const workspaceFolder = this.workspaceFoldersProvider.workspaceFolders?.[0];
-        if (!workspaceFolder) {
-            return undefined;
-        }
+    private async getConfiguredDefaultSolution(solutions: string[]): Promise<string | undefined> {
+        for (const workspaceFolder of this.workspaceFoldersProvider.workspaceFolders ?? []) {
+            const cmsisJsonPath = path.join(workspaceFolder.uri.fsPath, '.vscode', 'cmsis.json');
+            const cmsisJson = new CmsisSettingsJsonFile(cmsisJsonPath);
+            if (!cmsisJson.exists() || await cmsisJson.load() === ETextFileResult.Error) {
+                continue;
+            }
 
-        const cmsisJsonPath = path.join(workspaceFolder.uri.fsPath, '.vscode', 'cmsis.json');
-        const cmsisJson = new CmsisSettingsJsonFile(cmsisJsonPath);
-        if (!cmsisJson.exists() || await cmsisJson.load() === ETextFileResult.Error) {
-            return undefined;
+            const activeSolution = cmsisJson.get('activeSolution');
+            if (typeof activeSolution === 'string' && activeSolution.trim()) {
+                const solutionPath = path.resolve(path.dirname(cmsisJsonPath), activeSolution);
+                if (solutions.includes(solutionPath)
+                    && this.workspaceFoldersProvider.getWorkspaceFolder(solutionPath)?.uri.fsPath === workspaceFolder.uri.fsPath) {
+                    return solutionPath;
+                }
+            }
         }
-
-        const activeSolution = cmsisJson.get('activeSolution');
-        return typeof activeSolution === 'string' && activeSolution.trim()
-            ? path.resolve(path.dirname(cmsisJsonPath), activeSolution)
-            : undefined;
+        return undefined;
     }
 
     /**
      * Reload list of available solutions, check active solution is still present.
      */
     private async refresh() {
-        const [solutions, configuredDefaultSolution] = await Promise.all([
-            this.getSolutionPaths(),
-            this.getConfiguredDefaultSolution(),
-        ]);
+        const solutions = await this.getSolutionPaths();
+        const configuredDefaultSolution = await this.getConfiguredDefaultSolution(solutions);
         this._solutions = solutions;
 
         const previous = this._activeSolution || this.workspaceState?.get<string>(ActiveSolutionTrackerImpl.ACTIVE_SOLUTION_KEY);
@@ -263,16 +270,41 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
         return { displayName, path: solutionPath };
     }
 
-    private async handleActivateSolution(inputSolution: unknown): Promise<void> {
+    private async handleActivateSolution(
+        inputSolution: unknown,
+        confirmSolutionChange?: (currentPath: string) => Promise<boolean>,
+    ): Promise<boolean> {
         const newSolution = await this.readSolutionPathFromCommandInput(inputSolution) ?? await this.promptUserToSelectSolution();
-
-        if (newSolution) {
-            this.activeSolution = newSolution;
-        }
+        return !!newSolution && this.changeSolution(newSolution, confirmSolutionChange);
     }
 
-    private async handleDeactivateSolution(): Promise<void> {
-        this.activeSolution = undefined;
+    private async changeSolution(
+        nextPath: string | undefined,
+        confirmSolutionChange?: (currentPath: string) => Promise<boolean>,
+    ): Promise<boolean> {
+        const currentPath = this.activeSolution;
+        if (currentPath === nextPath) {
+            return true;
+        }
+        if (this.solutionChangePending) {
+            return false;
+        }
+        this.solutionChangePending = true;
+        try {
+            if (currentPath && confirmSolutionChange && !await confirmSolutionChange(currentPath)) {
+                return false;
+            }
+            if (this.activeSolution !== currentPath) {
+                return false;
+            }
+            this.activeSolution = nextPath;
+            return this.activeSolution === nextPath;
+        } catch (error) {
+            void vscode.window.showErrorMessage(`Could not change the active solution: ${error}`);
+            return false;
+        } finally {
+            this.solutionChangePending = false;
+        }
     }
 
     // Using unknown here rather than Uri | string because VS Code can call the command handler with objects other than URIs on Windows

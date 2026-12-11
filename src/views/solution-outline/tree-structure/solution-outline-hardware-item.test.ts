@@ -22,7 +22,9 @@ import { CSolution } from '../../../solutions/csolution';
 import { HardwareItemBuilder } from './solution-outline-hardware-item';
 import { TestDataHandler } from '../../../__test__/test-data';
 import path from 'node:path';
+import { documentKey } from '../../../doc-manager/document-info';
 import { DocManager } from '../../../doc-manager/doc-manager';
+import * as fsUtils from '../../../utils/fs-utils';
 
 describe('HardwareItemBuilder', () => {
     let cSolFile: string;
@@ -69,6 +71,71 @@ describe('HardwareItemBuilder', () => {
         manager.dispose();
     });
 
+    it('reuses hardware nodes and appends device books without duplicating children', async () => {
+        const csolution = new CSolution();
+        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
+        const build = csolution.getCbuildTop()!;
+        build.createChild('dbgconf').createChild('-').setValue('file', '.cmsis/device.dbgconf');
+        const boardId = csolution.getBoardName();
+        const deviceId = csolution.getDeviceNameWithVendor();
+        const name = 'https://example.com/manual.pdf';
+        docManager.file.ensureDoc(name, boardId, 'board').title = 'Board guide';
+        docManager.file.ensureDoc(name, deviceId, 'device').title = 'Device guide';
+        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
+        const nodes = builder.createHardwareNodes(csolution, build);
+        const board = nodes.get(boardId)!;
+        const device = nodes.get(deviceId)!;
+
+        const additionalName = 'https://example.com/additional.pdf';
+        docManager.file.ensureDoc(additionalName, boardId, 'board').title = 'Additional board guide';
+        docManager.file.ensureDoc(additionalName, deviceId, 'device').title = 'Device guide';
+        const alphabeticalName = 'https://example.com/alphabetical.pdf';
+        docManager.file.ensureDoc(alphabeticalName, deviceId, 'device').title = 'A device guide';
+        builder.createHardwareNodes(csolution, build, nodes);
+        builder.createHardwareNodes(csolution, build, nodes);
+
+        expect(nodes.size).toBe(2);
+        expect(nodes.get(boardId)).toBe(board);
+        expect(nodes.get(deviceId)).toBe(device);
+        expect(board.getChildren().map(item => item.getAttribute('label'))).toEqual(['Board guide']);
+        expect(device.getChildren().map(item => [item.getTag(), item.getAttribute('label')])).toEqual([
+            ['file', 'device.dbgconf'],
+            ['book', 'A device guide'],
+            ['book', 'Device guide'],
+            ['book', 'Device guide'],
+        ]);
+        expect(device.getChildren().filter(item => item.getTag() === 'book').map(item => item.getAttribute('docName')))
+            .toEqual([alphabeticalName, name, additionalName]);
+        expect(device.getChildren().every(item => item.getParent() === device)).toBe(true);
+        expect(device.getFeatures()).toBe('docParent');
+    });
+
+    it('adds distinct dbgconf files from later cbuilds to an existing device node', async () => {
+        const csolution = new CSolution();
+        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
+        const builds = [...csolution.cbuildYmlRoot.values()].map(root => root.getChildItem()!);
+        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
+        const nodes = builder.createHardwareNodes(csolution);
+        const device = nodes.get(csolution.getDeviceNameWithVendor())!;
+        expect(device.getChildren()).toEqual([]);
+
+        const fileName = '.cmsis/device.dbgconf';
+        const filePaths: string[] = [];
+        for (const cbuild of builds) {
+            cbuild.createChild('dbgconf').createChild('-').setValue('file', fileName);
+            filePaths.push(cbuild.resolvePath(fileName));
+            builder.createHardwareNodes(csolution, cbuild, nodes);
+            builder.createHardwareNodes(csolution, cbuild, nodes);
+        }
+
+        const expectedPaths = [...new Set(filePaths)];
+        expect(expectedPaths.length).toBeGreaterThan(1);
+        expect(nodes.get(csolution.getDeviceNameWithVendor())).toBe(device);
+        expect(device.getChildren().map(item => [item.getTag(), item.getAttribute('label'), item.getAttribute('resourcePath')]))
+            .toEqual(expectedPaths.map(filePath => ['file', 'device.dbgconf', filePath]));
+        expect(nodes.get(csolution.getBoardName())!.getChildren()).toEqual([]);
+    });
+
     it.each(['board', 'device'] as const)('includes inventory-only documents in %s books', async parentTag => {
         const csolution = new CSolution();
         const loadResult = await csolution.load(cSolFile);
@@ -105,9 +172,9 @@ describe('HardwareItemBuilder', () => {
         }));
 
         expect(books).toEqual([
+            { tag: 'book', label: 'Cbuild manual', docPath: path.join(path.dirname(cSolFile), 'reported.pdf') },
             { tag: 'book', label: 'Inventory guide', docPath: guidePath },
             { tag: 'book', label: 'Inventory reference', docPath: referencePath },
-            { tag: 'book', label: 'Cbuild manual', docPath: path.join(path.dirname(cSolFile), 'reported.pdf') },
         ]);
         expect(addBooks).not.toHaveBeenCalled();
         expect(docManager.file.stringify()).toBe(inventory);
@@ -150,15 +217,15 @@ describe('HardwareItemBuilder', () => {
             expect(book.getAttribute('docParentId')).toBe(parentId);
             expect(book.getAttribute('docParentTag')).toBe(parentTag);
         }
-        expect(books.map(book => book.getAttribute('features'))).toEqual(['docFile;webDoc;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc']);
+        expect(books.map(book => book.getAttribute('features'))).toEqual(['docFile;webDoc;pdfDoc;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc']);
         expect(books[0].getAttribute('docPath')).toBe(path.resolve('selected.md'));
         expect(books[0].getAttribute('resourcePath')).toBe(path.resolve('selected.md'));
         expect(books.map(book => book.getAttribute('iconPath'))).toEqual([undefined, undefined, undefined, undefined]);
         expect(books.map(book => book.getAttribute('docLocationType'))).toEqual(['W', 'H', 'L', 'L']);
         expect(books.map(book => book.getAttribute('docHasPath'))).toEqual(['1', '0', '0', '0']);
         expect(books[0].getAttribute('docError')).toBe('Document unavailable');
-        expect(books[0].getAttribute('tooltip')).toBe(`${path.resolve('selected.md')}\n\nError: Document unavailable`);
-        expect(books[1].getAttribute('tooltip')).toBe(names[1]);
+        expect(books[0].getAttribute('tooltip')).toBe(`\`${path.resolve('selected.md')}\`\n\nError: Document unavailable`);
+        expect(books[1].getAttribute('tooltip')).toBe(`\`${names[1]}\``);
         expect(books.map(book => book.getAttribute('command'))).toEqual([
             undefined,
             'cmsis-csolution.openDocFile',
@@ -167,7 +234,7 @@ describe('HardwareItemBuilder', () => {
         ]);
     });
 
-    it.each([undefined, 'user'] as const)('shows Download for W and Import for W/H in the context menu (mode: %s)', async mode => {
+    it.each([undefined, 'user'] as const)('offers PDF downloads and imports from web references (mode: %s)', async mode => {
         const manifest = new JsonFile(path.resolve('package.json'));
         expect(await manifest.load()).toBe(ETextFileResult.Success);
         const menus = (manifest.content as {
@@ -175,16 +242,18 @@ describe('HardwareItemBuilder', () => {
         }).contributes.menus['view/item/context'];
         const downloadMenu = menus.find(menu => menu.command === 'cmsis-csolution.downloadDocument');
         const importMenu = menus.find(menu => menu.command === 'cmsis-csolution.importDocument');
-        expect(downloadMenu?.when).toBe('view == cmsis-csolution.outline && viewItem =~ /(^|;)webDoc(;|$)/ && !(viewItem =~ /(^|;)userDoc(;|$)/)');
-        expect(importMenu?.when).toBe('view == cmsis-csolution.outline && viewItem =~ /(^|;)(webDoc|webLink)(;|$)/ && !(viewItem =~ /(^|;)userDoc(;|$)/)');
+        expect(downloadMenu?.when).toBe('view == cmsis-csolution.outline && viewItem =~ /(^|;)pdfDoc(;|$)/');
+        expect(importMenu?.when).toBe('view == cmsis-csolution.outline && viewItem =~ /(^|;)(webDoc|webLink)(;|$)/');
+        const removeLocalCopyMenu = menus.find(menu => menu.command === 'cmsis-csolution.removeLocalCopy');
+        expect(removeLocalCopyMenu?.when).toBe('view == cmsis-csolution.outline && viewItem =~ /(^|;)localCopy(;|$)/');
 
         const csolution = new CSolution();
         expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
         const parentId = csolution.getDeviceNameWithVendor();
         const names = ['https://example.com/manual.pdf', 'https://example.com/manual.html', 'local.pdf', '${CMSIS_PACK_ROOT}/manual.pdf'];
-        for (const name of names) {
+        for (const [index, name] of names.entries()) {
             const doc = docManager.file.ensureDoc(name, parentId, 'device');
-            doc.title = name;
+            doc.title = `Manual ${index + 1}`;
             doc.mode = mode;
         }
         const builder = new HardwareItemBuilder(csolution, undefined, docManager);
@@ -193,12 +262,52 @@ describe('HardwareItemBuilder', () => {
         expect(books.map(book => book.getAttribute('docLocationType'))).toEqual(['W', 'H', 'L', 'P']);
         expect(books.map(book => (book.getAttribute('features') ?? '').split(';').includes('webDoc'))).toEqual([true, false, false, false]);
         expect(books.map(book => (book.getAttribute('features') ?? '').split(';').includes('webLink'))).toEqual([false, true, false, false]);
-        const downloadable = books.filter(book => /(^|;)webDoc(;|$)/.test(book.getAttribute('features') ?? '')
-            && !/(^|;)userDoc(;|$)/.test(book.getAttribute('features') ?? ''));
-        const importable = books.filter(book => /(^|;)(webDoc|webLink)(;|$)/.test(book.getAttribute('features') ?? '')
-            && !/(^|;)userDoc(;|$)/.test(book.getAttribute('features') ?? ''));
-        expect(downloadable.map(book => book.getAttribute('docName'))).toEqual(mode === 'user' ? [] : [names[0]]);
-        expect(importable.map(book => book.getAttribute('docName'))).toEqual(mode === 'user' ? [] : names.slice(0, 2));
+        const downloadable = books.filter(book => (book.getAttribute('features') ?? '').split(';').includes('pdfDoc'));
+        const importable = books.filter(book => /(^|;)(webDoc|webLink)(;|$)/.test(book.getAttribute('features') ?? ''));
+        expect(downloadable.map(book => book.getAttribute('docName'))).toEqual([names[0]]);
+        expect(importable.map(book => book.getAttribute('docName'))).toEqual(names.slice(0, 2));
+    });
+
+    it.each(['board', 'device'] as const)('exposes Remove Local Copy only for an existing managed W file under a %s', async parentTag => {
+        const csolution = new CSolution();
+        await csolution.load(cSolFile);
+        const parentId = `Vendor::${parentTag}`;
+        csolution.getCbuildTop()!.setValue(parentTag, parentId);
+        const source = path.join(testDataHandler.tmpDir, 'source.pdf');
+        fsUtils.writeTextFile(source, 'Original');
+        const names = [
+            'https://example.com/local-copy.pdf', 'https://example.com/remote.pdf', 'https://example.com/missing.pdf',
+            'https://example.com/online.html', 'local.pdf', '${CMSIS_PACK_ROOT}/manual.pdf',
+            'https://example.com/user.pdf', 'https://example.com/external.pdf',
+        ];
+        for (const [index, name] of names.entries()) {
+            const doc = docManager.file.ensureDoc(name, parentId, parentTag);
+            if (index === 0 || index === 2 || index === 6) {
+                doc.path = doc.getDestinationPath();
+                if (index !== 2) {
+                    fsUtils.writeTextFile(doc.path, 'Local copy');
+                }
+            } else if (index > 2) {
+                doc.path = source;
+            }
+            if (index === 6) {
+                doc.mode = 'user';
+            }
+        }
+        expect(await docManager.file.save()).toBe(ETextFileResult.Success);
+        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
+        const removableNames = () => builder.createHardwareNodes(csolution).get(parentId)!.getChildren()
+            .filter(book => (book.getAttribute('features') ?? '').split(';').includes('localCopy'))
+            .map(book => book.getAttribute('docName'));
+
+        expect(removableNames()).toEqual([names[0], names[6]]);
+
+        expect(await docManager.removeLocalCopy(documentKey(parentId, parentTag, names[0]))).toBe(true);
+
+        expect(removableNames()).toEqual([names[6]]);
+        const book = builder.createHardwareNodes(csolution).get(parentId)!.getChildren().find(book => book.getAttribute('docName') === names[0]);
+        expect(book?.getAttribute('docHasPath')).toBe('0');
+        expect(book?.getAttribute('docPath')).toBe(names[0]);
     });
 
     it.each([undefined, 'user'] as const)('shows the owning pack only for non-user pack documents (mode: %s)', async mode => {
@@ -217,11 +326,11 @@ describe('HardwareItemBuilder', () => {
         expect(book.getAttribute('resourcePath')).toBe(doc.path);
         expect(book.getAttribute('iconPath')).toBeUndefined();
         expect(book.getAttribute('docLocationType')).toBe('P');
-        expect(book.getAttribute('tooltip')).toBe(mode === 'user' ? doc.path : `${doc.path}\n\nFrom pack: \`${packId}\``);
+        expect(book.getAttribute('tooltip')).toBe(mode === 'user' ? `\`${doc.path}\`` : `\`${doc.path}\`\n\nFrom pack: \`${packId}\``);
 
         docManager.file.getDocParent(parentId, 'device')!.item!.setValue('pack', undefined);
         const bookWithoutPack = builder.createHardwareNodes(csolution).get(parentId)!.getChildren()[0];
-        expect(bookWithoutPack.getAttribute('tooltip')).toBe(doc.path);
+        expect(bookWithoutPack.getAttribute('tooltip')).toBe(`\`${doc.path}\``);
     });
 
     it.each(['Vendor::Device', 'Device'])('shows %s inventory without a supplied build tree', async parentId => {
