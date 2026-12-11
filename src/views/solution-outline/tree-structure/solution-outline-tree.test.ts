@@ -202,12 +202,12 @@ describe('CSolution', () => {
             const device = hardware[1];
             expect(device.getAttribute('hardwareName')).toBe(deviceName);
             expect(device.getChildren().filter(item => item.getTag() === 'book').map(item => item.getAttribute('label')))
-                .toEqual([...manuals[firstCore], ...manuals[secondCore]].sort((a, b) => a.localeCompare(b)));
+                .toEqual([...manuals[firstCore], ...manuals[secondCore], 'Arm CoreSight Architecture Specification v3.0'].sort((a, b) => a.localeCompare(b)));
 
             csolution.cbuildYmlRoot.delete(builds[1][0]);
             const refreshedDevice = outline.createTree().getChild('device')!;
             expect(refreshedDevice.getChildren().filter(item => item.getTag() === 'book').map(item => item.getAttribute('label')))
-                .toEqual([...manuals[firstCore]].sort((a, b) => a.localeCompare(b)));
+                .toEqual([...manuals[firstCore], 'Arm CoreSight Architecture Specification v3.0'].sort((a, b) => a.localeCompare(b)));
             expect(manager.file.stringify()).toBe(inventory);
         } finally {
             manager.dispose();

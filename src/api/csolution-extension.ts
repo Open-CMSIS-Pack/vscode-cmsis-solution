@@ -37,7 +37,7 @@ export class CsolutionExtensionImpl implements CsolutionExtension {
         private readonly solutionCreator: SolutionCreator,
         private readonly buildTaskProvider: BuildTaskProvider,
         private readonly dataManager: DataManager,
-        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState' | 'getDocManager' | 'onDidChangeLoadState'>,
+        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState' | 'getDocManager' | 'getRpcData' | 'onDidChangeLoadState'>,
         private readonly csolutionService: Pick<CsolutionService, 'getPacksInfo'>,
         private readonly toolsEnvironment: Pick<ToolsEnvironment, 'getToolsEnvironment' | 'getToolchains'>,
         private readonly commandsProvider: Pick<CommandsProvider, 'executeCommand'>,

@@ -33,7 +33,7 @@ import * as debugAdapters from '../debug/debug-adapters-yaml-file';
 describe('CsolutionApiV3Impl', () => {
     let existingApi: jest.Mocked<CsolutionApiV2 & Disposable>;
     let api: CsolutionApiV3Impl;
-    const solutionManager = { getCsolution: jest.fn(), getDocManager: jest.fn(), onDidChangeLoadState: jest.fn(), loadState: {} as SolutionManager['loadState'] };
+    const solutionManager = { getCsolution: jest.fn(), getDocManager: jest.fn(), getRpcData: jest.fn(), onDidChangeLoadState: jest.fn(), loadState: {} as SolutionManager['loadState'] };
     const csolutionService = { getPacksInfo: jest.fn() };
     const toolsEnvironment = { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() };
     const solutionWithContexts = (contexts: string[]) => ({
@@ -58,6 +58,7 @@ describe('CsolutionApiV3Impl', () => {
         };
         solutionManager.loadState = { loaded: true };
         solutionManager.getCsolution.mockReset();
+        solutionManager.getRpcData.mockReset();
         csolutionService.getPacksInfo.mockReset();
         toolsEnvironment.getToolsEnvironment.mockReset();
         toolsEnvironment.getToolchains.mockReset();
@@ -102,12 +103,26 @@ describe('CsolutionApiV3Impl', () => {
             const result = await api.requestDocument(key, { reason: 'Read the memory map' });
             expect(readFileSync(result.path!, 'utf8')).toBe('%PDF-user copy');
             expect(result.requested).toBeUndefined();
-            expect(await api.getDocuments()).toEqual([result]);
+            expect(await api.getDocuments()).toEqual([
+                result,
+                expect.objectContaining({ arm: expect.objectContaining({ id: 'ihi0029' }) }),
+            ]);
             expect(changed).toHaveBeenCalledWith({ documents: [expect.objectContaining({ parent, name: key.name })] });
             expect((await api.requestDocument(key, { reason: 'Read again' })).path).toBe(result.path);
             expect(window.showOpenDialog).toHaveBeenCalledTimes(1);
             expect(browser).toHaveBeenCalledTimes(openPage ? 1 : 0);
             subscription.dispose();
+        });
+
+        it('uses ADI for the active device only and switches documents with the device', async () => {
+            solutionManager.getRpcData.mockReturnValue({ device: { id: parent.device, ADI: 'ADIv6' } });
+            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0074', 'ihi0029', '100806']);
+            expect((await api.getDocuments({ device: 'OtherVendor::LPC4300' })).map(doc => doc.arm?.id)).toEqual(['ihi0029']);
+
+            const nextDevice = 'ARM::NextDevice';
+            jest.mocked(solutionManager.getCsolution().getDeviceNameWithVendor).mockReturnValue(nextDevice);
+            solutionManager.getRpcData.mockReturnValue({ device: { id: nextDevice, ADI: 'ADIv5' } });
+            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0031', 'ihi0029', 'ddi0314', 'ddi0480']);
         });
 
         it('keeps a dismissed request visible until it is cleared', async () => {

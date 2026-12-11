@@ -37,6 +37,7 @@ import type { ClangdManager } from '../solutions/clangd-manager';
 import type { CmsisCommands } from '../tasks/commands/cmsis-commands';
 import { documentInfo, DocumentFailure } from '../doc-manager/document-info';
 import { cbuildCore } from '../doc-manager/arm-docs';
+import { deviceAdiFor } from '../solutions/solution-rpc-data';
 import { pickDocument } from '../views/solution-outline/commands/document-command';
 
 export class CsolutionApiV3Impl implements CsolutionApiV3 {
@@ -45,7 +46,7 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
     constructor(
         private readonly existingApi: CsolutionApiV2 & Disposable,
         private readonly dataManager: DataManager,
-        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState' | 'getDocManager' | 'onDidChangeLoadState'>,
+        private readonly solutionManager: Pick<SolutionManager, 'getCsolution' | 'loadState' | 'getDocManager' | 'getRpcData' | 'onDidChangeLoadState'>,
         private readonly csolutionService: Pick<CsolutionService, 'getPacksInfo'>,
         private readonly toolsEnvironment: Pick<ToolsEnvironment, 'getToolsEnvironment' | 'getToolchains'>,
         private readonly commandsProvider: Pick<CommandsProvider, 'executeCommand'>,
@@ -72,7 +73,8 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
                 cores: Array.from(solution.cbuildYmlRoot.values(), build => cbuildCore(build.getChildItem())),
             };
         }
-        return this.solutionManager.getDocManager().getDocuments(target);
+        const adi = deviceAdiFor(this.solutionManager.getRpcData()?.device, target.device);
+        return this.solutionManager.getDocManager().getDocuments(target, adi);
     }
 
     public async addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions) {

@@ -36,9 +36,9 @@ export interface DocManager {
     dispose(): void;
     initialize(docsDirectory: string): Promise<ETextFileResult>;
     addBooks(cbuild: CTreeItem): Promise<void>;
-    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem): readonly IDocRef[];
-    getArmBooks(cbuild?: CTreeItem): readonly IDocRef[];
-    getDocuments(target: CsolutionApiV3.DocumentTarget): Promise<CsolutionApiV3.DocumentInfo[]>;
+    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string): readonly IDocRef[];
+    getArmBooks(cbuild?: CTreeItem, adi?: string): readonly IDocRef[];
+    getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]>;
     refreshDocuments(changedPath?: string): Promise<void>;
     addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions, confirm?: DocumentConfirmation): Promise<IDocRef>;
     downloadDocument(key: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions, confirm?: DocumentConfirmation): Promise<IDocRef>;
@@ -141,21 +141,21 @@ class DocManagerImpl implements DocManager {
         }
     }
 
-    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem): readonly IDocRef[] {
+    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string): readonly IDocRef[] {
         const hardwareBooks = this.file.getDocs(parentId, parentTag);
         if (parentTag !== 'device') {
             return hardwareBooks;
         }
-        return [...hardwareBooks, ...this.getArmBooks(cbuild)];
+        return [...hardwareBooks, ...this.getArmBooks(cbuild, adi)];
     }
 
-    getArmBooks(cbuild?: CTreeItem): readonly IDocRef[] {
-        return this.armBooksForCores([cbuildCore(cbuild)]);
+    getArmBooks(cbuild?: CTreeItem, adi?: string): readonly IDocRef[] {
+        return this.armBooksForCores([cbuildCore(cbuild)], this.armDocs.getCoreSightDocumentIds(adi));
     }
 
-    private armBooksForCores(cores: string[]): readonly IDocRef[] {
+    private armBooksForCores(cores: string[], additionalIds: string[]): readonly IDocRef[] {
         const stored = this.file.getDocs('arm-docs', 'common');
-        const ids = new Set(cores.flatMap(core => this.armDocs.getDocumentIds(core)));
+        const ids = new Set([...additionalIds, ...cores.flatMap(core => this.armDocs.getDocumentIds(core))]);
         return stored.filter(doc => doc.mode === 'user' || (doc.id && ids.has(doc.id)));
     }
 
@@ -184,13 +184,13 @@ class DocManagerImpl implements DocManager {
         }
     }
 
-    async getDocuments(target: CsolutionApiV3.DocumentTarget): Promise<CsolutionApiV3.DocumentInfo[]> {
+    async getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]> {
         await this.pendingUpdate;
         await this.loadDocuments();
         return [
             ...this.file.getDocs(getDocParentId(target.device, 'device') ?? '', 'device'),
             ...this.file.getDocs(target.board ?? '', 'board'),
-            ...this.armBooksForCores(target.cores ?? []),
+            ...this.armBooksForCores(target.cores ?? [], target.device ? this.armDocs.getCoreSightDocumentIds(adi) : []),
         ].map(documentInfo);
     }
 
