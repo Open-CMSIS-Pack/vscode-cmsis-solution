@@ -254,6 +254,7 @@ describe('DocManager', () => {
         expect(manager.getBooks(parentId, 'device').map(doc => doc.name)).toEqual([
             'https://example.com/CPU0.pdf',
             'https://example.com/CPU1.pdf',
+            'https://developer.arm.com/documentation/ihi0029/latest',
         ]);
     });
 
@@ -276,7 +277,7 @@ describe('DocManager', () => {
         expect(armBooks.map(doc => doc.item)).toEqual(armBooks.map(doc => manager.file.getDoc(doc.name, 'arm-docs', 'common')?.item));
         expect(manager.getBooks(deviceId, 'device', build).map(doc => doc.name)).toEqual([webName, ...armBooks.map(doc => doc.name)]);
         expect(manager.getBooks(boardId, 'board', build).map(doc => doc.name)).toEqual(['https://example.com/board.pdf']);
-        expect(manager.getArmBooks()).toEqual([]);
+        expect(manager.getArmBooks().map(doc => doc.id)).toEqual(['ihi0029']);
     });
 
     it.each(['relative path', 'file URL'])('copies a user book from a %s and persists its managed path', async inputType => {
@@ -528,6 +529,7 @@ describe('DocManager', () => {
         expect(changed).toHaveBeenCalledWith({});
         expect(await manager.getDocuments({ device: deviceId })).toEqual([
             expect.objectContaining({ name: webName, title: 'My manual', category: 'reference', user: true }),
+            expect.objectContaining({ arm: expect.objectContaining({ id: 'ihi0029' }) }),
             expect.objectContaining({ name: arm.name, arm: expect.objectContaining({ id: '123456', version: 'latest' }) }),
         ]);
         expect((await manager.getDocuments({ board: boardId })).map(doc => doc.name)).toEqual([arm.name]);

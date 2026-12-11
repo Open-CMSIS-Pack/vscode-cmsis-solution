@@ -16,6 +16,7 @@
 import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
 import { Board, CsolutionService, Device, Variables } from '../json-rpc/csolution-rpc-client';
 import { CSolution } from './csolution';
+import { splitDeviceId } from '../data-manager/device-data';
 
 
 
@@ -59,6 +60,15 @@ export interface SolutionRpcData {
     expandString(str: string, context: string): string
 }
 
+export function deviceAdiFor(device: Device | undefined, id: string | undefined): string | undefined {
+    const requested = splitDeviceId(id);
+    const cached = splitDeviceId(device?.id);
+    if (requested && cached && requested.name === cached.name && (!requested.vendor || requested.vendor === cached.vendor)) {
+        return device?.ADI;
+    }
+    return undefined;
+}
+
 export class SolutionRpcDataImpl implements SolutionRpcData {
     protected readonly contextVariables = new Map<string, Map<string, string>>();
     protected _board?: Board = undefined;
@@ -98,11 +108,12 @@ export class SolutionRpcDataImpl implements SolutionRpcData {
             return;
         }
 
-        if (activeTargetType.device) {
-            const deviceInfo = await this.csolutionService.getDeviceInfo({ id: activeTargetType.device });
+        const deviceId = activeTargetType.device || (activeTargetType.board && solution.getDeviceNameWithVendor());
+        if (deviceId) {
+            const deviceInfo = await this.csolutionService.getDeviceInfo({ id: deviceId });
             if (deviceInfo.success) {
                 this._device = deviceInfo.device;
-            };
+            }
         }
         if (activeTargetType.board) {
             const boardInfo = await this.csolutionService.getBoardInfo({ id: activeTargetType.board });

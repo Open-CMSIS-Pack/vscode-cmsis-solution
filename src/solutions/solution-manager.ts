@@ -352,6 +352,9 @@ export class SolutionManagerImpl implements SolutionManager {
             // update RPC data if requested
             if (updateRpcData) {
                 await this.updateRpcData();
+                if (this.loadState === newState && this.rpcData.device?.ADI) {
+                    this.setLoadState(newState, true);
+                }
             }
             return true;
         } catch (error) {
@@ -366,8 +369,8 @@ export class SolutionManagerImpl implements SolutionManager {
         if (!this.csolution) {
             return;
         }
-        await this.updateRpcData(); // refresh RPC data
         await this.loadSolutionBuildFiles();
+        await this.updateRpcData(); // refresh RPC data against the current build files
         await this.updateDocs();
         const prepareDebugTasks = data.severity !== 'error' && !data.detection;
         if (prepareDebugTasks) {

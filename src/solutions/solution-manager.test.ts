@@ -490,14 +490,19 @@ describe('SolutionManager', () => {
         convertMock.mockImplementation(() => undefined);
         let releaseUpdate: () => void = () => undefined;
         const updatePaused = new Promise<void>(resolve => { releaseUpdate = resolve; });
-        const updateSpy = jest.spyOn(rpcData, 'update').mockImplementationOnce(async () => updatePaused);
+        let notifyUpdateStarted: () => void = () => undefined;
+        const updateStarted = new Promise<void>(resolve => { notifyUpdateStarted = resolve; });
+        jest.spyOn(rpcData, 'update').mockImplementationOnce(async () => {
+            notifyUpdateStarted();
+            await updatePaused;
+        });
 
         solutionManager.markDirty();
         await solutionManager.refresh();
         await waitTimeout(20);
         const setupCount = cbuildSetupRequestedListener.mock.calls.length;
-        await eventHub.fireConvertCompleted(convertResultData);
-        expect(updateSpy).toHaveBeenCalledTimes(1);
+        eventHub.fireConvertCompleted(convertResultData);
+        await updateStarted;
 
         mockActiveSolutionTracker.activeSolution = undefined;
         changeActiveSolutionEmitter.fire();

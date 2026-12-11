@@ -33,6 +33,14 @@ describe('ArmDocs', () => {
         expect(docs.getDocumentIds(core)).toEqual(expected);
     });
 
+    it.each<[string | undefined, string[]]>([
+        ['ADIv5', ['ihi0031', 'ihi0029', 'ddi0314', 'ddi0480']],
+        ['ADIv6', ['ihi0074', 'ihi0029', '100806']],
+        [undefined, ['ihi0029']],
+    ])('selects only the applicable CoreSight documents for %s', (adi, expected) => {
+        expect(docs.getCoreSightDocumentIds(adi)).toEqual(expected);
+    });
+
     const name = armDocName({ docId: 'ddi0439', version: 'b', title: 'M4', kind: 'trm' });
 
     it('supplies metadata endpoints without downloading', () => {

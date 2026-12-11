@@ -96,7 +96,7 @@ describe('Csolution Extension APIv2', () => {
             solutionCreator,
             buildTaskProvider,
             dataManager,
-            { getCsolution: jest.fn(), getDocManager: jest.fn(), onDidChangeLoadState: jest.fn(), loadState: {} },
+            { getCsolution: jest.fn(), getDocManager: jest.fn(), getRpcData: jest.fn(), onDidChangeLoadState: jest.fn(), loadState: {} },
             { getPacksInfo: jest.fn() },
             { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() },
             { executeCommand: jest.fn() },
