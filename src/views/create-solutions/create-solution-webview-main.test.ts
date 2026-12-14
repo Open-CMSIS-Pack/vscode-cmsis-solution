@@ -117,8 +117,14 @@ describe('CreateSolutionWebviewMain', () => {
 
         const extensionContext = { extensionUri: EXTENSION_URI, globalState: vscodeMomentoFactory() } as unknown as ExtensionContext;
         configuration = configurationProviderFactory({});
-        dataModel = new CreateSolutionData(extensionContext, webviewManager.asWebviewUri, dataManager, undefined,
-            () => configuration.getConfigVariableOrDefault('useTargetHistory', true));
+        dataModel = new CreateSolutionData(
+            extensionContext,
+            webviewManager.asWebviewUri,
+            dataManager,
+            undefined,
+            () => configuration.getConfigVariableOrDefault('useTargetHistory', true),
+            () => configuration.getConfigVariableOrDefault('targetHistoryLimit', 10),
+        );
         const controller = new CreateSolutionController(
             dataModel,
             mockSolutionCreator,
@@ -276,11 +282,25 @@ describe('CreateSolutionWebviewMain', () => {
         });
     });
 
+    it('refreshes the open panel and trims saved history when the limit is lowered', async () => {
+        const board = { boardKey: 'Board', deviceKey: 'Mounted' };
+        const device = { deviceKey: 'Standalone' };
+        await dataModel.saveHardwareSelection(device);
+        await dataModel.saveHardwareSelection(board);
+
+        await configuration.setConfigVariable('targetHistoryLimit', 1);
+        expect(webviewManager.sendMessage).toHaveBeenCalledWith({ type: 'REFRESH_HARDWARE_HISTORY' });
+        await configuration.setConfigVariable('targetHistoryLimit', 10);
+
+        expect(await dataModel.getHardwareHistory()).toEqual([board]);
+    });
+
     it.each([
         { historyEnabled: true, panelOpen: true },
         { historyEnabled: false, panelOpen: false },
     ])('clears saved history with historyEnabled=$historyEnabled and panelOpen=$panelOpen', async ({ historyEnabled, panelOpen }) => {
         webviewManager.isPanelActive = panelOpen;
+        await configuration.setConfigVariable('targetHistoryLimit', 3);
         await dataModel.saveHardwareSelection({ boardKey: 'Board', deviceKey: 'Mounted' });
         await dataModel.saveHardwareSelection({ deviceKey: 'Standalone' });
         await configuration.setConfigVariable('useTargetHistory', historyEnabled);
@@ -291,6 +311,7 @@ describe('CreateSolutionWebviewMain', () => {
         expect(webviewManager.sendMessage).toHaveBeenCalledWith({ type: 'REFRESH_HARDWARE_HISTORY' });
         expect(messageProvider.showInformationMessage).not.toHaveBeenCalled();
         expect(configuration.getConfigVariable('useTargetHistory')).toBe(historyEnabled);
+        expect(configuration.getConfigVariable('targetHistoryLimit')).toBe(3);
         await configuration.setConfigVariable('useTargetHistory', true);
         expect(await dataModel.getHardwareHistory()).toEqual([]);
     });

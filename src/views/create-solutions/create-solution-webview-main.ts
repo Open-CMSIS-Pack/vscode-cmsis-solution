@@ -82,6 +82,7 @@ export class CreateSolutionWebviewMain {
                 return undefined;
             },
             () => configuration.getConfigVariableOrDefault(manifest.CONFIG_USE_TARGET_HISTORY, true),
+            () => configuration.getConfigVariableOrDefault(manifest.CONFIG_TARGET_HISTORY_LIMIT, manifest.DEFAULT_TARGET_HISTORY_LIMIT),
         );
         this.controller = controller ?? new CreateSolutionController(
             this.dataModel,
@@ -107,7 +108,20 @@ export class CreateSolutionWebviewMain {
         this.configuration.onChangeConfiguration(() => {
             void this.webviewManager.sendMessage({ type: 'REFRESH_HARDWARE_HISTORY' });
         }, manifest.CONFIG_USE_TARGET_HISTORY);
+        this.configuration.onChangeConfiguration(() => {
+            void this.trimTargetHistory();
+            void this.webviewManager.sendMessage({ type: 'REFRESH_HARDWARE_HISTORY' });
+        }, manifest.CONFIG_TARGET_HISTORY_LIMIT);
+        await this.trimTargetHistory();
         await this.webviewManager.activate(context);
+    }
+
+    private async trimTargetHistory(): Promise<void> {
+        try {
+            await this.dataModel.trimHardwareHistory();
+        } catch (error) {
+            this.messageProvider.showErrorMessage(`Failed to limit target history: ${error}`);
+        }
     }
 
     private async clearTargetHistory(): Promise<void> {
