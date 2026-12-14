@@ -1667,7 +1667,14 @@
             "type": "boolean",
             "default": true,
             "scope": "application",
-            "markdownDescription": "Remember and offer recently selected boards and devices in Create Solution.\n\n[Clear history](command:cmsis-csolution.clearTargetHistory)"
+            "description": "Remember and offer recently selected boards and devices in Create Solution."
+          },
+          "cmsis-csolution.targetHistoryLimit": {
+            "type": "integer",
+            "default": 10,
+            "minimum": 1,
+            "scope": "application",
+            "markdownDescription": "Maximum number of recent board and device selections to keep in Create Solution. [Clear history](command:cmsis-csolution.clearTargetHistory)"
           }
         }
       }

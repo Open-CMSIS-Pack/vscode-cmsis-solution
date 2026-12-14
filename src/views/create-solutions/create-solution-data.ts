@@ -20,6 +20,7 @@ import { DataManager } from '../../data-manager/data-manager';
 import { DataSet } from '../../data-manager/dataset';
 import { DeviceData, DeviceId, splitDeviceId } from '../../data-manager/device-data';
 import { DraftProjectData, DraftProjectFormat, DraftProjectSource, DraftProjectType } from '../../data-manager/draft-project-data';
+import { DEFAULT_TARGET_HISTORY_LIMIT } from '../../manifest';
 import { LazyPromise } from '@open-cmsis-pack/cmsis-common/lazy';
 import { TreeViewCategory, TreeViewItem } from '../common/components/tree-view';
 import { buildTreeViewCategories } from '../common/components/tree-view-builder';
@@ -44,6 +45,7 @@ export class CreateSolutionData {
         private readonly dataManager: DataManager,
         private readonly getActiveTarget: () => { board?: string; device?: string } | undefined = () => undefined,
         private readonly useTargetHistory: () => boolean = () => true,
+        private readonly getTargetHistoryLimit: () => number = () => DEFAULT_TARGET_HISTORY_LIMIT,
     ) {
         this.targetTreeCache = new LazyPromise(() => this.generateTargetTree());
         this.deviceMap = new LazyPromise(() => this.dataManager.getAllDevices());
@@ -67,7 +69,7 @@ export class CreateSolutionData {
 
     public async getHardwareHistory(): Promise<HardwareHistory> {
         await this.pendingHardwareSave;
-        return this.useTargetHistory() ? this.context.globalState.get<HardwareHistory>(hardwareHistoryKey) ?? [] : [];
+        return this.useTargetHistory() ? this.getStoredHardwareHistory().slice(0, this.targetHistoryLimit) : [];
     }
 
     public saveHardwareSelection(selection: HardwareKeys): Promise<void> {
@@ -75,9 +77,19 @@ export class CreateSolutionData {
             return Promise.resolve();
         }
         return this.queueHistoryUpdate(() => {
-            const state = this.context.globalState;
-            const previous = state.get<HardwareHistory>(hardwareHistoryKey) ?? [];
-            return state.update(hardwareHistoryKey, rememberHardware(previous, selection));
+            const history = rememberHardware(this.getStoredHardwareHistory(), selection);
+            return this.context.globalState.update(hardwareHistoryKey, history.slice(0, this.targetHistoryLimit));
+        });
+    }
+
+    public trimHardwareHistory(): Promise<void> {
+        const limit = this.targetHistoryLimit;
+        return this.queueHistoryUpdate(() => {
+            const history = this.getStoredHardwareHistory();
+            if (history.length > limit) {
+                return this.context.globalState.update(hardwareHistoryKey, history.slice(0, limit));
+            }
+            return undefined;
         });
     }
 
@@ -85,7 +97,16 @@ export class CreateSolutionData {
         return this.queueHistoryUpdate(() => this.context.globalState.update(hardwareHistoryKey, undefined));
     }
 
-    private queueHistoryUpdate(update: () => Thenable<void>): Promise<void> {
+    private get targetHistoryLimit(): number {
+        const limit = this.getTargetHistoryLimit();
+        return Number.isInteger(limit) && limit > 0 ? limit : DEFAULT_TARGET_HISTORY_LIMIT;
+    }
+
+    private getStoredHardwareHistory(): HardwareHistory {
+        return this.context.globalState.get<HardwareHistory>(hardwareHistoryKey) ?? [];
+    }
+
+    private queueHistoryUpdate(update: () => Thenable<void> | void): Promise<void> {
         const save = this.pendingHardwareSave.then(update);
         this.pendingHardwareSave = save.catch(() => undefined);
         return save;

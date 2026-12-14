@@ -87,6 +87,32 @@ describe('CreateSolutionData', () => {
         expect(connectedBoard).not.toHaveBeenCalled();
     });
 
+    it('keeps the ten newest selections and moves a reselected target to the front', async () => {
+        const [data, { contextMock, asWebviewUriMock, dataManagerMock }] = createTestee();
+        const board = { boardKey: 'B-U585I-IOT02A', deviceKey: 'STM32U585AI' };
+        const devices = Array.from({ length: 10 }, (_, index) => ({ deviceKey: `Device ${index + 1}` }));
+        const reselected = devices[4];
+
+        await Promise.all([board, ...devices, reselected].map(selection => data.saveHardwareSelection(selection)));
+
+        const reopenedView = new CreateSolutionData(contextMock, asWebviewUriMock, dataManagerMock, undefined, undefined, () => 20);
+        expect(await reopenedView.getHardwareHistory()).toEqual([reselected, ...devices.filter(device => device !== reselected).reverse()]);
+    });
+
+    it('bounds legacy history on read and persists the trimmed history', async () => {
+        const [, { contextMock, asWebviewUriMock, dataManagerMock }] = createTestee();
+        const board = { boardKey: 'B-U585I-IOT02A', deviceKey: 'STM32U585AI' };
+        const device = { deviceKey: 'ARMCM33' };
+        await contextMock.globalState.update('createSolution.hardwareHistory', [board, device]);
+        let limit = 1;
+        const data = new CreateSolutionData(contextMock, asWebviewUriMock, dataManagerMock, undefined, undefined, () => limit);
+
+        expect(await data.getHardwareHistory()).toEqual([board]);
+        await data.trimHardwareHistory();
+        limit = 2;
+        expect(await data.getHardwareHistory()).toEqual([board]);
+    });
+
     it.each([true, false])('uses the loaded target and configured mounted device with history enabled = %s', async enabled => {
         const [testee, { contextMock, asWebviewUriMock, dataManagerMock }] = createTestee();
         const first = deviceDataFactory({ name: 'STM32H747XI', vendor: 'STMicroelectronics' });
