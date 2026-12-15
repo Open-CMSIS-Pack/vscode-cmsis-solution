@@ -20,8 +20,9 @@ import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { Event, EventEmitter } from 'vscode';
-import { expandRootVars, pathIsAncestor, pathsEqual } from '../utils/path-utils';
+import { expandRootVars, getCmsisPackRoot, pathIsAncestor, pathsEqual } from '../utils/path-utils';
 import * as fsUtils from '../utils/fs-utils';
+import { splitPackId } from '../data-manager/pack-data';
 import { DocsYamlFile, getDocParentId, getWebLocationType, IDocRef } from './docs-yaml-file';
 import { ArmDocs, armDocName, armDocRef, cbuildCore } from './arm-docs';
 import { DocDownload } from './doc-download';
@@ -29,6 +30,7 @@ import type { CsolutionApiV3 } from '../../api/csolution';
 import { documentKey, documentInfo, DocumentFailure } from './document-info';
 
 export type DocumentConfirmation = (existingPaths: readonly string[]) => Promise<boolean>;
+const MISSING_LOCAL_DOCUMENT = 'File not exists';
 
 export interface DocManager {
     readonly file: DocsYamlFile;
@@ -36,7 +38,7 @@ export interface DocManager {
     dispose(): void;
     initialize(docsDirectory: string): Promise<ETextFileResult>;
     addBooks(cbuild: CTreeItem): Promise<void>;
-    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string): readonly IDocRef[];
+    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string, cores?: readonly string[]): readonly IDocRef[];
     getArmBooks(cbuild?: CTreeItem, adi?: string): readonly IDocRef[];
     getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]>;
     refreshDocuments(changedPath?: string): Promise<void>;
@@ -82,17 +84,24 @@ class DocManagerImpl implements DocManager {
         this.addArmBooks();
         for (const parent of this.file.getDocParents()) {
             for (const doc of parent.docs) {
-                if (doc.path === undefined) {
-                    continue;
-                }
-                if (!fsUtils.fileExists(doc.path)) {
-                    doc.error = 'File not exists';
-                } else if (doc.error === 'File not exists') {
-                    doc.error = undefined;
-                }
+                this.checkLocalPath(doc);
             }
         }
         return this.file.save();
+    }
+
+    private checkLocalPath(doc: IDocRef): void {
+        if (doc.path === undefined) {
+            return;
+        }
+        const hadMissingPathError = doc.error === MISSING_LOCAL_DOCUMENT;
+        if (!fsUtils.fileExists(doc.path) || !fsUtils.getFileStats(doc.path).isFile()) {
+            if (!hadMissingPathError || doc.documentError?.kind !== 'missing-file') {
+                doc.documentError = new DocumentFailure('missing-file', MISSING_LOCAL_DOCUMENT).error;
+            }
+        } else if (hadMissingPathError) {
+            doc.documentError = undefined;
+        }
     }
 
     async addBooks(cbuild: CTreeItem): Promise<void> {
@@ -141,19 +150,17 @@ class DocManagerImpl implements DocManager {
         }
     }
 
-    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string): readonly IDocRef[] {
+    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string, cores: readonly string[] = [cbuildCore(cbuild)]): readonly IDocRef[] {
         const hardwareBooks = this.file.getDocs(parentId, parentTag);
-        if (parentTag !== 'device') {
-            return hardwareBooks;
-        }
-        return [...hardwareBooks, ...this.getArmBooks(cbuild, adi)];
+        const armBooks = parentTag === 'device' ? this.armBooksForCores(cores, this.armDocs.getCoreSightDocumentIds(adi)) : [];
+        return this.uniqueBooks([...hardwareBooks, ...armBooks]);
     }
 
     getArmBooks(cbuild?: CTreeItem, adi?: string): readonly IDocRef[] {
         return this.armBooksForCores([cbuildCore(cbuild)], this.armDocs.getCoreSightDocumentIds(adi));
     }
 
-    private armBooksForCores(cores: string[], additionalIds: string[]): readonly IDocRef[] {
+    private armBooksForCores(cores: readonly string[], additionalIds: string[]): readonly IDocRef[] {
         const stored = this.file.getDocs('arm-docs', 'common');
         const ids = new Set([...additionalIds, ...cores.flatMap(core => this.armDocs.getDocumentIds(core))]);
         return stored.filter(doc => doc.mode === 'user' || (doc.id && ids.has(doc.id)));
@@ -170,43 +177,92 @@ class DocManagerImpl implements DocManager {
     }
 
     async refreshDocuments(changedPath?: string): Promise<void> {
-        await this.pendingUpdate;
-        if (!changedPath || pathsEqual(changedPath, this.file.fileName)) {
+        await this.queueUpdate(async () => {
+            const refreshAll = !changedPath || pathsEqual(changedPath, this.file.fileName);
             await this.loadDocuments();
-            this.changeEmitter.fire({});
-            return;
-        }
-        const documents = this.file.getDocParents().flatMap(parent => parent.docs
-            .filter(doc => doc.path && pathsEqual(changedPath, doc.path))
-            .map(doc => documentKey(doc.parentId, doc.parentTag, doc.name)));
-        if (documents.length) {
-            this.changeEmitter.fire({ documents });
-        }
+            const affected = this.file.getDocParents().flatMap(parent => parent.docs)
+                .filter(doc => refreshAll || (doc.path && pathsEqual(changedPath, doc.path)));
+            for (const doc of affected) {
+                this.checkLocalPath(doc);
+            }
+            if (this.file.isModified()) {
+                await this.saveDocuments();
+            }
+            if (refreshAll) {
+                this.changeEmitter.fire({});
+            } else if (affected.length) {
+                this.changeEmitter.fire({ documents: affected.map(doc => documentKey(doc.parentId, doc.parentTag, doc.name)) });
+            }
+        });
     }
 
     async getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]> {
         await this.pendingUpdate;
         await this.loadDocuments();
-        return [
+        return this.uniqueBooks([
             ...this.file.getDocs(getDocParentId(target.device, 'device') ?? '', 'device'),
             ...this.file.getDocs(target.board ?? '', 'board'),
             ...this.armBooksForCores(target.cores ?? [], target.device ? this.armDocs.getCoreSightDocumentIds(adi) : []),
-        ].map(documentInfo);
+        ]).map(documentInfo);
+    }
+
+    private uniqueBooks(books: readonly IDocRef[]): IDocRef[] {
+        const byTitle = new Map<string, IDocRef>();
+        for (const book of books) {
+            const title = book.title.trim().replace(/\s+/g, ' ').toLowerCase();
+            const current = byTitle.get(title);
+            if (!current || this.bookPreference(book) > this.bookPreference(current)) {
+                byTitle.set(title, book);
+            }
+        }
+        return [...byTitle.values()];
+    }
+
+    private bookPreference(book: IDocRef): number {
+        const location = book.locationType;
+        // Keep the original source path for pack matching. A downloaded or imported copy can live elsewhere.
+        const localName = book.isWeb() ? undefined
+            : expandRootVars(book.name.startsWith('file://') ? fileURLToPath(book.name) : book.name);
+        const localPath = book.path ? expandRootVars(book.path) : localName;
+        // A saved path can outlive the file. Check that a PDF file is still available before preferring it.
+        const hasPdf = fsUtils.fileExists(localPath) && path.extname(localPath).toLowerCase() === '.pdf'
+            && fsUtils.getFileStats(localPath).isFile();
+
+        const ownerPack = splitPackId(this.file.getDocParent(book.parentId, book.parentTag)?.packId);
+        // The build inventory can list remote manuals from a pack alongside its bundled files.
+        const fromPack = location === 'P' || (book.parentTag !== 'common' && book.mode !== 'user');
+        // Match bundled files against the device's DFP or board's BSP directory.
+        // Other pack entries inherit the hardware parent's pack.
+        const fromOwnerPack = ownerPack !== undefined && (location === 'P' && localName !== undefined
+            ? pathIsAncestor(path.join(getCmsisPackRoot(), ownerPack.vendor, ownerPack.name, ownerPack.version ?? ''), localName)
+            : fromPack);
+
+        // Rank by available PDF, then pack origin, then owning pack. Each weight exceeds the lower weights combined.
+        return Number(hasPdf) * 4 + Number(fromPack) * 2 + Number(fromOwnerPack);
     }
 
     private update<T>(operation: () => T | Promise<T>, key?: CsolutionApiV3.DocumentKey, copyChanged = false): Promise<T> {
-        const result = this.pendingUpdate.then(async () => {
+        return this.queueUpdate(async () => {
             await this.loadDocuments();
             const value = await operation();
-            const saved = await this.file.save();
-            if (saved === ETextFileResult.Error) {
-                throw new DocumentFailure('unknown', this.file.errors.join('; '));
-            }
+            const saved = await this.saveDocuments();
             if (saved === ETextFileResult.Success || copyChanged) {
                 this.changeEmitter.fire(key ? { documents: [{ parent: key.parent, name: key.name }] } : {});
             }
             return value;
         });
+    }
+
+    private async saveDocuments(): Promise<ETextFileResult> {
+        const saved = await this.file.save();
+        if (saved === ETextFileResult.Error) {
+            throw new DocumentFailure('unknown', this.file.errors.join('; '));
+        }
+        return saved;
+    }
+
+    private queueUpdate<T>(operation: () => Promise<T>): Promise<T> {
+        const result = this.pendingUpdate.then(operation);
         this.pendingUpdate = result.catch(() => {});
         return result.catch(error => {
             if (error instanceof DocumentFailure) {
