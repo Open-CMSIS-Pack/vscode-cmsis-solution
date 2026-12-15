@@ -20,8 +20,9 @@ import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { Event, EventEmitter } from 'vscode';
-import { expandRootVars, pathIsAncestor, pathsEqual } from '../utils/path-utils';
+import { expandRootVars, getCmsisPackRoot, pathIsAncestor, pathsEqual } from '../utils/path-utils';
 import * as fsUtils from '../utils/fs-utils';
+import { splitPackId } from '../data-manager/pack-data';
 import { DocsYamlFile, getDocParentId, getWebLocationType, IDocRef } from './docs-yaml-file';
 import { ArmDocs, armDocName, armDocRef, cbuildCore } from './arm-docs';
 import { DocDownload } from './doc-download';
@@ -36,7 +37,7 @@ export interface DocManager {
     dispose(): void;
     initialize(docsDirectory: string): Promise<ETextFileResult>;
     addBooks(cbuild: CTreeItem): Promise<void>;
-    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string): readonly IDocRef[];
+    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string, cores?: readonly string[]): readonly IDocRef[];
     getArmBooks(cbuild?: CTreeItem, adi?: string): readonly IDocRef[];
     getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]>;
     refreshDocuments(changedPath?: string): Promise<void>;
@@ -141,19 +142,17 @@ class DocManagerImpl implements DocManager {
         }
     }
 
-    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string): readonly IDocRef[] {
+    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string, cores: readonly string[] = [cbuildCore(cbuild)]): readonly IDocRef[] {
         const hardwareBooks = this.file.getDocs(parentId, parentTag);
-        if (parentTag !== 'device') {
-            return hardwareBooks;
-        }
-        return [...hardwareBooks, ...this.getArmBooks(cbuild, adi)];
+        const armBooks = parentTag === 'device' ? this.armBooksForCores(cores, this.armDocs.getCoreSightDocumentIds(adi)) : [];
+        return this.uniqueBooks([...hardwareBooks, ...armBooks]);
     }
 
     getArmBooks(cbuild?: CTreeItem, adi?: string): readonly IDocRef[] {
         return this.armBooksForCores([cbuildCore(cbuild)], this.armDocs.getCoreSightDocumentIds(adi));
     }
 
-    private armBooksForCores(cores: string[], additionalIds: string[]): readonly IDocRef[] {
+    private armBooksForCores(cores: readonly string[], additionalIds: string[]): readonly IDocRef[] {
         const stored = this.file.getDocs('arm-docs', 'common');
         const ids = new Set([...additionalIds, ...cores.flatMap(core => this.armDocs.getDocumentIds(core))]);
         return stored.filter(doc => doc.mode === 'user' || (doc.id && ids.has(doc.id)));
@@ -187,11 +186,46 @@ class DocManagerImpl implements DocManager {
     async getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]> {
         await this.pendingUpdate;
         await this.loadDocuments();
-        return [
+        return this.uniqueBooks([
             ...this.file.getDocs(getDocParentId(target.device, 'device') ?? '', 'device'),
             ...this.file.getDocs(target.board ?? '', 'board'),
             ...this.armBooksForCores(target.cores ?? [], target.device ? this.armDocs.getCoreSightDocumentIds(adi) : []),
-        ].map(documentInfo);
+        ]).map(documentInfo);
+    }
+
+    private uniqueBooks(books: readonly IDocRef[]): IDocRef[] {
+        const byTitle = new Map<string, IDocRef>();
+        for (const book of books) {
+            const title = book.title.trim().replace(/\s+/g, ' ').toLowerCase();
+            const current = byTitle.get(title);
+            if (!current || this.bookPreference(book) > this.bookPreference(current)) {
+                byTitle.set(title, book);
+            }
+        }
+        return [...byTitle.values()];
+    }
+
+    private bookPreference(book: IDocRef): number {
+        const location = book.locationType;
+        // Keep the original source path for pack matching. A downloaded or imported copy can live elsewhere.
+        const localName = book.isWeb() ? undefined
+            : expandRootVars(book.name.startsWith('file://') ? fileURLToPath(book.name) : book.name);
+        const localPath = book.path ? expandRootVars(book.path) : localName;
+        // A saved path can outlive the file. Check that a PDF file is still available before preferring it.
+        const hasPdf = fsUtils.fileExists(localPath) && path.extname(localPath).toLowerCase() === '.pdf'
+            && fsUtils.getFileStats(localPath).isFile();
+
+        const ownerPack = splitPackId(this.file.getDocParent(book.parentId, book.parentTag)?.packId);
+        // The build inventory can list remote manuals from a pack alongside its bundled files.
+        const fromPack = location === 'P' || (book.parentTag !== 'common' && book.mode !== 'user');
+        // Match bundled files against the device's DFP or board's BSP directory.
+        // Other pack entries inherit the hardware parent's pack.
+        const fromOwnerPack = ownerPack !== undefined && (location === 'P' && localName !== undefined
+            ? pathIsAncestor(path.join(getCmsisPackRoot(), ownerPack.vendor, ownerPack.name, ownerPack.version ?? ''), localName)
+            : fromPack);
+
+        // Rank by available PDF, then pack origin, then owning pack. Each weight exceeds the lower weights combined.
+        return Number(hasPdf) * 4 + Number(fromPack) * 2 + Number(fromOwnerPack);
     }
 
     private update<T>(operation: () => T | Promise<T>, key?: CsolutionApiV3.DocumentKey, copyChanged = false): Promise<T> {

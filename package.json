@@ -318,6 +318,20 @@
           "fontPath": "dist/codicon.ttf",
           "fontCharacter": "\\ea6c"
         }
+      },
+      "csolution-add-book": {
+        "description": "Add Book",
+        "default": {
+          "fontPath": "dist/codicon.ttf",
+          "fontCharacter": "\\ea6f"
+        }
+      },
+      "csolution-document-import": {
+        "description": "Import Document",
+        "default": {
+          "fontPath": "dist/codicon.ttf",
+          "fontCharacter": "\\ea70"
+        }
       }
     },
     "viewsWelcome": [
@@ -756,7 +770,7 @@
         "category": "CMSIS",
         "command": "cmsis-csolution.addDocument",
         "title": "Add Document",
-        "icon": "$(add)"
+        "icon": "$(csolution-add-book)"
       },
       {
         "category": "CMSIS",
@@ -767,8 +781,8 @@
       {
         "category": "CMSIS",
         "command": "cmsis-csolution.importDocument",
-        "title": "Import",
-        "icon": "$(folder-opened)"
+        "title": "Add document manually",
+        "icon": "$(csolution-add-book)"
       },
       {
         "category": "CMSIS",
@@ -780,7 +794,7 @@
         "category": "CMSIS",
         "command": "cmsis-csolution.removeDocument",
         "title": "Remove Document",
-        "icon": "$(trash)"
+        "icon": "$(dash)"
       },
       {
         "category": "CMSIS",
@@ -1340,9 +1354,24 @@
           "group": "inline"
         },
         {
-          "command": "cmsis-csolution.openDocFile",
-          "when": "view == cmsis-csolution.outline && viewItem =~ /docFile/",
-          "group": "inline@8"
+          "command": "cmsis-csolution.addDocument",
+          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)docParent(;|$)/",
+          "group": "inline@9"
+        },
+        {
+          "command": "cmsis-csolution.downloadDocument",
+          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)docNeedsDownload(;|$)/",
+          "group": "inline@9"
+        },
+        {
+          "command": "cmsis-csolution.importDocument",
+          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)docNeedsManualAdd(;|$)/",
+          "group": "inline@10"
+        },
+        {
+          "command": "cmsis-csolution.removeDocument",
+          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)userDoc(;|$)/",
+          "group": "inline@11"
         },
         {
           "command": "cmsis-csolution.addDocument",
@@ -1356,7 +1385,7 @@
         },
         {
           "command": "cmsis-csolution.importDocument",
-          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)(webDoc|webLink)(;|$)/",
+          "when": "view == cmsis-csolution.outline && viewItem =~ /(^|;)webDoc(;|$)/",
           "group": "contextMenu"
         },
         {

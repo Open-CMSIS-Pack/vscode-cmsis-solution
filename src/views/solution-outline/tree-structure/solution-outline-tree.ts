@@ -25,6 +25,7 @@ import { ProjectItemsBuilder } from './solution-outline-project-items';
 import { getFileNameNoExt } from '../../../utils/path-utils';
 import { CProjectYamlFile } from '../../../solutions/files/cproject-yaml-file';
 import { SolutionOutlineItemBuilder } from './solution-outline-item-builder';
+import { cbuildCore } from '../../../doc-manager/arm-docs';
 
 export class SolutionOutlineTree extends SolutionOutlineItemBuilder {
 
@@ -83,6 +84,7 @@ export class SolutionOutlineTree extends SolutionOutlineItemBuilder {
         let treeNodes: COutlineItem[] = [];
         const projectsTreeNode: COutlineItem[] = [];
         const hardwareTreeItem = new HardwareItemBuilder(csolution, this.rpcData, this.docManager);
+        const cores = Array.from(csolution.cbuildYmlRoot.values(), build => cbuildCore(build.getChildItem()));
 
         for (const cbuildYml of csolution.cbuildYmlRoot) {
             const cbuild = cbuildYml[1].getChildItem();
@@ -93,7 +95,7 @@ export class SolutionOutlineTree extends SolutionOutlineItemBuilder {
                 projectsTreeNode.push(projectTreeNode);
             }
             // add hardware nodes
-            hardwareTreeItem.createHardwareNodes(csolution, cbuild, hardwareTreeNode);
+            hardwareTreeItem.createHardwareNodes(csolution, cbuild, hardwareTreeNode, cores);
         }
         const hardwareTreeNodes = [...hardwareTreeNode.values()];
         const cdefaultTreeNode = this.createCdefaultNode(parent, csolution);

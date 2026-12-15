@@ -280,6 +280,54 @@ describe('DocManager', () => {
         expect(manager.getArmBooks().map(doc => doc.id)).toEqual(['ihi0029']);
     });
 
+    it('prefers a pack reference until the matching Arm PDF is available locally', async () => {
+        const build = createBuild({
+            device: deviceId,
+            'device-pack': 'Vendor::DevicePack@1.0.0',
+            'device-books': [{ name: webName, title: ' arm  coresight architecture specification v3.0 ' }],
+        });
+        await manager.addBooks(build);
+        const arm = manager.getArmBooks().find(book => book.id === 'ihi0029')!;
+        const destination = arm.getDestinationPath();
+        arm.path = destination;
+        expect(await manager.file.save()).toBe(ETextFileResult.Success);
+
+        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual([webName]);
+        expect((await manager.getDocuments({ device: deviceId })).map(book => book.name)).toEqual([webName]);
+
+        fsUtils.writeTextFile(destination, '%PDF-1.7');
+
+        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual([arm.name]);
+        expect((await manager.getDocuments({ device: deviceId })).map(book => book.name)).toEqual([arm.name]);
+        expect(manager.file.getDoc(webName, deviceId, 'device')).toBeDefined();
+        expect(await manager.removeLocalCopy(documentKey('arm-docs', 'common', arm.name))).toBe(true);
+        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual([webName]);
+    });
+
+    it.each([
+        { kind: 'device', parentId: deviceId, owning: 'DFP', other: 'BSP' },
+        { kind: 'board', parentId: boardId, owning: 'BSP', other: 'DFP' },
+    ] as const)('prefers a $kind document from its owning pack when both PDFs exist', async ({ kind, parentId, owning, other }) => {
+        const packRoot = path.join(testData.tmpDir, 'packs');
+        jest.replaceProperty(process, 'env', { ...process.env, CMSIS_PACK_ROOT: packRoot });
+        const otherPdf = path.join(packRoot, 'Vendor', other, '1.0.0', 'manual.pdf');
+        const owningPdf = path.join(packRoot, 'Vendor', owning, '1.0.0', 'manual.PDF');
+        fsUtils.writeTextFile(otherPdf, '%PDF-1.7');
+        fsUtils.writeTextFile(owningPdf, '%PDF-1.7');
+        await manager.addBooks(createBuild({
+            [kind]: parentId,
+            [`${kind}-pack`]: `Vendor::${owning}@1.0.0`,
+            [`${kind}-books`]: [{ name: otherPdf, title: 'Manual' }, { name: owningPdf, title: 'Manual' }],
+        }));
+
+        expect(manager.getBooks(parentId, kind).filter(book => book.parentTag === kind).map(book => book.name)).toEqual([owningPdf]);
+        expect((await manager.getDocuments({ [kind]: parentId })).filter(book => book.title === 'Manual').map(book => book.name)).toEqual([owningPdf]);
+
+        fsUtils.deleteFileIfExists(owningPdf);
+
+        expect(manager.getBooks(parentId, kind).filter(book => book.parentTag === kind).map(book => book.name)).toEqual([otherPdf]);
+    });
+
     it.each(['relative path', 'file URL'])('copies a user book from a %s and persists its managed path', async inputType => {
         const source = path.join(testData.tmpDir, 'books', 'user.pdf');
         fsUtils.writeTextFile(source, 'User document');

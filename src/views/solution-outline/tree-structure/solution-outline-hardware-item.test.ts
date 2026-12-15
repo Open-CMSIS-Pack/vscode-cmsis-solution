@@ -23,6 +23,7 @@ import { HardwareItemBuilder } from './solution-outline-hardware-item';
 import { TestDataHandler } from '../../../__test__/test-data';
 import path from 'node:path';
 import { documentKey } from '../../../doc-manager/document-info';
+import { DocDownload } from '../../../doc-manager/doc-download';
 import { DocManager } from '../../../doc-manager/doc-manager';
 import * as fsUtils from '../../../utils/fs-utils';
 
@@ -102,10 +103,9 @@ describe('HardwareItemBuilder', () => {
             ['file', 'device.dbgconf'],
             ['book', 'A device guide'],
             ['book', 'Device guide'],
-            ['book', 'Device guide'],
         ]);
         expect(device.getChildren().filter(item => item.getTag() === 'book').map(item => item.getAttribute('docName')))
-            .toEqual([alphabeticalName, name, additionalName]);
+            .toEqual([alphabeticalName, name]);
         expect(device.getChildren().every(item => item.getParent() === device)).toBe(true);
         expect(device.getFeatures()).toBe('docParent');
     });
@@ -188,9 +188,9 @@ describe('HardwareItemBuilder', () => {
         const root = new CTreeItem('build');
         root.setValue(parentTag, 'Vendor::OtherHardware');
         const names = ['https://example.com/manual.pdf', 'https://example.com/manual.html', 'local.pdf', 'user.pdf'];
-        for (const name of names) {
+        for (const [index, name] of names.entries()) {
             const doc = docManager.file.ensureDoc(name, parentId, parentTag);
-            doc.title = 'Same title';
+            doc.title = `Manual ${index + 1}`;
             if (name === names[0]) {
                 doc.path = path.resolve('selected.md');
                 doc.mode = 'user';
@@ -217,7 +217,9 @@ describe('HardwareItemBuilder', () => {
             expect(book.getAttribute('docParentId')).toBe(parentId);
             expect(book.getAttribute('docParentTag')).toBe(parentTag);
         }
-        expect(books.map(book => book.getAttribute('features'))).toEqual(['docFile;webDoc;pdfDoc;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc']);
+        expect(books.map(book => book.getAttribute('features'))).toEqual([
+            'docFile;webDoc;pdfDoc;docNeedsManualAdd;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc',
+        ]);
         expect(books[0].getAttribute('docPath')).toBe(path.resolve('selected.md'));
         expect(books[0].getAttribute('resourcePath')).toBe(path.resolve('selected.md'));
         expect(books.map(book => book.getAttribute('iconPath'))).toEqual([undefined, undefined, undefined, undefined]);
@@ -234,19 +236,38 @@ describe('HardwareItemBuilder', () => {
         ]);
     });
 
-    it.each([undefined, 'user'] as const)('offers PDF downloads and imports from web references (mode: %s)', async mode => {
+    it('contributes document actions for the appropriate row or context menu', async () => {
         const manifest = new JsonFile(path.resolve('package.json'));
         expect(await manifest.load()).toBe(ETextFileResult.Success);
-        const menus = (manifest.content as {
-            contributes: { menus: { 'view/item/context': { command: string; when: string }[] } };
-        }).contributes.menus['view/item/context'];
-        const downloadMenu = menus.find(menu => menu.command === 'cmsis-csolution.downloadDocument');
-        const importMenu = menus.find(menu => menu.command === 'cmsis-csolution.importDocument');
-        expect(downloadMenu?.when).toBe('view == cmsis-csolution.outline && viewItem =~ /(^|;)pdfDoc(;|$)/');
-        expect(importMenu?.when).toBe('view == cmsis-csolution.outline && viewItem =~ /(^|;)(webDoc|webLink)(;|$)/');
-        const removeLocalCopyMenu = menus.find(menu => menu.command === 'cmsis-csolution.removeLocalCopy');
-        expect(removeLocalCopyMenu?.when).toBe('view == cmsis-csolution.outline && viewItem =~ /(^|;)localCopy(;|$)/');
+        const { commands, menus } = (manifest.content as {
+            contributes: {
+                commands: { command: string; icon?: string; title: string }[];
+                menus: { 'view/item/context': { command: string; when: string; group: string }[] };
+            };
+        }).contributes;
+        const actions = [
+            { command: 'openDocFile', entries: [] },
+            { command: 'addDocument', entries: [['inline@9', 'docParent'], ['contextMenu', 'docParent']] },
+            { command: 'downloadDocument', entries: [['inline@9', 'docNeedsDownload'], ['contextMenu', 'pdfDoc']] },
+            { command: 'importDocument', entries: [['inline@10', 'docNeedsManualAdd'], ['contextMenu', 'webDoc']] },
+            { command: 'removeDocument', entries: [['inline@11', 'userDoc'], ['contextMenu', 'userDoc']] },
+            { command: 'removeLocalCopy', entries: [['contextMenu', 'localCopy']] },
+        ];
+        for (const { command: id, entries } of actions) {
+            const command = `cmsis-csolution.${id}`;
+            expect(menus['view/item/context'].filter(menu => menu.command === command)).toEqual(
+                entries.map(([group, feature]) => ({
+                    command, group, when: `view == cmsis-csolution.outline && viewItem =~ /(^|;)${feature}(;|$)/`,
+                })),
+            );
+        }
+        const addIcon = commands.find(command => command.command === 'cmsis-csolution.addDocument')?.icon;
+        expect(commands.find(command => command.command === 'cmsis-csolution.importDocument')).toMatchObject({
+            title: 'Add document manually', icon: addIcon,
+        });
+    });
 
+    it.each([undefined, 'user'] as const)('offers PDF downloads and imports from web references (mode: %s)', async mode => {
         const csolution = new CSolution();
         expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
         const parentId = csolution.getDeviceNameWithVendor();
@@ -263,9 +284,49 @@ describe('HardwareItemBuilder', () => {
         expect(books.map(book => (book.getAttribute('features') ?? '').split(';').includes('webDoc'))).toEqual([true, false, false, false]);
         expect(books.map(book => (book.getAttribute('features') ?? '').split(';').includes('webLink'))).toEqual([false, true, false, false]);
         const downloadable = books.filter(book => (book.getAttribute('features') ?? '').split(';').includes('pdfDoc'));
-        const importable = books.filter(book => /(^|;)(webDoc|webLink)(;|$)/.test(book.getAttribute('features') ?? ''));
+        const importable = books.filter(book => (book.getAttribute('features') ?? '').split(';').includes('webDoc'));
         expect(downloadable.map(book => book.getAttribute('docName'))).toEqual([names[0]]);
-        expect(importable.map(book => book.getAttribute('docName'))).toEqual(names.slice(0, 2));
+        expect(importable.map(book => book.getAttribute('docName'))).toEqual([names[0]]);
+    });
+
+    it('updates the inline actions after a failed download and a successful manual add', async () => {
+        const csolution = new CSolution();
+        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
+        const parentId = 'Vendor::Device';
+        csolution.getCbuildTop()!.setValue('device', parentId);
+        const name = 'https://example.com/remote.pdf';
+        const key = documentKey(parentId, 'device', name);
+        docManager.file.ensureDoc(name, parentId, 'device');
+        expect(await docManager.file.save()).toBe(ETextFileResult.Success);
+        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
+        const features = () => builder.createHardwareNodes(csolution).get(parentId)!.getChildren()
+            .find(book => book.getAttribute('docName') === name)?.getAttribute('features')?.split(';');
+
+        expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsDownload']);
+
+        jest.spyOn(DocDownload.prototype, 'downloadDocument').mockRejectedValueOnce(new Error('Download unavailable'));
+        await expect(docManager.downloadDocument(key)).rejects.toThrow('Download unavailable');
+        expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsManualAdd']);
+
+        const source = path.join(testDataHandler.tmpDir, 'manual.pdf');
+        fsUtils.writeTextFile(source, 'Local copy');
+        await docManager.importDocument(key, source);
+        expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'localCopy']);
+    });
+
+    it('offers inline manual add for a W non-PDF error and excludes H errors', async () => {
+        const csolution = new CSolution();
+        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
+        const parentId = csolution.getDeviceNameWithVendor();
+        const names = ['https://example.com/manual.md', 'https://example.com/manual.html'];
+        for (const [index, name] of names.entries()) {
+            const doc = docManager.file.ensureDoc(name, parentId, 'device');
+            doc.title = `Manual ${index + 1}`;
+            doc.error = 'Document unavailable';
+        }
+        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
+        const books = builder.createHardwareNodes(csolution).get(parentId)!.getChildren();
+        expect(books.map(book => book.getAttribute('features'))).toEqual(['docFile;webDoc;docNeedsManualAdd', 'docFile;webLink']);
     });
 
     it.each(['board', 'device'] as const)('exposes Remove Local Copy only for an existing managed W file under a %s', async parentTag => {

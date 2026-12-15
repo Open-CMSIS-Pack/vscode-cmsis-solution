@@ -109,22 +109,21 @@ export class DocumentCommand {
     }
 
     private async importDocument(node?: COutlineItem): Promise<void> {
-        const features = node?.getFeatures().split(';') ?? [];
-        if (!features.includes('webDoc') && !features.includes('webLink')) {
+        if (node?.getAttribute('docLocationType') !== 'W') {
             return;
         }
         const manager = this.solutionManager.getDocManager();
         const target = this.getTarget(node);
-        const name = node?.getAttribute('docName');
+        const name = node.getAttribute('docName');
         if (!target || !name) {
             return;
         }
         const doc = manager.file.getDoc(name, target.parentId, target.parentTag);
-        if (!doc?.isWeb()) {
+        if (!doc?.isWebDoc()) {
             return;
         }
-        const extensions = doc.isWebDoc() ? [(doc.format || path.extname(doc.getDestinationPath()).slice(1)).toLowerCase()] : undefined;
-        const localPath = await pickDocument('Import', extensions, this.window);
+        const extensions = [(doc.format || path.extname(doc.getDestinationPath()).slice(1)).toLowerCase()];
+        const localPath = await pickDocument('Add document manually', extensions, this.window);
         if (!localPath) {
             return;
         }

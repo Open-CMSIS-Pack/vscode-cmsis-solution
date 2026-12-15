@@ -126,15 +126,18 @@ describe('DocumentCommand', () => {
     });
 
     it.each(['webDoc', 'webLink'])(
-        'ignores Download for a page with the %s feature', async feature => {
-            const command = DocumentCommand.downloadCommandId;
+        'ignores Download and Add document manually for an H book with the %s feature', async feature => {
             const node = nodeFor('board', 'book');
+            const docName = 'https://example.com/manual.html';
+            node.setAttribute('docName', docName);
             node.setAttribute('docLocationType', 'H');
             node.setAttribute('features', `docFile;${feature}`);
-            const download = jest.spyOn(manager, 'downloadDocument').mockResolvedValue(manager.file.ensureDoc(name, 'Vendor::Selected', 'board'));
+            manager.file.ensureDoc(docName, 'Vendor::Selected', 'board');
+            const download = jest.spyOn(manager, 'downloadDocument');
             const importDocument = jest.spyOn(manager, 'importDocument');
 
-            await commands.mockRunRegistered(command, node);
+            await commands.mockRunRegistered(DocumentCommand.downloadCommandId, node);
+            await commands.mockRunRegistered(DocumentCommand.importCommandId, node);
 
             expect(download).not.toHaveBeenCalled();
             expect(importDocument).not.toHaveBeenCalled();
@@ -329,31 +332,28 @@ describe('DocumentCommand', () => {
     });
 
     it.each([
-        { docName: name, locationType: 'W', extension: 'pdf' },
-        { docName: 'https://example.com/manual.html', locationType: 'H', extension: 'pdf' },
-        { docName: 'https://example.com/manual.md?download=1', locationType: 'W', extension: 'md' },
-        { docName: 'https://example.com/manual.PDF', locationType: 'W', extension: 'pdf' },
-        { docName: 'https://example.com/manual.docx', locationType: 'W', extension: 'docx' },
-    ])('imports a $locationType document from .$extension using its original identity, retaining URL and mode', async ({ docName, locationType, extension }) => {
+        { docName: name, extension: 'pdf' },
+        { docName: 'https://example.com/manual.md?download=1', extension: 'md' },
+        { docName: 'https://example.com/manual.PDF', extension: 'pdf' },
+        { docName: 'https://example.com/manual.docx', extension: 'docx' },
+    ])('imports a W document from .$extension using its original identity, retaining URL and mode', async ({ docName, extension }) => {
         const selectedPath = path.join(testData.tmpDir, 'source', `manual.${extension}`);
         fsUtils.writeTextFile(selectedPath, 'Selected document');
         window.showOpenDialog.mockResolvedValueOnce([vscode.Uri.file(selectedPath)]);
         const doc = manager.file.ensureDoc(docName, 'Vendor::Selected', 'board');
         const node = nodeFor('board', 'book');
         node.setAttribute('docName', docName);
-        node.setAttribute('docLocationType', locationType);
-        node.setAttribute('features', locationType === 'W' ? 'docFile;webDoc' : 'docFile;webLink');
 
         await commands.mockRunRegistered(DocumentCommand.importCommandId, node);
 
         expect(window.showOpenDialog).toHaveBeenCalledWith({
-            title: 'Import', canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
-            filters: { Documents: locationType === 'W' ? [extension] : ['md', 'pdf'] },
+            title: 'Add document manually', canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
+            filters: { Documents: [extension] },
         });
         expect(doc.path).toBe(doc.getDestinationPath());
         expect(doc.path).toBeDefined();
         expect(doc.name).toBe(docName);
-        expect(doc.locationType).toBe(locationType);
+        expect(doc.locationType).toBe('W');
         expect(doc.mode).toBeUndefined();
         expect(window.showErrorMessage).not.toHaveBeenCalled();
     });
@@ -373,7 +373,7 @@ describe('DocumentCommand', () => {
         await commands.mockRunRegistered(DocumentCommand.importCommandId, node);
 
         expect(window.showOpenDialog).toHaveBeenCalledWith({
-            title: 'Import', canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
+            title: 'Add document manually', canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
             filters: { Documents: ['pdf'] },
         });
         expect(manager.file.findDocs(armName).map(doc => doc.path)).toEqual([manager.file.getDoc(armName, 'arm-docs', 'common')?.getDestinationPath()]);
