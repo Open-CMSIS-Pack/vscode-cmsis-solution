@@ -30,6 +30,7 @@ import type { CsolutionApiV3 } from '../../api/csolution';
 import { documentKey, documentInfo, DocumentFailure } from './document-info';
 
 export type DocumentConfirmation = (existingPaths: readonly string[]) => Promise<boolean>;
+const MISSING_LOCAL_DOCUMENT = 'File not exists';
 
 export interface DocManager {
     readonly file: DocsYamlFile;
@@ -83,17 +84,24 @@ class DocManagerImpl implements DocManager {
         this.addArmBooks();
         for (const parent of this.file.getDocParents()) {
             for (const doc of parent.docs) {
-                if (doc.path === undefined) {
-                    continue;
-                }
-                if (!fsUtils.fileExists(doc.path)) {
-                    doc.error = 'File not exists';
-                } else if (doc.error === 'File not exists') {
-                    doc.error = undefined;
-                }
+                this.checkLocalPath(doc);
             }
         }
         return this.file.save();
+    }
+
+    private checkLocalPath(doc: IDocRef): void {
+        if (doc.path === undefined) {
+            return;
+        }
+        const hadMissingPathError = doc.error === MISSING_LOCAL_DOCUMENT;
+        if (!fsUtils.fileExists(doc.path) || !fsUtils.getFileStats(doc.path).isFile()) {
+            if (!hadMissingPathError || doc.documentError?.kind !== 'missing-file') {
+                doc.documentError = new DocumentFailure('missing-file', MISSING_LOCAL_DOCUMENT).error;
+            }
+        } else if (hadMissingPathError) {
+            doc.documentError = undefined;
+        }
     }
 
     async addBooks(cbuild: CTreeItem): Promise<void> {
@@ -169,18 +177,23 @@ class DocManagerImpl implements DocManager {
     }
 
     async refreshDocuments(changedPath?: string): Promise<void> {
-        await this.pendingUpdate;
-        if (!changedPath || pathsEqual(changedPath, this.file.fileName)) {
+        await this.queueUpdate(async () => {
+            const refreshAll = !changedPath || pathsEqual(changedPath, this.file.fileName);
             await this.loadDocuments();
-            this.changeEmitter.fire({});
-            return;
-        }
-        const documents = this.file.getDocParents().flatMap(parent => parent.docs
-            .filter(doc => doc.path && pathsEqual(changedPath, doc.path))
-            .map(doc => documentKey(doc.parentId, doc.parentTag, doc.name)));
-        if (documents.length) {
-            this.changeEmitter.fire({ documents });
-        }
+            const affected = this.file.getDocParents().flatMap(parent => parent.docs)
+                .filter(doc => refreshAll || (doc.path && pathsEqual(changedPath, doc.path)));
+            for (const doc of affected) {
+                this.checkLocalPath(doc);
+            }
+            if (this.file.isModified()) {
+                await this.saveDocuments();
+            }
+            if (refreshAll) {
+                this.changeEmitter.fire({});
+            } else if (affected.length) {
+                this.changeEmitter.fire({ documents: affected.map(doc => documentKey(doc.parentId, doc.parentTag, doc.name)) });
+            }
+        });
     }
 
     async getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]> {
@@ -229,18 +242,27 @@ class DocManagerImpl implements DocManager {
     }
 
     private update<T>(operation: () => T | Promise<T>, key?: CsolutionApiV3.DocumentKey, copyChanged = false): Promise<T> {
-        const result = this.pendingUpdate.then(async () => {
+        return this.queueUpdate(async () => {
             await this.loadDocuments();
             const value = await operation();
-            const saved = await this.file.save();
-            if (saved === ETextFileResult.Error) {
-                throw new DocumentFailure('unknown', this.file.errors.join('; '));
-            }
+            const saved = await this.saveDocuments();
             if (saved === ETextFileResult.Success || copyChanged) {
                 this.changeEmitter.fire(key ? { documents: [{ parent: key.parent, name: key.name }] } : {});
             }
             return value;
         });
+    }
+
+    private async saveDocuments(): Promise<ETextFileResult> {
+        const saved = await this.file.save();
+        if (saved === ETextFileResult.Error) {
+            throw new DocumentFailure('unknown', this.file.errors.join('; '));
+        }
+        return saved;
+    }
+
+    private queueUpdate<T>(operation: () => Promise<T>): Promise<T> {
+        const result = this.pendingUpdate.then(operation);
         this.pendingUpdate = result.catch(() => {});
         return result.catch(error => {
             if (error instanceof DocumentFailure) {

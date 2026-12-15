@@ -325,13 +325,6 @@
           "fontPath": "dist/codicon.ttf",
           "fontCharacter": "\\ea6f"
         }
-      },
-      "csolution-document-import": {
-        "description": "Import Document",
-        "default": {
-          "fontPath": "dist/codicon.ttf",
-          "fontCharacter": "\\ea70"
-        }
       }
     },
     "viewsWelcome": [

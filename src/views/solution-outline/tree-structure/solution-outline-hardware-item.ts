@@ -100,7 +100,8 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
             return;
         }
 
-        const filePath = doc.path ?? doc.name;
+        const localPath = doc.documentError?.kind === 'missing-file' ? undefined : doc.path;
+        const filePath = localPath ?? doc.name;
         if (!filePath) {
             return;
         }
@@ -133,7 +134,7 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         bookItem.setAttribute('docParentId', doc.parentId);
         bookItem.setAttribute('docParentTag', doc.parentTag);
         bookItem.setAttribute('docLocationType', locationType);
-        bookItem.setAttribute('docHasPath', doc.path !== undefined ? '1' : '0');
+        bookItem.setAttribute('docHasPath', localPath !== undefined ? '1' : '0');
         bookItem.setAttribute('docError', doc.error);
         bookItem.setAttribute('tooltip', tooltip.join('\n\n'));
         bookItem.addFeature('docFile');
@@ -145,7 +146,7 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
             }
             if (doc.error) {
                 bookItem.addFeature('docNeedsManualAdd');
-            } else if (isPdf && !doc.isDownloaded()) {
+            } else if (isPdf && !localPath) {
                 bookItem.addFeature('docNeedsDownload');
             }
         } else if (locationType === 'H') {

@@ -188,11 +188,13 @@ describe('HardwareItemBuilder', () => {
         const root = new CTreeItem('build');
         root.setValue(parentTag, 'Vendor::OtherHardware');
         const names = ['https://example.com/manual.pdf', 'https://example.com/manual.html', 'local.pdf', 'user.pdf'];
+        const selectedPath = path.join(testDataHandler.tmpDir, 'selected.md');
+        fsUtils.writeTextFile(selectedPath, 'Local document');
         for (const [index, name] of names.entries()) {
             const doc = docManager.file.ensureDoc(name, parentId, parentTag);
             doc.title = `Manual ${index + 1}`;
             if (name === names[0]) {
-                doc.path = path.resolve('selected.md');
+                doc.path = selectedPath;
                 doc.mode = 'user';
                 doc.error = 'Document unavailable';
             } else if (name === 'user.pdf') {
@@ -220,13 +222,13 @@ describe('HardwareItemBuilder', () => {
         expect(books.map(book => book.getAttribute('features'))).toEqual([
             'docFile;webDoc;pdfDoc;docNeedsManualAdd;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc',
         ]);
-        expect(books[0].getAttribute('docPath')).toBe(path.resolve('selected.md'));
-        expect(books[0].getAttribute('resourcePath')).toBe(path.resolve('selected.md'));
+        expect(books[0].getAttribute('docPath')).toBe(selectedPath);
+        expect(books[0].getAttribute('resourcePath')).toBe(selectedPath);
         expect(books.map(book => book.getAttribute('iconPath'))).toEqual([undefined, undefined, undefined, undefined]);
         expect(books.map(book => book.getAttribute('docLocationType'))).toEqual(['W', 'H', 'L', 'L']);
         expect(books.map(book => book.getAttribute('docHasPath'))).toEqual(['1', '0', '0', '0']);
         expect(books[0].getAttribute('docError')).toBe('Document unavailable');
-        expect(books[0].getAttribute('tooltip')).toBe(`\`${path.resolve('selected.md')}\`\n\nError: Document unavailable`);
+        expect(books[0].getAttribute('tooltip')).toBe(`\`${selectedPath}\`\n\nError: Document unavailable`);
         expect(books[1].getAttribute('tooltip')).toBe(`\`${names[1]}\``);
         expect(books.map(book => book.getAttribute('command'))).toEqual([
             undefined,
@@ -312,6 +314,46 @@ describe('HardwareItemBuilder', () => {
         fsUtils.writeTextFile(source, 'Local copy');
         await docManager.importDocument(key, source);
         expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'localCopy']);
+    });
+
+    it.each(['managed', 'external'] as const)('shows Add document manually after a %s PDF is deleted and documents refresh', async storage => {
+        const csolution = new CSolution();
+        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
+        const parentId = 'Vendor::Device';
+        csolution.getCbuildTop()!.setValue('device', parentId);
+        const name = 'https://example.com/manual.pdf';
+        const doc = docManager.file.ensureDoc(name, parentId, 'device');
+        const localPath = storage === 'managed' ? doc.getDestinationPath() : path.join(testDataHandler.tmpDir, 'external.pdf');
+        doc.path = localPath;
+        fsUtils.writeTextFile(localPath, '%PDF-1.7');
+        expect(await docManager.file.save()).toBe(ETextFileResult.Success);
+
+        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
+        const book = () => builder.createHardwareNodes(csolution).get(parentId)!.getChildren()
+            .find(item => item.getAttribute('docName') === name)!;
+        expect(book().getAttribute('features')).toBe(storage === 'managed' ? 'docFile;webDoc;pdfDoc;localCopy' : 'docFile;webDoc;pdfDoc');
+        expect(book().getAttribute('docHasPath')).toBe('1');
+
+        const changed = jest.fn();
+        docManager.onDidChangeDocuments(changed);
+        fsUtils.deleteFileIfExists(localPath);
+        await docManager.refreshDocuments(localPath);
+
+        expect(changed).toHaveBeenCalledWith({ documents: [documentKey(parentId, 'device', name)] });
+        const refreshed = book();
+        expect(refreshed.getAttribute('features')).toBe('docFile;webDoc;pdfDoc;docNeedsManualAdd');
+        expect(refreshed.getAttribute('docHasPath')).toBe('0');
+        expect(refreshed.getAttribute('docPath')).toBe(name);
+        expect(refreshed.getAttribute('docError')).toBe('File not exists');
+        expect(docManager.file.getDoc(name, parentId, 'device')).toEqual(expect.objectContaining({ path: localPath }));
+        expect(await docManager.getDocuments({ device: parentId })).toContainEqual(expect.objectContaining({
+            name, error: expect.objectContaining({ kind: 'missing-file' }),
+        }));
+
+        fsUtils.writeTextFile(localPath, '%PDF-1.7');
+        await docManager.refreshDocuments(localPath);
+        expect(book().getAttribute('features')).toBe(storage === 'managed' ? 'docFile;webDoc;pdfDoc;localCopy' : 'docFile;webDoc;pdfDoc');
+        expect(book().getAttribute('docError')).toBeUndefined();
     });
 
     it('offers inline manual add for a W non-PDF error and excludes H errors', async () => {
