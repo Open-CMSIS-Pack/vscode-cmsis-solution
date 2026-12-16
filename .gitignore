@@ -49,3 +49,6 @@ src/json-rpc/interface/*
 .agents-local/
 .plans/
 .codex
+
+# Organization security policy downloaded before packaging
+/SECURITY.md
