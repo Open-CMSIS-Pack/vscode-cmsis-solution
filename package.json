@@ -1079,6 +1079,10 @@
           "when": "false"
         },
         {
+          "command": "cmsis-csolution.addDocument",
+          "when": "false"
+        },
+        {
           "command": "cmsis-csolution.downloadDocument",
           "when": "false"
         },

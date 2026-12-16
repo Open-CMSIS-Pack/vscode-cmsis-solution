@@ -147,9 +147,10 @@ VS Code adds the category to the Command Palette label, so omit the prefix from 
 
 - Commands appear in the Command Palette by default. Omit `menus.commandPalette` entries
   that have no `when` condition.
-- Use `"when": "false"` in `menus.commandPalette` for commands that only return a value
-  or require an argument the palette cannot supply. For example, **Remove** needs an
-  outline item, but **Add Document** can use the active target without a selection.
+- Use `"when": "false"` in `menus.commandPalette` for commands that only return a value,
+  require arguments the palette cannot supply, or belong on a specific outline item.
+  For example, keep **Add Document** on board and device nodes so users explicitly
+  choose where the document belongs.
 - Use a menu's `when` clause to control visibility in that menu only. Use command
   `enablement` when a condition should apply across all UI locations.
 
