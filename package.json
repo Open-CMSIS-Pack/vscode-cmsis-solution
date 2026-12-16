@@ -1121,7 +1121,7 @@
         },
         {
           "command": "cmsis-csolution.openManageSolutionUiEditor",
-          "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId != 'cmsis.manageSolution'"
+          "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId != 'cmsis.manageSolution' && resourcePath in cmsis-csolution.activeSolution"
         },
         {
           "command": "cmsis-csolution.openManageSolutionTextEditor",
@@ -1543,7 +1543,7 @@
         {
           "command": "cmsis-csolution.openManageSolutionUiEditor",
           "group": "navigation@1",
-          "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId != 'cmsis.manageSolution'"
+          "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId != 'cmsis.manageSolution' && resourcePath in cmsis-csolution.activeSolution"
         },
         {
           "command": "cmsis-csolution.openManageSolutionTextEditor",

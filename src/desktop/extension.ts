@@ -272,6 +272,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
     const manageSolutionCustomEditorProvider = new ManageSolutionCustomEditorProvider(
         context,
         solutionManager,
+        activeSolutionTracker,
         commandsProvider,
         configurationProvider,
         csolutionService,
@@ -285,7 +286,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
             supportsMultipleEditorsPerDocument: false,
         }
     ));
-    const manageSolutionEditors = registerManageSolutionCommand(commandsProvider, solutionManager, configurationProvider, fileOpenGroupOrchestrator);
+    const manageSolutionEditors = registerManageSolutionCommand(commandsProvider, solutionManager, activeSolutionTracker, configurationProvider, fileOpenGroupOrchestrator);
     context.subscriptions.push(manageSolutionEditors);
     context.subscriptions.push(registerDebugAdapterPreview(context, commandsProvider, csolutionService));
     const getBinaryFile = new BinaryFileLocator(solutionManager, commandsProvider);
