@@ -24,6 +24,7 @@ export type SearchableTreeViewProps<T = string> = TreeViewProps<T> & {
     onChange: (value: string) => void,
     itemPredicate?: (item: TreeViewItem<T>) => boolean,
     noEntriesMessage?: React.ReactNode,
+    autoFocus?: boolean,
 };
 
 /* eslint-disable @typescript-eslint/no-unnecessary-type-constraint */
@@ -33,6 +34,7 @@ export const SearchableTreeView = <T extends unknown = string>(props: Searchable
         <>
             <SearchInput
                 placeholder='Search'
+                autoFocus={props.autoFocus}
                 value={props.searchValue}
                 onChange={e => props.onChange(e.target.value)}
             />

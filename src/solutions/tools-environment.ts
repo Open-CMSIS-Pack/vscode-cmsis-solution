@@ -19,7 +19,7 @@ import path from 'path';
 import * as vscode from 'vscode';
 import { ETextFileResult, YamlFile } from '@open-cmsis-pack/cmsis-common';
 import { ActiveTool, EnvironmentManagerApiV1, VcpkgResults } from '@arm-software/vscode-environment-manager';
-import { EnvironmentManager } from '../desktop/env-manager';
+import { EnvironmentManager, TOOL_ACTIVATION_TIMEOUT_MS } from '../desktop/env-manager';
 import { CMSIS_TOOLBOX_FOLDER, PACKAGE_NAME } from '../manifest';
 import { getCmsisToolboxRoot } from '../utils/path-utils';
 import { ExtensionApiProvider } from '../vscode-api/extension-api-provider';
@@ -88,30 +88,27 @@ export class ToolsEnvironment {
     constructor(
         private readonly environmentManager: EnvironmentManager,
         private readonly environmentManagerApiProvider: ExtensionApiProvider<EnvironmentManagerToolsApi>,
-        private vcpkgResults?: VcpkgResults,
     ) {
     }
 
     public async getToolsEnvironment(solutionPath?: string): Promise<string> {
         const environmentManagerApi = await this.environmentManagerApiProvider.activateIfEnabled();
         if (environmentManagerApi) {
-            await this.waitUntilReady(environmentManagerApi);
+            // Public v3 contract: wait for an in-progress Arm Tools activation.
+            await this.environmentManager.waitForToolActivation(TOOL_ACTIVATION_TIMEOUT_MS);
         }
         return this.createContent(solutionPath, environmentManagerApi?.getActiveTools() ?? []);
-    }
-
-    public updateVcpkgResults(results: VcpkgResults): void {
-        this.vcpkgResults = results;
     }
 
     public async getToolchains(): Promise<{ name: string; version: string; path: string; registrationVariable: string }[]> {
         const environmentManagerApi = await this.environmentManagerApiProvider.activateIfEnabled();
         if (environmentManagerApi) {
-            await this.waitUntilReady(environmentManagerApi);
+            // Public v3 contract: wait for an in-progress Arm Tools activation.
+            await this.environmentManager.waitForToolActivation(TOOL_ACTIVATION_TIMEOUT_MS);
         }
         const variables = this.mergeEnvironmentVariables(
             this.environmentManager.getEnvironmentVariables(),
-            this.vcpkgResults?.variables,
+            this.environmentManager.vcpkgResults?.variables,
         );
         return Object.entries(variables).flatMap(([registrationVariable, registeredPath]) => {
             const match = TOOLCHAIN_REGISTRATION.exec(registrationVariable);
@@ -142,7 +139,7 @@ export class ToolsEnvironment {
             environment: this.environmentManager.getEnvironmentVariables(),
             configuredVariables: this.environmentManager.getConfiguredEnvironmentVariables(),
             installedTools,
-            vcpkgResults: this.vcpkgResults,
+            vcpkgResults: this.environmentManager.vcpkgResults,
         });
     }
 
@@ -239,31 +236,6 @@ export class ToolsEnvironment {
             if (this.pendingWrites.get(outputPath) === pendingWrite) {
                 this.pendingWrites.delete(outputPath);
             }
-        });
-    }
-
-    private async waitUntilReady(environmentManagerApi: EnvironmentManagerToolsApi): Promise<void> {
-        const onDidActivate = environmentManagerApi.onDidActivate;
-        const onDidFailActivation = environmentManagerApi.onDidFailActivation;
-        if (!environmentManagerApi.isActivating?.() || !onDidActivate || !onDidFailActivation) {
-            return;
-        }
-        await new Promise<void>(resolve => {
-            const disposables: vscode.Disposable[] = [];
-            const finishIfReady = () => {
-                if (!environmentManagerApi.isActivating?.()) {
-                    disposables.forEach(disposable => disposable.dispose());
-                    resolve();
-                }
-            };
-            disposables.push(
-                onDidActivate(results => {
-                    this.updateVcpkgResults(results);
-                    finishIfReady();
-                }),
-                onDidFailActivation(finishIfReady),
-            );
-            finishIfReady();
         });
     }
 

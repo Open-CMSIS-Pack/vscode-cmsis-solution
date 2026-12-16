@@ -34,16 +34,6 @@ function workspaceConfigurationMockFactory() {
 
 describe('VcpkgManager', () => {
 
-    describe('instance', () => {
-        it('caches latest instance', () => {
-            const vcpkgManagerA = new VcpkgManager(vcpkgApiFactory());
-            const vcpkgManagerB = new VcpkgManager(vcpkgApiFactory());
-
-            expect(VcpkgManager.instance).not.toEqual(vcpkgManagerA);
-            expect(VcpkgManager.instance).toStrictEqual(vcpkgManagerB);
-        });
-    });
-
     describe('acquireDefaultToolsetMdk', () => {
 
         it('skip installation if environment manager extension not available', async () => {
@@ -166,7 +156,131 @@ describe('VcpkgManager', () => {
 
             await vcpkgManager.awaitActivation();
 
-            expect(apiMock.onDidActivate).not.toHaveBeenCalled();
+            // the results relay subscribes once; no additional wait subscription is needed
+            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(1);
+        });
+
+        it('rejects a bounded wait on timeout while the activation continues', async () => {
+            jest.useFakeTimers();
+            try {
+                findFilesMock.mockResolvedValue([vscode.Uri.file('/workspace/vcpkg-configuration.json')]);
+                const apiMock = vcpkgApiFactory();
+                apiMock.getActiveTools.mockReturnValue([]);
+                apiMock.isActivating.mockReturnValue(true);
+                let activationListener: ((results: VcpkgResults) => void) | undefined;
+                apiMock.onDidActivate.mockImplementation(listener => {
+                    activationListener = listener;
+                    return { dispose: jest.fn() };
+                });
+                apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
+                const vcpkgManager = new VcpkgManager(apiMock);
+
+                const outcome = jest.fn();
+                vcpkgManager.awaitActivation(1000).catch(outcome);
+                await jest.advanceTimersByTimeAsync(999);
+                expect(outcome).not.toHaveBeenCalled();
+                await jest.advanceTimersByTimeAsync(1);
+                expect(outcome).toHaveBeenCalledWith(
+                    expect.objectContaining({ message: expect.stringContaining('did not complete within 1000ms') }));
+
+                // the underlying activation continues and completes later waits
+                const unbounded = vcpkgManager.awaitActivation();
+                activationListener?.({} as VcpkgResults);
+                await expect(unbounded).resolves.toBeUndefined();
+                await expect(vcpkgManager.awaitActivation(1)).resolves.toBeUndefined();
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+        it('requires a new activation wait after the environment deactivates', async () => {
+            findFilesMock.mockResolvedValue([vscode.Uri.file('/workspace/vcpkg-configuration.json')]);
+            const apiMock = vcpkgApiFactory();
+            let deactivationListener: (() => void) | undefined;
+            apiMock.onDidDeactivate.mockImplementation(listener => {
+                deactivationListener = listener;
+                return { dispose: jest.fn() };
+            });
+            apiMock.getActiveTools.mockReturnValue([{} as ActiveTool]);
+            const vcpkgManager = new VcpkgManager(apiMock);
+
+            await vcpkgManager.awaitActivation();
+            expect(deactivationListener).toBeDefined();
+
+            deactivationListener?.();
+            // the next wait must observe activation again instead of the stale completed state
+            apiMock.getActiveTools.mockReturnValue([]);
+            apiMock.onDidActivate.mockImplementation(listener => {
+                queueMicrotask(() => listener({} as VcpkgResults));
+                return { dispose: jest.fn() };
+            });
+            apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
+
+            await expect(vcpkgManager.awaitActivation()).resolves.toBeUndefined();
+            // results relay plus the renewed activation wait
+            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(2);
+        });
+
+        it('relays activation results and clears them on deactivation', async () => {
+            findFilesMock.mockResolvedValue([vscode.Uri.file('/workspace/vcpkg-configuration.json')]);
+            const apiMock = vcpkgApiFactory();
+            const activateEmitter = new vscode.EventEmitter<VcpkgResults>();
+            const deactivateEmitter = new vscode.EventEmitter<void>();
+            apiMock.onDidActivate.mockImplementation(activateEmitter.event);
+            apiMock.onDidDeactivate.mockImplementation(deactivateEmitter.event);
+            apiMock.getActiveTools.mockReturnValue([{} as ActiveTool]);
+            const vcpkgManager = new VcpkgManager(apiMock);
+            const changes: (VcpkgResults | undefined)[] = [];
+            vcpkgManager.onDidChangeResults(results => changes.push(results));
+
+            expect(vcpkgManager.results).toBeUndefined();
+            await vcpkgManager.awaitActivation();
+
+            const results: VcpkgResults = { version: 1, variables: {}, paths: { PATH: [] }, tools: {} };
+            activateEmitter.fire(results);
+            expect(vcpkgManager.results).toBe(results);
+
+            deactivateEmitter.fire();
+            expect(vcpkgManager.results).toBeUndefined();
+            expect(changes).toEqual([results, undefined]);
+        });
+
+        it('scopes the configuration lookup to the owning folder and settles on activation', async () => {
+            const folderB = vscode.Uri.file('/workspaces/B');
+            findFilesMock.mockResolvedValue([vscode.Uri.file('/workspaces/B/examples/Blinky/vcpkg-configuration.json')]);
+            const apiMock = vcpkgApiFactory();
+            apiMock.getActiveTools.mockReturnValue([]);
+            apiMock.isActivating.mockReturnValue(true);
+            let activationListener: ((results: VcpkgResults) => void) | undefined;
+            apiMock.onDidActivate.mockImplementation(listener => {
+                activationListener = listener;
+                return { dispose: jest.fn() };
+            });
+            apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
+            const vcpkgManager = new VcpkgManager(apiMock);
+
+            const wait = vcpkgManager.awaitActivation(undefined, folderB);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            // nested solution configurations within the folder are found
+            expect(findFilesMock.mock.calls[0][0]).toEqual(
+                expect.objectContaining({ base: folderB, pattern: '**/vcpkg-configuration.json' }));
+            // the settle is passive: no explicit re-activation is triggered
+            expect(apiMock.activate).not.toHaveBeenCalled();
+
+            activationListener?.({} as VcpkgResults);
+            await expect(wait).resolves.toBeUndefined();
+            // per-folder completion is cached
+            await expect(vcpkgManager.awaitActivation(undefined, folderB)).resolves.toBeUndefined();
+        });
+
+        it('rejects a scoped wait when the folder has no environment configuration', async () => {
+            findFilesMock.mockResolvedValue([]);
+            const apiMock = vcpkgApiFactory();
+            const vcpkgManager = new VcpkgManager(apiMock);
+
+            await expect(vcpkgManager.awaitActivation(undefined, vscode.Uri.file('/workspaces/C')))
+                .rejects.toMatch('does not contain an environment configuration');
+            expect(apiMock.activate).not.toHaveBeenCalled();
         });
 
         it.each([false, true])('settles after an activation failure while preserving automatic retry (success: %s)', async retrySucceeds => {
@@ -280,14 +394,17 @@ describe('VcpkgManager', () => {
             const apiMock = vcpkgApiFactory();
             apiMock.onDidFailActivation.mockReturnValue({ dispose: jest.fn() });
             apiMock.getActiveTools.mockReturnValue([]);
-            let activateListener: (() => void) | undefined;
             let listenerRegistered: () => void;
             const listenerRegistration = new Promise<void>((resolve) => {
                 listenerRegistered = resolve;
             });
+            const listeners: Array<() => void> = [];
             apiMock.onDidActivate.mockImplementation((listener) => {
-                activateListener = () => listener({} as VcpkgResults);
-                listenerRegistered();
+                listeners.push(() => listener({} as VcpkgResults));
+                if (listeners.length === 2) {
+                    // results relay plus the single shared wait subscription
+                    listenerRegistered();
+                }
                 return { dispose: jest.fn() };
             });
             const vcpkgManager = new VcpkgManager(apiMock);
@@ -295,11 +412,11 @@ describe('VcpkgManager', () => {
             const firstActivation = vcpkgManager.awaitActivation();
             const secondActivation = vcpkgManager.awaitActivation();
             await listenerRegistration;
-            activateListener?.();
+            listeners.forEach(fire => fire());
 
             await expect(Promise.all([firstActivation, secondActivation])).resolves.toBeDefined();
             expect(firstActivation).toBe(secondActivation);
-            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(1);
+            expect(apiMock.onDidActivate).toHaveBeenCalledTimes(2);
         });
     });
 

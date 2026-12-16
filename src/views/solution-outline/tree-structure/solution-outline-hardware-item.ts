@@ -23,6 +23,7 @@ import { CSolution } from '../../../solutions/csolution';
 import { SolutionOutlineItemBuilder } from './solution-outline-item-builder';
 import { buildPackOverviewLink } from './pack-tooltip';
 import { IDocRef } from '../../../doc-manager/docs-yaml-file';
+import { deviceAdiFor } from '../../../solutions/solution-rpc-data';
 
 export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
 
@@ -30,14 +31,15 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         csolution: CSolution,
         cbuild?: CTreeItem,
         hardwareTreeNodes = new Map<string, COutlineItem>(),
+        cores?: readonly string[],
     ): Map<string, COutlineItem> {
-        this.addHardwareNode(hardwareTreeNodes, csolution, true, cbuild);
-        this.addHardwareNode(hardwareTreeNodes, csolution, false, cbuild);
+        this.addHardwareNode(hardwareTreeNodes, csolution, true, cbuild, cores);
+        this.addHardwareNode(hardwareTreeNodes, csolution, false, cbuild, cores);
 
         return hardwareTreeNodes;
     }
 
-    private addHardwareNode(hardwareTreeNodes: Map<string, COutlineItem>, csolution: CSolution, isBoard: boolean, cbuild?: CTreeItem): void {
+    private addHardwareNode(hardwareTreeNodes: Map<string, COutlineItem>, csolution: CSolution, isBoard: boolean, cbuild?: CTreeItem, cores?: readonly string[]): void {
         const hardwareType = isBoard ? 'board' : 'device';
         const hardwareName = isBoard ? csolution.getBoardName() : csolution.getDeviceNameWithVendor();
         if (!hardwareName) {
@@ -55,7 +57,8 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
 
         this.createDbgConfigNode(hardwareItem, isBoard, cbuild);
 
-        for (const doc of this.docManager?.getBooks(hardwareName, hardwareType, cbuild ?? csolution.getCbuildTop()) ?? []) {
+        const adi = isBoard ? undefined : deviceAdiFor(this.rpcData?.device, hardwareName);
+        for (const doc of this.docManager?.getBooks(hardwareName, hardwareType, cbuild ?? csolution.getCbuildTop(), adi, cores) ?? []) {
             this.createBookNode(hardwareItem, doc);
         }
         hardwareItem.getChildren().sort((a, b) =>
@@ -97,7 +100,8 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
             return;
         }
 
-        const filePath = doc.path ?? doc.name;
+        const localPath = doc.documentError?.kind === 'missing-file' ? undefined : doc.path;
+        const filePath = localPath ?? doc.name;
         if (!filePath) {
             return;
         }
@@ -110,12 +114,19 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
                 tooltip.push(`From pack: \`${packId}\``);
             }
         }
+        if (doc.requested) {
+            tooltip.push(`Requested: ${doc.requested.reason}`);
+            hardwareItem.setAttribute('description', 'Document requested');
+        }
         if (doc.error) {
             tooltip.push(`Error: ${doc.error}`);
         }
 
         const bookItem = hardwareItem.createChild('book');
         bookItem.setAttribute('label', title);
+        if (doc.requested) {
+            bookItem.setAttribute('description', 'Requested');
+        }
         bookItem.setAttribute('expandable', '0');
         bookItem.setAttribute('resourcePath', filePath);
         bookItem.setAttribute('docPath', filePath);
@@ -123,12 +134,21 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         bookItem.setAttribute('docParentId', doc.parentId);
         bookItem.setAttribute('docParentTag', doc.parentTag);
         bookItem.setAttribute('docLocationType', locationType);
-        bookItem.setAttribute('docHasPath', doc.path !== undefined ? '1' : '0');
+        bookItem.setAttribute('docHasPath', localPath !== undefined ? '1' : '0');
         bookItem.setAttribute('docError', doc.error);
         bookItem.setAttribute('tooltip', tooltip.join('\n\n'));
         bookItem.addFeature('docFile');
         if (locationType === 'W') {
             bookItem.addFeature('webDoc');
+            const isPdf = doc.isPdf();
+            if (isPdf) {
+                bookItem.addFeature('pdfDoc');
+            }
+            if (doc.error) {
+                bookItem.addFeature('docNeedsManualAdd');
+            } else if (isPdf && !localPath) {
+                bookItem.addFeature('docNeedsDownload');
+            }
         } else if (locationType === 'H') {
             bookItem.addFeature('webLink');
         }

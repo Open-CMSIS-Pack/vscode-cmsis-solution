@@ -139,10 +139,11 @@ export const ComponentsView: React.FC<ComponentsViewProps> = ({
                 updated.aggregate.options.layer = /\.clayer\.ya?ml$/i.test(state.selectedTargetType?.path || '') ? state.selectedTargetType?.path : '';
             }
 
-            if (selectedComponent.aggregate.selectedCount !== updated.aggregate?.selectedCount) {
+            const versionChanged = original.aggregate.options?.explicitVersion !== updated.aggregate.options?.explicitVersion;
+            if (versionChanged || selectedComponent.aggregate.selectedCount !== updated.aggregate.selectedCount) {
                 onChangeComponentValue(updated);
             }
-            if (selectedComponent.aggregate.activeVariant !== updated.aggregate?.activeVariant && updated.aggregate?.activeVariant) {
+            if (!versionChanged && selectedComponent.aggregate.activeVariant !== updated.aggregate.activeVariant && updated.aggregate.activeVariant) {
                 onChangeComponentVariant(original, updated.aggregate.activeVariant);
             }
         }

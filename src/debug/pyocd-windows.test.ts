@@ -14,14 +14,107 @@
  * limitations under the License.
  */
 
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { TestDataHandler } from '../__test__/test-data';
 import { pyocdWindowsHost } from './pyocd-windows';
 
-// Exercise the real Windows lookup and error reporting without launching a console or pyOCD.
+// Exercise Windows helper behavior without requiring pyOCD.
 const describeWindows = process.platform === 'win32' ? describe : describe.skip;
+describeWindows('Windows pyOCD helper shutdown', () => {
+    it('bounds drainage when Stop arrives after pyOCD exits with inherited output pipes open', async () => {
+        const data = new TestDataHandler();
+        const fixture = path.join(data.tmpDir, 'inherited-pipes.cjs');
+        // Stand in for pyOCD with Node, retaining the complete production helper.
+        // The descendant confirms its parent has exited before Stop is sent and
+        // keeps both inherited output handles open until the test cleans it up.
+        fs.writeFileSync(fixture, `
+            if (process.argv[2] === 'descendant') {
+                const parentPid = Number(process.argv[3]);
+                console.log('descendant:' + process.pid);
+                const poll = setInterval(() => {
+                    try { process.kill(parentPid, 0); } catch (error) {
+                        if (error.code !== 'ESRCH') throw error;
+                        clearInterval(poll);
+                        console.log('parent exited');
+                    }
+                }, 10);
+                setTimeout(() => process.exit(0), 30000);
+            } else {
+                const { spawn } = require('child_process');
+                spawn(process.execPath, [__filename, 'descendant', String(process.pid)], {
+                    stdio: ['ignore', 'inherit', 'inherit'],
+                    detached: true, windowsHide: true,
+                }).unref();
+            }
+        `);
+        const helper = spawn(path.win32.join(process.env.SystemRoot ?? 'C:\\Windows',
+            'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
+            '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+            Buffer.from(pyocdWindowsHost, 'utf16le').toString('base64'),
+        ], {
+            env: { ...process.env, CMSIS_PYOCD_COMMAND: process.execPath,
+                CMSIS_PYOCD_ARGUMENTS: JSON.stringify([fixture]) },
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let output = '';
+        let diagnostic = '';
+        let descendantPid: number | undefined;
+        let stoppedAt: number | undefined;
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        const timeoutDiagnostic = '\r\npyOCD output collection timed out in Windows helper; a child process may still hold the probe.\r\n';
+        helper.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+            output += chunk;
+            const match = output.match(/descendant:(\d+)/);
+            if (match) descendantPid = Number(match[1]);
+            if (stoppedAt === undefined && output.includes('parent exited')) {
+                stoppedAt = Date.now();
+                helper.stdin.write('stop\n');
+            }
+        });
+        const reportedTimeout = new Promise<void>(resolve => {
+            helper.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+                diagnostic += chunk;
+                if (diagnostic.includes(timeoutDiagnostic)) resolve();
+            });
+        });
+        helper.stdin.on('error', () => {});
+        try {
+            const code = await new Promise<number | null>((resolve, reject) => {
+                helper.once('error', reject);
+                // Descendants can also inherit the helper's own output handles;
+                // observe process exit and release our streams in cleanup.
+                helper.once('exit', code => {
+                    if (code === 130) void reportedTimeout.then(() => resolve(code));
+                    else resolve(code);
+                });
+                deadline = setTimeout(() => reject(new Error(`Windows helper did not complete: ${output}\n${diagnostic}`)), 15000);
+            });
+            expect(code).toBe(130);
+            expect(diagnostic).toBe(timeoutDiagnostic);
+            expect(stoppedAt).toBeDefined();
+            expect(Date.now() - stoppedAt!).toBeLessThan(5000);
+            // Completion must come from the helper deadline while the pipe owner lives.
+            expect(descendantPid).toBeDefined();
+            expect(() => process.kill(descendantPid!, 0)).not.toThrow();
+        } finally {
+            clearTimeout(deadline);
+            if (helper.exitCode === null && helper.signalCode === null) helper.kill();
+            helper.stdin.destroy();
+            helper.stdout.destroy();
+            helper.stderr.destroy();
+            if (descendantPid !== undefined) {
+                try { process.kill(descendantPid); } catch (error) {
+                    expect((error as NodeJS.ErrnoException).code).toBe('ESRCH');
+                }
+            }
+            data.dispose();
+        }
+    }, 20000);
+});
+
 describeWindows('Windows pyOCD executable resolution', () => {
     const data = new TestDataHandler();
     let first: string;

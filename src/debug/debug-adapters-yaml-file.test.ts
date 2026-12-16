@@ -15,6 +15,7 @@
  */
 
 import fs from 'node:fs';
+import { expandAdapterSections, templateDevice } from './debug-adapter-templates';
 
 import { DebugAdaptersYamlFile, UISectionChildren } from './debug-adapters-yaml-file';
 import { findUIOptionByYmlNode } from './debug-adapters-yaml-file.factory';
@@ -104,7 +105,9 @@ describe('DebugAdaptersYamlFile', () => {
     template: nested.adapter.json
     user-interface:
       - section: Root
-        yml-node: root
+        yml-node:
+          name: root
+          kind: map
         options: []
         subsections:
           - section: Transport
@@ -122,12 +125,13 @@ describe('DebugAdaptersYamlFile', () => {
         const yamlFile = new DebugAdaptersYamlFile();
         await yamlFile.load('debug-adapters.yml');
 
-        const option = yamlFile.getAdapterByName('Nested')?.['user-interface']?.[0].subsections?.[0].subsections?.[0].options[0];
+        const ui = expandAdapterSections(yamlFile.getAdapterByName('Nested')?.['user-interface'] ?? [], { config: {}, device: templateDevice() });
+        const option = ui[0].subsections?.[0].subsections?.[0].options[0];
         expect(option).toEqual({
             name: 'Protocol', 'yml-node': 'protocol', type: 'enum',
             values: [{ name: 'swd', value: 'swd' }, { name: 'jtag', value: 'jtag' }],
         });
-        expect(findUIOptionByYmlNode(yamlFile.getAdapterByName('Nested')!['user-interface']!, 'root.transport.settings.protocol')).toEqual(option);
+        expect(findUIOptionByYmlNode(ui, 'root.transport.settings.protocol')).toEqual(option);
     });
 
     it('returns undefined for unknown adapter name', async () => {
@@ -201,7 +205,7 @@ describe('DebugAdaptersYamlFile', () => {
         };
 
         expect(adapter).toBeDefined();
-        const ui = adapter?.['user-interface'];
+        const ui = expandAdapterSections(adapter?.['user-interface'] ?? [], { config: {}, device: templateDevice() });
         expect(ui).toBeDefined();
         expect(ui?.length).toBe(1);
         const options = ui?.[0].options;
@@ -234,7 +238,7 @@ describe('DebugAdaptersYamlFile', () => {
         };
 
         expect(adapter).toBeDefined();
-        const ui = adapter?.['user-interface'];
+        const ui = expandAdapterSections(adapter?.['user-interface'] ?? [], { config: {}, device: templateDevice() });
         expect(ui).toBeDefined();
         expect(ui?.length).toBe(1);
         const options = ui?.[0].options;

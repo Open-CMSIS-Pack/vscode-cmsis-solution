@@ -62,6 +62,6 @@ export function filterTreeSearch<T = string>(
     categories: TreeViewCategory<T>[],
 ): TreeViewCategory<T>[] {
     const predicatedCategories = filterCategoriesByPredicate(categories, itemPredicate);
-    const filteredCategoriesBy = filterCategoriesByValue(predicatedCategories, filterValue.toLowerCase());
+    const filteredCategoriesBy = filterCategoriesByValue(predicatedCategories, filterValue.trim().toLowerCase());
     return filteredCategoriesBy;
 };

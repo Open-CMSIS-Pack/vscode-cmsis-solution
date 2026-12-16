@@ -145,6 +145,31 @@ describe('ComponentsPacksActions', () => {
     });
 
     describe('changeComponentValue', () => {
+        it('awaits selection of the full component ID when the explicit version changes', async () => {
+            const id = 'ARM::CMSIS:CORE';
+            const { componentTree, row, aggregate } = createAggregateTestData({
+                id,
+                selectedCount: 2,
+                options: { layer: 'project.clayer.yml', explicitVendor: true, explicitVersion: '@99.0.0' },
+            });
+            const options = { ...aggregate.options, explicitVersion: '@6.4.0' };
+            const updatedRow = { ...row, data: { id: `${id}@6.4.0` }, aggregate: { ...aggregate, options } };
+            let finishSelection!: (result: { success: boolean }) => void;
+            const rpcSelection = new Promise(resolve => { finishSelection = resolve; });
+            const selectComponent = jest.fn().mockReturnValue(rpcSelection);
+            const actions = createActions({ csolutionService: { selectComponent } });
+            const completed = jest.fn();
+
+            const change = actions.changeComponentValue('ctx', componentTree, updatedRow).then(completed);
+            await Promise.resolve();
+            expect(completed).not.toHaveBeenCalled();
+            expect(selectComponent).toHaveBeenCalledWith({ context: 'ctx', id: `${id}@6.4.0`, count: 2, options });
+
+            finishSelection({ success: true });
+            await change;
+            expect(aggregate.options).toEqual(options);
+        });
+
         it('clears options.layer when selectedCount is falsy and calls selectComponent with count=0', async () => {
             const { componentTree, row } = createAggregateTestData({ selectedCount: 0 });
 

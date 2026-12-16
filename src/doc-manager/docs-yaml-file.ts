@@ -24,6 +24,7 @@ import { comparePackIds, splitVendorNameId } from '../data-manager/pack-data';
 import { splitDeviceId } from '../data-manager/device-data';
 import { isWebAddress } from '../util';
 import { expandRootVars, getCmsisPackRoot } from '../utils/path-utils';
+import type { CsolutionApiV3 } from '../../api/csolution';
 
 export interface IDocRef extends ITreeItemWrap {
     readonly parentId: string;
@@ -43,7 +44,10 @@ export interface IDocRef extends ITreeItemWrap {
     readonly downloadUrl: URL;
     mode: 'user' | undefined;
     error: string | undefined;
+    requested: CsolutionApiV3.DocumentInfo['requested'];
+    documentError: CsolutionApiV3.DocumentError | undefined;
     getDestinationPath(localPath?: string): string;
+    isPdf(): boolean;
     isWebDoc(): boolean;
     isWeb(): boolean;
     isDownloaded(): boolean;
@@ -118,7 +122,8 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
     set path(value: string | undefined) {
         this.setValue('path', value);
         if (value) {
-            this.error = undefined;
+            this.documentError = undefined;
+            this.requested = undefined;
         }
     }
     get title(): string { return this.getValue('title') || this.name || this.path || ''; }
@@ -176,6 +181,36 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
     set mode(value: 'user' | undefined) { this.setValue('mode', value); }
     get error(): string | undefined { return this.getValue('error'); }
     set error(value: string | undefined) { this.setValue('error', value); }
+    get requested(): CsolutionApiV3.DocumentInfo['requested'] {
+        const node = this.item?.getChild('requested');
+        return node ? { by: node.getValue('by') === 'user' ? 'user' : 'agent', reason: node.getValueAsString('reason'), at: node.getValueAsString('at') } : undefined;
+    }
+    set requested(request: CsolutionApiV3.DocumentInfo['requested']) {
+        if (request) {
+            const node = this.item!.createChild('requested', true);
+            node.setValue('by', request.by).setValue('reason', request.reason).setValue('at', request.at);
+        } else {
+            this.item?.removeChild(this.item.getChild('requested'));
+        }
+    }
+    get documentError(): CsolutionApiV3.DocumentError | undefined {
+        if (!this.error) {
+            return undefined;
+        }
+        const kind = this.getValue('error-kind') as CsolutionApiV3.DocumentError['kind'] | undefined;
+        return { kind: kind ?? (this.error === 'File not exists' ? 'missing-file' : 'unknown'),
+            detail: this.error, url: this.getValue('error-url'), at: this.getValue('error-at') };
+    }
+    set documentError(error: CsolutionApiV3.DocumentError | undefined) {
+        this.error = error?.detail ?? error?.kind;
+        this.setValue('error-kind', error?.kind).setValue('error-url', error?.url).setValue('error-at', error?.at);
+    }
+    isPdf(): boolean {
+        if (!this.isWebDoc()) {
+            return false;
+        }
+        return this.format?.toLowerCase() === 'pdf' || new URL(this.name.startsWith('www.') ? `https://${this.name}` : this.name).pathname.toLowerCase().endsWith('.pdf');
+    }
     isWebDoc(): boolean { return getWebLocationType(this.name, this.format) === 'W'; }
     isWeb(): boolean { return getWebLocationType(this.name) !== undefined; }
     isDownloaded(): boolean { return this.locationType === 'W' && this.path !== undefined; }
@@ -294,6 +329,9 @@ class DocParentWrap extends CTreeItemWrap implements IDocParent {
 }
 
 class DocsYamlFileImpl extends CTreeItemYamlFile implements DocsYamlFile {
+
+    // The document manager returns inventory failures to its caller.
+    protected override showErrorMessage(): void { }
 
     public override get fileName(): string { return super.fileName; }
     public override set fileName(value: string) {

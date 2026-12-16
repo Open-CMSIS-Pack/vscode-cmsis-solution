@@ -44,7 +44,7 @@ describe('DocDownload', () => {
         const destination = path.join(destinationRoot, `${id}-${version}.pdf`);
         const metadataUrl = new URL(`https://documentation-service.arm.com/documentation/${id}/${version}`);
         const downloadUrl = new URL(`https://documentation-service.arm.com/static/${id}.pdf`);
-        const metadata = Response.json({ _links: { resources: [
+        const metadata = Response.json({ version: '0100', versionLabel: 'r1p0', _links: { resources: [
             { href: '/manual.html', extension: 'html' },
             { href: downloadUrl.href, extension: 'PDF', name: `${id}.pdf` },
         ] } });
@@ -53,7 +53,9 @@ describe('DocDownload', () => {
             .mockResolvedValueOnce(metadata)
             .mockResolvedValueOnce(new Response('%PDF-Arm document'));
 
-        await downloader.downloadDoc(metadataUrl, destination, true, id);
+        await expect(downloader.downloadDocument(metadataUrl, destination, true, id)).resolves.toEqual({
+            resolvedVersion: '0100', versionLabel: 'r1p0',
+        });
 
         expect(request).toHaveBeenCalledTimes(2);
         expect(request).toHaveBeenNthCalledWith(2, downloadUrl, {
@@ -61,6 +63,19 @@ describe('DocDownload', () => {
         });
         expect(await readFile(destination, 'utf8')).toBe('%PDF-Arm document');
         expect(await readdir(destinationRoot)).not.toContain(expect.stringMatching(/\.part$/));
+    });
+
+    it('reports streamed bytes and rejects oversized content before publishing a copy', async () => {
+        const url = new URL('https://example.com/manual.pdf');
+        const destination = path.join(testData.tmpDir, 'limited', 'manual.pdf');
+        const pdf = '%PDF-manual';
+        jest.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(pdf, { headers: { 'content-length': String(pdf.length) } }));
+        const progress = jest.fn();
+        const downloader = new DocDownload();
+        await expect(downloader.downloadDocument(url, destination, true, undefined, { maxBytes: 5 })).rejects.toMatchObject({ error: { kind: 'too-large' } });
+        await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' });
+        await downloader.downloadDocument(url, destination, true, undefined, { maxBytes: pdf.length, onProgress: progress });
+        expect(progress).toHaveBeenLastCalledWith(pdf.length, pdf.length);
     });
 
     it('follows Arm redirects and selects the PDF matching the document ID', async () => {
@@ -79,7 +94,7 @@ describe('DocDownload', () => {
             .mockResolvedValueOnce(new Response('Redirect', { status: 307, headers: { location: '/static/100230.pdf' } }))
             .mockResolvedValueOnce(new Response('%PDF-Arm document'));
 
-        await new DocDownload().downloadDoc(new URL('https://example.com/arm-manual'), destination, true, '100230');
+        await new DocDownload().downloadDocument(new URL('https://example.com/arm-manual'), destination, true, '100230');
 
         expect(request).toHaveBeenCalledTimes(4);
         expect(request).toHaveBeenNthCalledWith(2, metadataUrl, {
@@ -97,7 +112,7 @@ describe('DocDownload', () => {
         const downloader = new DocDownload();
         const destination = path.join(testData.tmpDir, 'failed-docs', 'manual.pdf');
 
-        await expect(downloader.downloadDoc(new URL('file:///manual.pdf'), destination, false))
+        await expect(downloader.downloadDocument(new URL('file:///manual.pdf'), destination, false))
             .rejects.toThrow('Document downloads require an HTTP or HTTPS URL.');
 
         await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -116,7 +131,7 @@ describe('DocDownload', () => {
             .mockResolvedValueOnce(metadata)
             .mockResolvedValueOnce(new Response('%PDF-test'));
 
-        await downloader.downloadDoc(metadataUrl, destination, true, '100230');
+        await downloader.downloadDocument(metadataUrl, destination, true, '100230');
 
         expect(timeout).toHaveBeenCalledTimes(1);
         expect(timeout).toHaveBeenCalledWith(120_000);
@@ -149,7 +164,7 @@ describe('DocDownload', () => {
         const output = jest.spyOn(fs, 'createWriteStream');
         const copy = jest.spyOn(fsPromises, 'copyFile');
 
-        await new DocDownload().downloadDoc(downloadUrl, destination, requirePdf);
+        await new DocDownload().downloadDocument(downloadUrl, destination, requirePdf);
 
         expect(timeout).toHaveBeenCalledTimes(1);
         expect(timeout).toHaveBeenCalledWith(120_000);
@@ -160,7 +175,7 @@ describe('DocDownload', () => {
         const directory = await temporaryDirectory.mock.results[0].value;
         const temporary = path.join(directory, 'document');
         expect(output).toHaveBeenCalledWith(temporary, { flags: 'wx', mode: 0o600 });
-        expect(copy).toHaveBeenCalledWith(temporary, destination);
+        expect(copy).toHaveBeenCalledWith(temporary, expect.stringContaining(`${destination}.`));
         expect(await readFile(destination, 'utf8')).toBe(content);
         expect((await stat(destination)).mode & 0o200).toBe(0o200);
         await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -185,7 +200,7 @@ describe('DocDownload', () => {
             return new Response('%PDF-replacement document');
         });
 
-        await new DocDownload().downloadDoc(downloadUrl, destination, true, armDocId);
+        await new DocDownload().downloadDocument(downloadUrl, destination, true, armDocId);
 
         expect(await readFile(destination, 'utf8')).toBe('%PDF-replacement document');
         expect(await readdir(path.dirname(destination))).toEqual(['manual.pdf']);
@@ -233,7 +248,7 @@ describe('DocDownload', () => {
             }
             request.mockRejectedValueOnce(failure);
 
-            await expect(new DocDownload().downloadDoc(metadataUrl, destination, true, 'manual'))
+            await expect(new DocDownload().downloadDocument(metadataUrl, destination, true, 'manual'))
                 .rejects.toBe(failure);
 
             expect(request).toHaveBeenCalledTimes(stage === 'metadata' ? 1 : 2);
@@ -248,7 +263,7 @@ describe('DocDownload', () => {
             const cancel = jest.spyOn(response.body!, 'cancel');
             request.mockResolvedValueOnce(response);
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true))
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true))
                 .rejects.toThrow(`Document request failed: HTTP ${status} ${statusText}`);
 
             expect(request).toHaveBeenCalledTimes(1);
@@ -261,7 +276,7 @@ describe('DocDownload', () => {
             const cancel = jest.spyOn(response.body!, 'cancel');
             request.mockResolvedValueOnce(response);
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true, 'manual'))
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true, 'manual'))
                 .rejects.toThrow('Document redirect has no location.');
 
             expect(request).toHaveBeenCalledTimes(1);
@@ -276,7 +291,7 @@ describe('DocDownload', () => {
             Object.defineProperty(response, 'body', { value: body });
             request.mockResolvedValueOnce(response);
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true, 'manual'))
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true, 'manual'))
                 .rejects.toThrow(status === 302 ? 'Document redirect has no location.' : 'Document request failed: HTTP 404');
 
             expect(request).toHaveBeenCalledTimes(1);
@@ -291,7 +306,7 @@ describe('DocDownload', () => {
                 status: 302, headers: { location: '/redirect' },
             }));
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true, 'manual'))
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true, 'manual'))
                 .rejects.toThrow('Document request exceeded five redirects.');
 
             expect(request).toHaveBeenCalledTimes(6);
@@ -307,7 +322,7 @@ describe('DocDownload', () => {
             const cancel = jest.spyOn(response.body!, 'cancel');
             request.mockResolvedValueOnce(response);
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true, 'manual')).rejects.toThrow(message);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true, 'manual')).rejects.toThrow(message);
 
             expect(request).toHaveBeenCalledTimes(1);
             expect(cancel).toHaveBeenCalledTimes(1);
@@ -317,7 +332,7 @@ describe('DocDownload', () => {
         it('propagates malformed Arm metadata JSON without requesting a file', async () => {
             request.mockResolvedValueOnce(new Response('{invalid'));
 
-            await expect(new DocDownload().downloadDoc(metadataUrl, destination, true, 'manual'))
+            await expect(new DocDownload().downloadDocument(metadataUrl, destination, true, 'manual'))
                 .rejects.toMatchObject({ name: 'SyntaxError' });
 
             expect(request).toHaveBeenCalledTimes(1);
@@ -333,7 +348,7 @@ describe('DocDownload', () => {
         ])('rejects Arm metadata without a usable PDF: %j', async metadata => {
             request.mockResolvedValueOnce(Response.json(metadata));
 
-            await expect(new DocDownload().downloadDoc(metadataUrl, destination, true, 'manual'))
+            await expect(new DocDownload().downloadDocument(metadataUrl, destination, true, 'manual'))
                 .rejects.toThrow('No downloadable PDF resource is available for Arm document manual.');
 
             expect(request).toHaveBeenCalledTimes(1);
@@ -343,7 +358,7 @@ describe('DocDownload', () => {
         it('rejects a response without a body', async () => {
             request.mockResolvedValueOnce(new Response(null));
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true))
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true))
                 .rejects.toThrow('Document response has no body.');
 
             await expectUnchangedDestination();
@@ -352,7 +367,7 @@ describe('DocDownload', () => {
         it.each([false, true])('rejects an empty response when requirePdf is %s', async requirePdf => {
             request.mockResolvedValueOnce(new Response(''));
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, requirePdf))
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, requirePdf))
                 .rejects.toThrow('Document response is empty.');
 
             await expectUnchangedDestination();
@@ -372,7 +387,7 @@ describe('DocDownload', () => {
             });
             request.mockResolvedValueOnce(new Response(body));
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true)).rejects.toThrow(message);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true)).rejects.toThrow(message);
 
             await expectUnchangedDestination();
         });
@@ -389,7 +404,7 @@ describe('DocDownload', () => {
             });
             request.mockResolvedValueOnce(response);
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true)).rejects.toBe(failure);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true)).rejects.toBe(failure);
 
             expect(body.destroyed).toBe(true);
             await expectUnchangedDestination();
@@ -405,7 +420,7 @@ describe('DocDownload', () => {
                 controller.abort(failure);
             }));
 
-            await expect(new DocDownload().downloadDoc(metadataUrl, destination, true, armDocId))
+            await expect(new DocDownload().downloadDocument(metadataUrl, destination, true, armDocId))
                 .rejects.toBe(failure);
 
             expect(request).toHaveBeenCalledTimes(1);
@@ -425,7 +440,7 @@ describe('DocDownload', () => {
             });
             request.mockResolvedValueOnce(response);
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true))
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true))
                 .rejects.toMatchObject({ name: 'AbortError' });
 
             expect(body.destroyed).toBe(true);
@@ -437,7 +452,7 @@ describe('DocDownload', () => {
             jest.spyOn(fsPromises, 'mkdir').mockRejectedValueOnce(failure);
             request.mockResolvedValueOnce(new Response('%PDF-document'));
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true)).rejects.toBe(failure);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true)).rejects.toBe(failure);
 
             expect(request).toHaveBeenCalledTimes(1);
             await expectUnchangedDestination();
@@ -454,7 +469,7 @@ describe('DocDownload', () => {
             const copy = jest.spyOn(fsPromises, 'copyFile');
             request.mockResolvedValueOnce(new Response('%PDF-document'));
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true)).rejects.toBe(failure);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true)).rejects.toBe(failure);
 
             expect(copy).not.toHaveBeenCalled();
             await expectUnchangedDestination();
@@ -464,7 +479,7 @@ describe('DocDownload', () => {
             const failure = Object.assign(new Error('Cannot create temporary directory'), { code: 'EACCES' });
             temporaryDirectory.mockRejectedValueOnce(failure);
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true)).rejects.toBe(failure);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true)).rejects.toBe(failure);
 
             expect(request).not.toHaveBeenCalled();
             await expectUnchangedDestination();
@@ -474,7 +489,7 @@ describe('DocDownload', () => {
             const failure = new Error('Connection failed');
             request.mockRejectedValueOnce(failure);
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true)).rejects.toBe(failure);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true)).rejects.toBe(failure);
 
             expect(request).toHaveBeenCalledTimes(1);
             await expectUnchangedDestination();
@@ -490,7 +505,7 @@ describe('DocDownload', () => {
             });
             request.mockResolvedValueOnce(new Response('%PDF-document'));
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true)).rejects.toBe(failure);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true)).rejects.toBe(failure);
 
             await expectUnchangedDestination();
         });
@@ -505,7 +520,7 @@ describe('DocDownload', () => {
             }
             request.mockResolvedValueOnce(new Response('%PDF-document'));
 
-            await expect(new DocDownload().downloadDoc(downloadUrl, destination, true, armDocId)).rejects.toBe(failure);
+            await expect(new DocDownload().downloadDocument(downloadUrl, destination, true, armDocId)).rejects.toBe(failure);
 
             await expectUnchangedDestination();
         });

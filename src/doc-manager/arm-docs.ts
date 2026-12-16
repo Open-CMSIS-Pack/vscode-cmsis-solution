@@ -29,6 +29,7 @@ export interface ArmDoc {
     archs?: string[];
     npus?: string[];
     all?: boolean;
+    adi?: 'ADIv5' | 'ADIv6';
 }
 
 interface ArmCatalog {
@@ -82,7 +83,7 @@ export class ArmDocs {
         return this.catalog?.docs ?? [];
     }
 
-    getDockIDs(core: string): string[] {
+    getDocumentIds(core: string): string[] {
         const catalog = this.catalog;
         if (!catalog) {
             return [];
@@ -93,6 +94,10 @@ export class ArmDocs {
             .filter(doc => doc.cores?.some(name => normalizeCore(name) === coreName)
                 || doc.archs?.some(arch => arch === architecture))
             .map(doc => doc.docId))];
+    }
+
+    getCoreSightDocumentIds(adi?: string): string[] {
+        return this.all().filter(doc => doc.all || (doc.adi && doc.adi === adi)).map(doc => doc.docId);
     }
 
     metadataUrl(name: string): string | undefined {

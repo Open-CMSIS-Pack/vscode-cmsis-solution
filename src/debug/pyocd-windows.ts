@@ -29,6 +29,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 public static class PyocdConsoleHost {
+    private const int InterruptTimeout = 5000;
+    private const int OutputDrainTimeout = 2000;
     private delegate bool Handler(uint signal);
     private static readonly Handler handler = signal => signal == 0;
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool FreeConsole();
@@ -92,7 +94,7 @@ public static class PyocdConsoleHost {
                     if (!interrupted && control.IsCompleted && control.Result) {
                         interrupted = true;
                         if (!GenerateConsoleCtrlEvent(0, 0)) throw new System.ComponentModel.Win32Exception();
-                        if (!child.WaitForExit(5000)) {
+                        if (!child.WaitForExit(InterruptTimeout)) {
                             byte[] message = System.Text.Encoding.UTF8.GetBytes("\r\npyOCD shutdown timed out; forcing termination.\r\n");
                             error.Write(message, 0, message.Length);
                             error.Flush();
@@ -100,7 +102,25 @@ public static class PyocdConsoleHost {
                         }
                     }
                 }
-                Task.WaitAll(stdout, stderr);
+                var copies = new[] { stdout, stderr };
+                var drain = interrupted ? Stopwatch.StartNew() : null;
+                while (!Task.WaitAll(copies, 50)) {
+                    // Stop may arrive after executable exit, while inherited pipes
+                    // still keep its output copy operations pending.
+                    if (!interrupted && control.IsCompleted && control.Result) {
+                        interrupted = true;
+                        drain = Stopwatch.StartNew();
+                    }
+                    if (drain != null && drain.ElapsedMilliseconds >= OutputDrainTimeout) {
+                        byte[] message = System.Text.Encoding.UTF8.GetBytes("\r\npyOCD output collection timed out in Windows helper; a child process may still hold the probe.\r\n");
+                        error.Write(message, 0, message.Length);
+                        error.Flush();
+                        // Disposing a pipe with a pending CopyToAsync can itself
+                        // block. Exit this dedicated host so Windows releases the
+                        // copy operations and handles without an unbounded join.
+                        Environment.Exit(130);
+                    }
+                }
                 return interrupted ? 130 : child.ExitCode;
             } finally {
                 if (!child.HasExited) ForceStop(child);

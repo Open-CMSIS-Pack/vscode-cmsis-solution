@@ -202,12 +202,12 @@ describe('CSolution', () => {
             const device = hardware[1];
             expect(device.getAttribute('hardwareName')).toBe(deviceName);
             expect(device.getChildren().filter(item => item.getTag() === 'book').map(item => item.getAttribute('label')))
-                .toEqual([...manuals[firstCore], ...manuals[secondCore]].sort((a, b) => a.localeCompare(b)));
+                .toEqual([...manuals[firstCore], ...manuals[secondCore], 'Arm CoreSight Architecture Specification v3.0'].sort((a, b) => a.localeCompare(b)));
 
             csolution.cbuildYmlRoot.delete(builds[1][0]);
             const refreshedDevice = outline.createTree().getChild('device')!;
             expect(refreshedDevice.getChildren().filter(item => item.getTag() === 'book').map(item => item.getAttribute('label')))
-                .toEqual([...manuals[firstCore]].sort((a, b) => a.localeCompare(b)));
+                .toEqual([...manuals[firstCore], 'Arm CoreSight Architecture Specification v3.0'].sort((a, b) => a.localeCompare(b)));
             expect(manager.file.stringify()).toBe(inventory);
         } finally {
             manager.dispose();
@@ -499,6 +499,25 @@ describe('CSolution', () => {
         expect(cmakeProject?.getAttribute('prjConfPath')).toBeUndefined();
         expect(findNodeByLabel(cmakeProject!, 'group', 'Application')).toBeDefined();
         expect(findNodeByLabel(cmakeProject!, 'group', 'Generated Sources')).toBeDefined();
+    });
+
+    it('shows the preferred book once across build contexts', async () => {
+        const csolution = new CSolution();
+        expect(await csolution.load(path.join(tmpSolutionDir, 'WestSupport', 'solution.csolution.yml'))).toBe(ETextFileResult.Success);
+        const [first, second] = [...csolution.cbuildYmlRoot.values()].map(build => build.getChildItem()!);
+        first.createChild('processor', true).setValue('core', 'Cortex-M4');
+        second.createChild('processor', true).setValue('core', 'Cortex-M7');
+        expect(await docManager.initialize(path.join(testDataHandler.tmpDir, '.multicore-docs'))).toBe(ETextFileResult.Success);
+        const firstBook = docManager.file.getDocs('arm-docs', 'common').find(book => book.id === 'ddi0439')!;
+        const secondBook = docManager.file.getDocs('arm-docs', 'common').find(book => book.id === 'ddi0489')!;
+        secondBook.title = firstBook.title;
+        secondBook.path = path.join(testDataHandler.tmpDir, 'core-manual.pdf');
+        fsUtils.writeTextFile(secondBook.path, '%PDF-1.7');
+
+        const tree = new SolutionOutlineTree(csolution, rpcData, docManager).createTree();
+        const device = findNodeByLabel(tree, 'device', `Device: ${csolution.getDeviceNameWithVendor()}`);
+        const matches = device?.getChildren().filter(item => item.getAttribute('label') === firstBook.title);
+        expect(matches?.map(item => item.getAttribute('docName'))).toEqual([secondBook.name]);
     });
 
     it('test tree content for Image Only multicore solution', async () => {

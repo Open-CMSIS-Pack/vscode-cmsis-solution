@@ -16,6 +16,7 @@
 
 import 'jest';
 import * as React from 'react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { MockMessageHandler } from '../../../__test__/mock-message-handler';
 import { IncomingMessage, OutgoingMessage } from '../../messages';
 import { ComponentPackManager, getResolvableValidationComponents } from './component-pack-manager';
@@ -185,6 +186,46 @@ describe('ManageComponents', () => {
                     availablePacksIndexCurrent: false
                 });
             });
+        });
+
+        it('offers the available version of a component with a missing requested version', () => {
+            document.body.append(container);
+            const tree = componentTreeFixture('Core');
+            const aggregate = tree.classes![0].bundles![0].aggregates![0];
+            aggregate.activeVersion = '99.0.0';
+            aggregate.result = 'MISSING';
+            aggregate.selectedCount = 1;
+            aggregate.options = { layer: target.path, explicitVersion: '@99.0.0', explicitVendor: true };
+            React.act(() => {
+                messageHandler.postWindowMessage({
+                    type: 'SET_COMPONENT_TREE',
+                    tree,
+                    validations: [validationFixture('Core', 'MISSING')],
+                    scope: ComponentScope.Solution,
+                });
+            });
+            fireEvent.click(within(container as HTMLElement).getByTitle('Expand Class'));
+            const row = within(container.querySelector<HTMLElement>('tr[data-row-key="Vendor::Class:Core@1.0.0"]')!);
+            expect(row.getByRole('cell', { name: '1.0.0' }).textContent).toBe('1.0.0');
+            expect(row.getByText('component version 99.0.0 is not available')).toBeTruthy();
+            fireEvent.click(row.getByRole('button', { name: 'Edit properties for Core' }));
+            const versionButton = screen.getByRole('button', { name: 'Select version' });
+            expect(versionButton.textContent).toBe('99.0.0 (unavailable)');
+            fireEvent.click(versionButton);
+            fireEvent.click(screen.getByRole('menuitem', { name: '1.0.0' }));
+            fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+
+            expect(listener).toHaveBeenLastCalledWith({
+                type: 'CHANGE_COMPONENT_VALUE',
+                componentData: expect.objectContaining({
+                    data: expect.objectContaining({ id: 'Vendor::Class:Core@1.0.0' }),
+                    aggregate: expect.objectContaining({
+                        selectedCount: 1,
+                        options: { layer: '', explicitVersion: '@1.0.0', explicitVendor: true },
+                    }),
+                }),
+            });
+            expect(aggregate.options.explicitVersion).toBe('@99.0.0');
         });
 
         it('passes the component data to the table when a COMPONENTS message is received', () => {

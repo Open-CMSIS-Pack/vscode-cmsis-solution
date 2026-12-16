@@ -26,6 +26,7 @@ import { MockProcessManager, processManagerFactory } from '../vscode-api/runner/
 import { MockOutputChannelProvider, outputChannelProviderFactory } from '../vscode-api/output-channel-provider.factories';
 import { PackInstallCommands } from './pack-install-commands';
 import { csolutionServiceFactory } from '../json-rpc/csolution-rpc-client.factory';
+import { environmentManagerFactory } from '../desktop/env-manager.factories';
 
 jest.mock('which', () => jest.fn((cmd) => Promise.resolve(path.join('path', 'to', cmd))));
 
@@ -50,6 +51,7 @@ describe('PackInstallCommands', () => {
             mockProcessManager,
             mockHandleBuildEnoent,
             mockCsolutionService,
+            environmentManagerFactory(),
         );
 
         packInstallCommands = new PackInstallCommands(

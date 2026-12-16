@@ -152,31 +152,37 @@ export class ComponentsPacksActions {
             throw new Error('CSolutionService is not set');
         }
 
-        componentTreeWalker(componentTree, async (node, type) => {
-            const lnode = (node as CtAggregate);
-            if (type === 'aggregate' && componentData.aggregate?.id === lnode.id) {
-                const options = (componentData.aggregate.options);
-                try {
-                    const ret = await this.csolutionService!.selectComponent({
-                        context: activeContext,
-                        id: componentData.aggregate.id,
-                        count: componentData.aggregate.selectedCount ?? 0,
-                        options: options || {},
-                    });
-                    if (!ret) {
-                        await this.handleRpcLogMessages();
-                    }
-                } catch (err) {
-                    const error = err as Error;
-                    await this.messageProvider?.showErrorMessage(error.message);
-                    console.error('Error selecting component:', error);
-                    await this.handleRpcLogMessages();
-                }
-
-                lnode.selectedCount = componentData.aggregate?.selectedCount;
-                lnode.options = options;
+        const matches: CtAggregate[] = [];
+        componentTreeWalker(componentTree, (node, type) => {
+            if (type === 'aggregate' && componentData.aggregate.id === (node as CtAggregate).id) {
+                matches.push(node as CtAggregate);
             }
         });
+        const [aggregate] = matches;
+        if (!aggregate) return;
+
+        const { options, selectedCount } = componentData.aggregate;
+        const count = selectedCount ?? 0;
+        const versionChanged = options?.explicitVersion && options.explicitVersion !== aggregate.options?.explicitVersion;
+        try {
+            const result = await this.csolutionService.selectComponent({
+                context: activeContext,
+                id: count > 0 && versionChanged ? componentData.data.id : aggregate.id,
+                count,
+                options: options ?? {},
+            });
+            if (!result || result.success === false) {
+                await this.handleRpcLogMessages();
+                return;
+            }
+            aggregate.selectedCount = selectedCount;
+            aggregate.options = options;
+        } catch (err) {
+            const error = err as Error;
+            await this.messageProvider?.showErrorMessage(error.message);
+            console.error('Error selecting component:', error);
+            await this.handleRpcLogMessages();
+        }
     }
 
     /**

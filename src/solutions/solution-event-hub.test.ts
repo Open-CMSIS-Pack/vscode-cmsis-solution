@@ -38,14 +38,14 @@ describe('EventHub', () => {
         });
     });
 
-    describe('firePacksReloaded', () => {
-        it('notifies pack reload listeners', async () => {
+    describe('firePacksLoaded', () => {
+        it.each(['load', 'reload'] as const)('notifies listeners of a pack %s', reason => {
             const listener = jest.fn();
-            eventHub.onDidReloadPacks(listener);
+            eventHub.onDidLoadPacks(listener);
 
-            await eventHub.firePacksReloaded();
+            eventHub.firePacksLoaded({ reason });
 
-            expect(listener).toHaveBeenCalledTimes(1);
+            expect(listener.mock.calls).toEqual([[{ reason }]]);
         });
     });
 

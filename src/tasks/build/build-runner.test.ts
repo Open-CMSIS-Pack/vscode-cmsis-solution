@@ -23,6 +23,7 @@ import { HandleBuildEnoent } from './handle-enoent';
 import { CmsisToolboxManager, CmsisToolboxManagerImpl } from '../../solutions/cmsis-toolbox';
 import path from 'path';
 import { csolutionServiceFactory } from '../../json-rpc/csolution-rpc-client.factory';
+import { environmentManagerFactory } from '../../desktop/env-manager.factories';
 
 jest.mock('which', () => jest.fn((cmd) => Promise.resolve(path.join('path', 'to', cmd))));
 
@@ -42,6 +43,7 @@ describe('BuildRunner', () => {
             mockProcessManager,
             mockHandleBuildEnoent,
             mockCsolutionService,
+            environmentManagerFactory(),
         );
     });
 

@@ -39,6 +39,48 @@ V3 is available through `getApi(3)`. It retains `getBoards`, `getDevices`,
 `getDraftProjects`, `createNewSolution`, and `build` with their V2 behavior.
 V2 is unchanged; the additional methods below are available only in V3.
 
+### Target documents
+
+`getDocuments()` reads the active target's device, board and core documentation from the
+inventory. It returns an empty list when no solution is loaded. Supply `{ device, board, cores }`
+to query explicitly using the full hardware names. Each result carries its `parent` and
+`name` and can be passed directly to the other document methods.
+
+```typescript
+const manual = await api.addDocument({ device: 'NXP::LPC4300' }, pdfUrl, { format: 'pdf' });
+const copy = await api.downloadDocument(manual);
+const localPath = copy.path;
+```
+
+`addDocument` registers a URL or copies a local file. Re-adding an entry makes it a user
+document and updates the supplied metadata. Use `format: 'pdf'` for a direct PDF URL
+without a filename extension. User-added Arm documentation under `{ common: 'arm-docs' }`
+appears for all targets. A download reuses the local copy by default. Pass `overwrite: true`
+to refresh it. The initiating caller can set `timeoutMs`, `maxBytes`, and `onProgress`.
+
+For a manual behind a login, register its landing page and call
+`await api.requestDocument(manual, { reason: 'Read the register map' })`. The user can
+open the page and select the downloaded file. The promise returns the document with its
+local path. Dismissing the prompt rejects with `error.kind === 'cancelled'` and leaves
+the request visible in the CMSIS view. `clearDocumentRequest` clears the mark.
+`importDocument(manual, localPath)` associates an existing file with the same URL.
+Omitting the path opens the file picker.
+
+`removeLocalCopy` deletes the managed copy and its derived files and retains the reference.
+`removeDocument` deletes a user entry and its managed folder. Subscribe to
+`onDidChangeDocuments` for inventory and copy updates. An event without `documents`
+indicates a full refresh. `onDidChangeActiveTarget` signals when to query the active
+target again.
+
+### Start a debugger
+
+`await api.loadAndDebug()` starts the active launch configuration. `await api.attachDebugger()`
+uses the active attach configuration instead. Both wait for any in-progress configuration
+update and then for VS Code's startup decision. They resolve to `true` when VS Code starts
+debugging, or `false` when startup fails. If the workspace folder or the applicable configuration
+is missing, they resolve to `false` without requesting a session. The result describes startup,
+not how long the session runs or how it ends.
+
 ### Await a build result
 
 `build()` returns the same VS Code `TaskExecution` as V2. Use `getBuildResult()` to
@@ -96,6 +138,42 @@ exit codes. A newer failure replaces an older success. This is historical inform
 changes to sources, configuration, dependencies, or artifacts can make a successful build
 out of date. The provider retains one latest result per observed solution/target until it
 is replaced or the provider is disposed; these cached results outlive their execution handles.
+
+### Await a managed pyOCD task result
+
+Use API V3 `getPyocdTaskResult(execution)` to retrieve the result of a managed
+**CMSIS Load** or **CMSIS Run** task (`cmsis-csolution.pyocd`). Get the execution
+handle from a VS Code task event or `executeTask()`. For **CMSIS Load+Run**, use
+each child’s handle.
+
+```typescript
+const execution = await vscode.tasks.executeTask(managedLoadTask);
+const result = await api.getPyocdTaskResult(execution);
+console.log(result.exitCode, result.output);
+```
+
+Capture starts automatically and continues if the terminal UI closes. The promise
+resolves when the task finishes. Repeated lookups return the same promise while
+the result is retained, including across API V3 instances.
+
+- **`exitCode?: number`** reports `130` for stopped tasks, even if pyOCD exits
+  with `0`. It can be unavailable if the execution ends before capture starts.
+- **`output: string`** includes stdout, stderr, warnings, and extension or helper
+  diagnostics in the order received, with the same formatting as the terminal.
+
+The provider keeps the last **256 Ki UTF-16 code units** per execution and retains
+active executions plus the **20 most recently completed results** in memory.
+Truncated results start with `[Earlier pyOCD output truncated]\r\n`. Terminal
+forwarding continues independently. Lookups for unknown, unsupported, or evicted
+handles reject. Promises already returned remain valid after eviction.
+
+During cancellation, output streams have up to **two seconds** to close after
+process exit. On Windows, the **six-second deadline from Stop** caps this wait if
+the helper has already exited. The helper also bounds its own wait for pyOCD’s
+output streams. If forced termination is attempted, the task allows up to **two
+more seconds** for output, even if no `exit` event arrives. If a deadline
+expires, the result preserves the output received so far and includes a
+diagnostic.
 
 ### Solution and Hardware Getters
 

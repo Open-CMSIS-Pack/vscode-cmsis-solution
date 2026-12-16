@@ -72,6 +72,18 @@ export type HardwareLists = {
     devices: TreeViewCategory<DeviceHardwareOption>[];
 }
 
+export type HardwareKeys = {
+    boardKey?: string;
+    deviceKey?: string;
+}
+
+export type SelectedHardware = {
+    board?: BoardHardwareOption;
+    device?: DeviceHardwareOption;
+}
+
+export type HardwareHistory = HardwareKeys[];
+
 export type Trustzone = 'off' | 'secure' | 'non-secure';
 
 export type NewProject = {

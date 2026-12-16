@@ -22,6 +22,7 @@ import { DocumentCommand } from './document-command';
 import { COutlineItem } from '../tree-structure/solution-outline-item';
 import { DocManager } from '../../../doc-manager/doc-manager';
 import { DocDownload } from '../../../doc-manager/doc-download';
+import { documentKey } from '../../../doc-manager/document-info';
 import { csolutionFactory } from '../../../solutions/csolution.factory';
 import { TargetTypeWrap } from '../../../solutions/files/csolution-wrap';
 import { solutionManagerFactory } from '../../../solutions/solution-manager.factories';
@@ -115,24 +116,28 @@ describe('DocumentCommand', () => {
         const parentId = parentTag === 'common' ? 'arm-docs' : 'Vendor::Selected';
         node.setAttribute('docParentId', parentId);
         node.setAttribute('docParentTag', parentTag);
-        const download = jest.spyOn(manager, 'downloadDocument').mockResolvedValue(undefined);
+        const download = jest.spyOn(manager, 'downloadDocument').mockResolvedValue(manager.file.ensureDoc(name, 'Vendor::Selected', 'board'));
 
         await commands.mockRunRegistered(DocumentCommand.downloadCommandId, node);
 
-        expect(download).toHaveBeenCalledWith(parentId, parentTag, name, expect.any(Function));
+        expect(download).toHaveBeenCalledWith(documentKey(parentId, parentTag, name), {}, expect.any(Function));
         expect(window.showOpenDialog).not.toHaveBeenCalled();
         expect(window.showErrorMessage).not.toHaveBeenCalled();
     });
 
-    it.each([DocumentCommand.downloadCommandId, DocumentCommand.importCommandId].flatMap(command => ['webDoc', 'webLink'].map(feature => ({ command, feature }))))(
-        'rejects $command for an H document with the $feature feature', async ({ command, feature }) => {
+    it.each(['webDoc', 'webLink'])(
+        'ignores Download and Add document manually for an H book with the %s feature', async feature => {
             const node = nodeFor('board', 'book');
+            const docName = 'https://example.com/manual.html';
+            node.setAttribute('docName', docName);
             node.setAttribute('docLocationType', 'H');
             node.setAttribute('features', `docFile;${feature}`);
-            const download = jest.spyOn(manager, 'downloadDocument').mockResolvedValue(undefined);
+            manager.file.ensureDoc(docName, 'Vendor::Selected', 'board');
+            const download = jest.spyOn(manager, 'downloadDocument');
             const importDocument = jest.spyOn(manager, 'importDocument');
 
-            await commands.mockRunRegistered(command, node);
+            await commands.mockRunRegistered(DocumentCommand.downloadCommandId, node);
+            await commands.mockRunRegistered(DocumentCommand.importCommandId, node);
 
             expect(download).not.toHaveBeenCalled();
             expect(importDocument).not.toHaveBeenCalled();
@@ -155,15 +160,15 @@ describe('DocumentCommand', () => {
             const previousPath = path.join(testData.tmpDir, 'docs', 'Vendor', 'Selected', 'manual', 'manual.pdf');
             fsUtils.writeTextFile(previousPath, 'Existing document');
             const isAdd = command === DocumentCommand.addCommandId;
-            const doc = await manager.addUserBook('Vendor::Selected', 'board', isAdd ? previousPath : name, 'Original title');
+            const doc = await manager.addDocument({ board: 'Vendor::Selected' }, isAdd ? previousPath : name, { title: 'Original title' });
             doc!.mode = isAdd ? 'user' : undefined;
             doc!.path = previousPath;
             doc!.error = 'Previous error';
             await manager.file.save();
             const before = manager.file.stringify();
             const changed = jest.fn();
-            manager.onDidChange(changed);
-            const download = jest.spyOn(DocDownload.prototype, 'downloadDoc').mockResolvedValue(undefined);
+            manager.onDidChangeDocuments(changed);
+            const download = jest.spyOn(DocDownload.prototype, 'downloadDocument').mockResolvedValue(undefined);
             window.showWarningMessage.mockResolvedValue(decision === 'approve' ? action : undefined);
 
             await commands.mockRunRegistered(command, nodeFor('board', isAdd ? 'board' : 'book'));
@@ -182,30 +187,26 @@ describe('DocumentCommand', () => {
                 const stored = manager.file.getDoc(isAdd ? previousPath : name, 'Vendor::Selected', 'board');
                 expect(stored?.path).toBe(previousPath);
                 expect(stored?.error).toBeUndefined();
-                expect(stored?.title).toBe('Original title');
+                expect(stored?.title).toBe(isAdd ? path.basename(localPath) : 'Original title');
             }
         },
     );
 
     it('does not add error reporting after a download completes', async () => {
-        jest.spyOn(manager, 'downloadDocument').mockResolvedValue(undefined);
+        jest.spyOn(manager, 'downloadDocument').mockResolvedValue(manager.file.ensureDoc(name, 'Vendor::Selected', 'board'));
 
         await commands.mockRunRegistered(DocumentCommand.downloadCommandId, nodeFor('board', 'book'));
 
         expect(window.showErrorMessage).not.toHaveBeenCalled();
     });
 
-    it.each([DocumentCommand.downloadCommandId, DocumentCommand.importCommandId])('ignores missing, non-web and user targets for %s', async command => {
+    it.each([DocumentCommand.downloadCommandId, DocumentCommand.importCommandId])('ignores missing and non-web targets for %s', async command => {
         const download = jest.spyOn(manager, 'downloadDocument');
         const importDocument = jest.spyOn(manager, 'importDocument');
         const node = nodeFor('board', 'book');
         node.setAttribute('features', 'docFile');
 
         await commands.mockRunRegistered(command);
-        await commands.mockRunRegistered(command, node);
-        node.setAttribute('features', 'docFile;webDoc;userDoc');
-        await commands.mockRunRegistered(command, node);
-        node.setAttribute('features', 'docFile;webLink;userDoc');
         await commands.mockRunRegistered(command, node);
 
         expect(download).not.toHaveBeenCalled();
@@ -331,30 +332,28 @@ describe('DocumentCommand', () => {
     });
 
     it.each([
-        { docName: name, locationType: 'W', extension: 'pdf' },
-        { docName: 'https://example.com/manual.md?download=1', locationType: 'W', extension: 'md' },
-        { docName: 'https://example.com/manual.PDF', locationType: 'W', extension: 'pdf' },
-        { docName: 'https://example.com/manual.docx', locationType: 'W', extension: 'docx' },
-    ])('imports a $locationType document from .$extension using its original identity, retaining URL and mode', async ({ docName, locationType, extension }) => {
+        { docName: name, extension: 'pdf' },
+        { docName: 'https://example.com/manual.md?download=1', extension: 'md' },
+        { docName: 'https://example.com/manual.PDF', extension: 'pdf' },
+        { docName: 'https://example.com/manual.docx', extension: 'docx' },
+    ])('imports a W document from .$extension using its original identity, retaining URL and mode', async ({ docName, extension }) => {
         const selectedPath = path.join(testData.tmpDir, 'source', `manual.${extension}`);
         fsUtils.writeTextFile(selectedPath, 'Selected document');
         window.showOpenDialog.mockResolvedValueOnce([vscode.Uri.file(selectedPath)]);
         const doc = manager.file.ensureDoc(docName, 'Vendor::Selected', 'board');
         const node = nodeFor('board', 'book');
         node.setAttribute('docName', docName);
-        node.setAttribute('docLocationType', locationType);
-        node.setAttribute('features', locationType === 'W' ? 'docFile;webDoc' : 'docFile;webLink');
 
         await commands.mockRunRegistered(DocumentCommand.importCommandId, node);
 
         expect(window.showOpenDialog).toHaveBeenCalledWith({
-            title: 'Import', canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
-            filters: { Documents: locationType === 'W' ? [extension] : ['md', 'pdf'] },
+            title: 'Add document manually', canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
+            filters: { Documents: [extension] },
         });
         expect(doc.path).toBe(doc.getDestinationPath());
         expect(doc.path).toBeDefined();
         expect(doc.name).toBe(docName);
-        expect(doc.locationType).toBe(locationType);
+        expect(doc.locationType).toBe('W');
         expect(doc.mode).toBeUndefined();
         expect(window.showErrorMessage).not.toHaveBeenCalled();
     });
@@ -374,7 +373,7 @@ describe('DocumentCommand', () => {
         await commands.mockRunRegistered(DocumentCommand.importCommandId, node);
 
         expect(window.showOpenDialog).toHaveBeenCalledWith({
-            title: 'Import', canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
+            title: 'Add document manually', canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
             filters: { Documents: ['pdf'] },
         });
         expect(manager.file.findDocs(armName).map(doc => doc.path)).toEqual([manager.file.getDoc(armName, 'arm-docs', 'common')?.getDestinationPath()]);
@@ -401,7 +400,7 @@ describe('DocumentCommand', () => {
             doc.format = 'pdf';
         }
         await manager.file.save();
-        expect(await manager.importDocument(parentId, parentTag, name, localPath)).toBe(true);
+        expect(await manager.importDocument(documentKey(parentId, parentTag, name), localPath)).toHaveProperty('path');
         const node = nodeFor(parentTag === 'board' ? 'board' : 'device', 'book');
         node.setAttribute('docParentId', parentId);
         node.setAttribute('docParentTag', parentTag);
@@ -414,26 +413,11 @@ describe('DocumentCommand', () => {
         expect(window.showErrorMessage).not.toHaveBeenCalled();
     });
 
-    it.each(['missing', 'H', 'L', 'P', 'user', 'remote'])(
-        'ignores local-copy removal for an ineligible outline target: %s', async state => {
-            const node = state === 'missing' ? undefined : nodeFor('board', 'book');
-            if (state === 'user') {
-                node!.addFeature('userDoc');
-            } else if (node && ['H', 'L', 'P'].includes(state)) {
-                node.setAttribute('docLocationType', state);
-            }
-            if (state !== 'remote') {
-                node?.addFeature('localCopy');
-            }
-            const remove = jest.spyOn(manager, 'removeLocalCopy');
-
-            await commands.mockRunRegistered(DocumentCommand.removeLocalCopyCommandId, node);
-
-            expect(remove).not.toHaveBeenCalled();
-            expect(window.showOpenDialog).not.toHaveBeenCalled();
-            expect(window.showErrorMessage).not.toHaveBeenCalled();
-        },
-    );
+    it('ignores removal of a remote reference without a managed copy', async () => {
+        const remove = jest.spyOn(manager, 'removeLocalCopy');
+        await commands.mockRunRegistered(DocumentCommand.removeLocalCopyCommandId, nodeFor('board', 'book'));
+        expect(remove).not.toHaveBeenCalled();
+    });
 
     it('reports local-copy removal failure for a stale outline target', async () => {
         manager.file.ensureDoc(name, 'Vendor::Selected', 'board');
@@ -491,7 +475,7 @@ describe('DocumentCommand', () => {
         });
         await commands.mockRunRegistered(DocumentCommand.importCommandId, nodeFor('board', 'book'));
         expect(manager.file.getDoc(name, 'Vendor::Selected', 'board')).toBeUndefined();
-        expect(window.showErrorMessage).toHaveBeenCalledWith('Failed to import the document.');
+        expect(window.showErrorMessage).toHaveBeenCalledWith(`Unknown document: ${name}`);
     });
 
     it('checks the current mode before removing a document', async () => {

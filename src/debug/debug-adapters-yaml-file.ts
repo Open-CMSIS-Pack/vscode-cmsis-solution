@@ -20,21 +20,29 @@ import { ITreeItem, CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { CTreeItemYamlFile, ITreeItemFile } from '@open-cmsis-pack/cmsis-common/tree-item-file';
 import { Optional } from '@open-cmsis-pack/cmsis-common/type-helper';
 import { DEBUG_ADAPTERS_YAML_FILE_PATH } from '../manifest';
+import { resolveSectionYamlBinding, type UISectionYamlNode } from './section-yaml-binding';
 import type { PathType } from '../views/manage-solution/types';
 
+export type { UISectionYamlNode } from './section-yaml-binding';
 
 export type UIOption<T extends string, V> = {
     name: string;                                   //Label text for the option in the user interface.
     description?: string;                           //Hover over text.
     'yml-node': string;                             //Name of the node in the csolution file under debugger: section.
     type: T;                                        //Type of the option [number, enum, string, file]
+    condition?: boolean | string;                   // Show the option when its row-scoped expression returns true.
+    validation?: boolean | string;                  // Validate the stored value when the option is visible.
+    'validation-message'?: string;                  // Diagnostic displayed when validation fails.
     pname?: string;                                 //If present, the option is pname based. Then the same property will be created for each pname instance.
     'path-type'?: PathType;                         //If the type is file, indicates if the path is absolute or relative to the solution file directory. Default is relative.
 } & V;
 
+/** Scalar that a registry option can store in debugger settings. */
+export type DebugAdapterOptionValue = string | number | boolean;
+
 export type UIEnumValue = {
     name: string;                                   //Label text for the enum value in the user interface.
-    value: string;                                  //Actual value to be used in the csolution file.
+    value: DebugAdapterOptionValue;                         //Actual value to be used in the csolution file.
     description?: string;                           //Hover over text.
 }
 
@@ -42,11 +50,13 @@ export type UISectionChildren =
     UIOption<'number', {
         range?: [number, number];
         scale?: number;
-        default?: number;
+        default?: number | string; // A hex literal supplies the initial radix.
+        format?: 'decimal' | 'hex';
     }> |
     UIOption<'enum', {
         values: UIEnumValue[];
-        default?: string;
+        range?: [number, number];
+        default?: DebugAdapterOptionValue;
     }> |
     UIOption<'string', {
         default?: string;
@@ -58,23 +68,54 @@ export type UISectionChildren =
 /** Describes a settings section at any depth, including optional switches and dynamic children. */
 export type UISection = {
     id?: string;                       // Stable identity within the parent, falling back to the YAML node or label.
-    section: string;                    // Label text for the section in the tab group.
+    layoutId?: string;                 // Generated identity for a layout-only section, independent of YAML storage.
+    section: string | null;             // Empty or null labels leave the section's content visible without a heading.
     description?: string;               // Hover over text.
     warning?: string;                   // Constraint tooltip, including when disabled; active sections also show a warning icon.
-    'yml-node'?: string;                // Map key or marker identifying this section in a YAML sequence.
+    readOnly?: boolean;                 // Host-resolved state when expressions cannot provide a safe storage location.
+    repeatableOptions?: boolean;        // Host-resolved options-only sequence with one set of fields per YAML entry.
+    condition?: boolean | string;       // Host expression controlling availability, resolved before presentation.
+    'condition-message'?: string;       // Warning shown for configured sections whose condition is false.
+    'yml-node'?: UISectionYamlNode;                // Map key or marker identifying this section in a YAML sequence.
     select?: boolean;                   // If present, the section can be enabled. Applies to all options.
-    removable?: boolean;                // If true, the subsection can be removed independently of addOptions.
+    collapsible?: boolean;              // Content sections can be collapsed unless explicitly false or unlabeled.
+    usage?: 'fixed' | 'addable' | 'added' | 'available' | 'used';
+    'subsections-layout'?: 'navigation' | 'content';
     options: UISectionChildren[];       // List of available options.
     'pname-options'?: boolean;          // Indicates if the option is pname based. Then the same property will be created for each pname instance.
     subsections?: UISection[];         // Nested settings sections supplied by the backend.
-    addOptions?: { id: string; name: string }[]; // Currently addable subsection types, filtered by the backend.
+}
+
+/** Registry values can be supplied by expressions before the section model is compiled. */
+export type RegistryValue<T> = string | (T extends UIEnumValue
+    ? DebugAdapterOptionValue | Pick<T, 'value'> | Pick<T, 'name'> | T
+    : T extends object ? { [K in keyof T]: RegistryValue<T[K]> } : T);
+
+/** Checks static storage instructions immediately and defers expression-dependent bindings to expansion. */
+export function validateLiteralBindings(sections: RegistryValue<UISection[]>): void {
+    if (!Array.isArray(sections)) {
+        return;
+    }
+    for (const section of sections) {
+        if (typeof section === 'string') {
+            continue;
+        }
+        const binding = section['yml-node'];
+        if (binding !== undefined && !JSON.stringify(binding).includes('${{')) {
+            resolveSectionYamlBinding(binding as UISectionYamlNode);
+        }
+        if (section.subsections) {
+            validateLiteralBindings(section.subsections);
+        }
+    }
 }
 
 export interface DebugAdapter {
     name: string,
     aliasName?: string[],
     template?: string,
-    'user-interface'?: UISection[],
+    defaults?: Record<string, unknown>,
+    'user-interface'?: RegistryValue<UISection[]>,
 }
 
 export interface DebugAdaptersYamlFile extends ITreeItemFile {
@@ -100,54 +141,20 @@ class DebugAdaptersYamlFileImpl extends CTreeItemYamlFile implements DebugAdapte
         return this.debugAdapters.map(adapter => adapter.name);
     }
 
-    /** Normalize UI specification to long form
-     *
-     * accepted formats:
-     *
-     * values: [jtag, swd]          # implicit short form
-     * values:                      # explicit short form
-     *   - name: jtag
-     *   - value: swd
-     * values:                      # long form with optional description
-     *   - name: JTAG
-     *     value: jtag
-     *     description: Use JTAG protocol for debugging
-     *   - name: SWD
-     *     value: swd
-     */
-    protected static normalizeUserInterface(ui: Optional<UISection[]>): UISection[] {
-        ui = (ui ?? []) as UISection[];
-        ui.forEach(section => {
-            section.options.forEach(option => {
-                if (option.type === 'enum' && Array.isArray(option.values)) {
-                    option.values = option.values.map(v => {
-                        if (typeof v === 'string') {
-                            return { name: v, value: v };
-                        } else {
-                            return { name: v.name ?? v.value, value: v.value ?? v.name, description: v.description };
-                        }
-                    });
-                }
-            });
-            if (section.subsections) {
-                section.subsections = this.normalizeUserInterface(section.subsections);
-            }
-        });
-
-        return ui;
-    }
-
     protected static toAdapter(item: ITreeItem<CTreeItem>): Optional<DebugAdapter> {
         const name = item.getChild('name')?.getValueAsString();
         const aliasName = item.getChild('alias-name')?.getValuesAsArray();
         const template = item.getChild('template')?.getValueAsString();
-        const ui = DebugAdaptersYamlFileImpl.normalizeUserInterface(item.getChild('user-interface')?.toObject() as Optional<UISection[]>);
+        const defaults = item.getChild('defaults');
+        const ui = item.getChild('user-interface')?.toObject() as RegistryValue<UISection[]> | undefined;
 
+        validateLiteralBindings(ui ?? []);
         if (name && template) {
             return {
                 name,
                 aliasName,
                 template,
+                ...(defaults?.isMap() && { defaults: defaults.toObject() as Record<string, unknown> }),
                 'user-interface': ui
             };
         }

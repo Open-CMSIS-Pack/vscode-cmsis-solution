@@ -49,6 +49,21 @@ describe('SolutionRpcData', () => {
         expect(rpcData.resolveVariable('ctx', '$MISSING$')).toBeUndefined();
     });
 
+    it('loads ADI for the resolved device of a board-only target', async () => {
+        const device = { id: 'ARM::Device', pack: 'ARM::DFP', ADI: 'ADIv6' };
+        solution.getActiveTargetTypeWrap = jest.fn().mockReturnValue({ name: 'ActiveTarget', board: 'ARM::Board' });
+        solution.getDeviceNameWithVendor = jest.fn().mockReturnValue(device.id);
+        csolutionService.loadSolution.mockResolvedValue({ success: true });
+        csolutionService.getDeviceInfo.mockResolvedValue({ success: true, device });
+        csolutionService.getBoardInfo.mockResolvedValue({ success: true, board: { id: 'ARM::Board', pack: 'ARM::BSP' } });
+        csolutionService.getVariables.mockResolvedValue({ success: true, variables: {} });
+
+        await rpcData.update(solution);
+
+        expect(csolutionService.getDeviceInfo).toHaveBeenCalledWith({ id: device.id });
+        expect(rpcData.device?.ADI).toBe('ADIv6');
+    });
+
     it('does not fetch context data when loadSolution fails', async () => {
         csolutionService.loadSolution.mockResolvedValue({ success: false });
 

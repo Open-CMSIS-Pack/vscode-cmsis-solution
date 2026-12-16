@@ -15,6 +15,7 @@
  */
 
 import { Disposable, window } from 'vscode';
+import * as vscode from 'vscode';
 import * as path from 'path';
 import { ETextFileResult, TextFile } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
@@ -23,13 +24,16 @@ import { CmsisSettingsJsonFile } from '../global/cmsis-settings-json-file';
 import { CsolutionApiV2, CsolutionApiV3 } from '../../api/csolution';
 import { dataManagerFactory, draftProjectDataFactory } from '../data-manager/data-manager.factories';
 import { SolutionManager } from '../solutions/solution-manager';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { TestDataHandler } from '../__test__/test-data';
+import { DocManager } from '../doc-manager/doc-manager';
 import { CsolutionApiV3Impl } from './v3-api';
 import * as debugAdapters from '../debug/debug-adapters-yaml-file';
 
 describe('CsolutionApiV3Impl', () => {
     let existingApi: jest.Mocked<CsolutionApiV2 & Disposable>;
     let api: CsolutionApiV3Impl;
-    const solutionManager: { getCsolution: jest.Mock; loadState: SolutionManager['loadState'] } = { getCsolution: jest.fn(), loadState: {} };
+    const solutionManager = { getCsolution: jest.fn(), getDocManager: jest.fn(), getRpcData: jest.fn(), onDidChangeLoadState: jest.fn(), loadState: {} as SolutionManager['loadState'] };
     const csolutionService = { getPacksInfo: jest.fn() };
     const toolsEnvironment = { getToolsEnvironment: jest.fn(), getToolchains: jest.fn() };
     const solutionWithContexts = (contexts: string[]) => ({
@@ -40,6 +44,8 @@ describe('CsolutionApiV3Impl', () => {
     const solutionConverter = { convertSolution: jest.fn() };
     const buildTaskProvider = { getBuildResult: jest.fn() };
     const clangdManager = { getClangdContext: jest.fn(), setClangdContext: jest.fn() };
+    const debugActions = { loadAndDebug: jest.fn(), attachDebugger: jest.fn() };
+    const pyocdTaskProvider = { getPyocdTaskResult: jest.fn() };
 
     beforeEach(() => {
         existingApi = {
@@ -52,6 +58,7 @@ describe('CsolutionApiV3Impl', () => {
         };
         solutionManager.loadState = { loaded: true };
         solutionManager.getCsolution.mockReset();
+        solutionManager.getRpcData.mockReset();
         csolutionService.getPacksInfo.mockReset();
         toolsEnvironment.getToolsEnvironment.mockReset();
         toolsEnvironment.getToolchains.mockReset();
@@ -61,10 +68,83 @@ describe('CsolutionApiV3Impl', () => {
         clangdManager.getClangdContext.mockReset();
         clangdManager.setClangdContext.mockReset();
         jest.spyOn(window, 'showInformationMessage').mockClear();
-        api = new CsolutionApiV3Impl(existingApi, dataManagerFactory(), solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, clangdManager);
+        api = new CsolutionApiV3Impl(existingApi, dataManagerFactory(), solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, pyocdTaskProvider, clangdManager, debugActions);
     });
 
     afterEach(() => jest.restoreAllMocks());
+
+    describe('documents', () => {
+        const files = new TestDataHandler();
+        const parent = { device: 'NXP::LPC4300' };
+        let manager: DocManager;
+
+        beforeEach(async () => {
+            jest.mocked(window.showOpenDialog).mockClear();
+            manager = new DocManager(path.join(__dirname, '../doc-manager/arm-docs.json'));
+            await manager.initialize(files.tmpDir);
+            solutionManager.getDocManager.mockReturnValue(manager);
+            const solution = new CSolution();
+            jest.spyOn(solution, 'getDeviceNameWithVendor').mockReturnValue(parent.device);
+            solutionManager.getCsolution.mockReturnValue(solution);
+        });
+        afterEach(() => { manager.dispose(); files.dispose(); });
+
+        it.each([false, true])('returns the local copy to the original request (open vendor page: %s)', async openPage => {
+            const key = await api.addDocument(parent, 'https://example.com/manual', { title: 'Device manual' });
+            const source = path.join(files.tmpDir, 'manual.pdf');
+            writeFileSync(source, '%PDF-user copy');
+            const changed = jest.fn();
+            const subscription = api.onDidChangeDocuments(changed);
+            const prompt = jest.mocked(window.showInformationMessage) as jest.Mock;
+            const browser = jest.spyOn(vscode.env, 'openExternal').mockResolvedValue(true);
+            if (openPage) { prompt.mockResolvedValueOnce('Open Document Page'); }
+            prompt.mockResolvedValueOnce('Select Local File');
+            jest.spyOn(window, 'showOpenDialog').mockResolvedValueOnce([vscode.Uri.file(source)]);
+            const result = await api.requestDocument(key, { reason: 'Read the memory map' });
+            expect(readFileSync(result.path!, 'utf8')).toBe('%PDF-user copy');
+            expect(result.requested).toBeUndefined();
+            expect(await api.getDocuments()).toEqual([
+                result,
+                expect.objectContaining({ arm: expect.objectContaining({ id: 'ihi0029' }) }),
+            ]);
+            expect(changed).toHaveBeenCalledWith({ documents: [expect.objectContaining({ parent, name: key.name })] });
+            expect((await api.requestDocument(key, { reason: 'Read again' })).path).toBe(result.path);
+            expect(window.showOpenDialog).toHaveBeenCalledTimes(1);
+            expect(browser).toHaveBeenCalledTimes(openPage ? 1 : 0);
+            subscription.dispose();
+        });
+
+        it('uses ADI for the active device only and switches documents with the device', async () => {
+            solutionManager.getRpcData.mockReturnValue({ device: { id: parent.device, ADI: 'ADIv6' } });
+            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0074', 'ihi0029', '100806']);
+            expect((await api.getDocuments({ device: 'OtherVendor::LPC4300' })).map(doc => doc.arm?.id)).toEqual(['ihi0029']);
+
+            const nextDevice = 'ARM::NextDevice';
+            jest.mocked(solutionManager.getCsolution().getDeviceNameWithVendor).mockReturnValue(nextDevice);
+            solutionManager.getRpcData.mockReturnValue({ device: { id: nextDevice, ADI: 'ADIv5' } });
+            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0031', 'ihi0029', 'ddi0314', 'ddi0480']);
+        });
+
+        it('keeps a dismissed request visible until it is cleared', async () => {
+            const doc = await api.addDocument(parent, 'https://example.com/login');
+            jest.spyOn(window, 'showInformationMessage').mockResolvedValueOnce(undefined);
+            await expect(api.requestDocument(doc, { reason: 'Sign in' })).rejects.toMatchObject({ error: { kind: 'cancelled' } });
+            expect((await api.getDocuments())[0].requested?.reason).toBe('Sign in');
+            await api.clearDocumentRequest(doc);
+            expect((await api.getDocuments())[0].requested).toBeUndefined();
+            solutionManager.loadState = { loaded: false };
+            expect(await api.getDocuments()).toEqual([]);
+            expect((await api.getDocuments(parent))[0].name).toBe(doc.name);
+        });
+    });
+
+    it('delegates task result lookup without wrapping the completion promise', () => {
+        const execution = { task: {} as import('vscode').Task, terminate: jest.fn() };
+        const result = Promise.resolve({ exitCode: 0, output: 'warning: example\r\n' });
+        pyocdTaskProvider.getPyocdTaskResult.mockReturnValue(result);
+        expect(api.getPyocdTaskResult(execution)).toBe(result);
+        expect(pyocdTaskProvider.getPyocdTaskResult).toHaveBeenCalledWith(execution);
+    });
 
     describe('convertSolution', () => {
         it.each([undefined, {}, { updateRte: true }, { updateRte: false }])('converts the loaded active target with options %j', async options => {
@@ -358,9 +438,27 @@ describe('CsolutionApiV3Impl', () => {
             expect(commandsProvider.executeCommand).toHaveBeenCalledTimes(2);
         });
 
+        it('persists the selection in the owning workspace folder of the active solution', async () => {
+            // vscode-uri normalizes the Windows drive letter, so derive the folder through it
+            const owningFolder = vscode.Uri.file(path.resolve('api-owning-folder')).fsPath;
+            const workspaceFolder = { uri: vscode.Uri.file(owningFolder), name: 'Owner', index: 0 };
+            jest.mocked(vscode.workspace.getWorkspaceFolder).mockReturnValue(workspaceFolder as never);
+            try {
+                solution.solutionPath = path.join(owningFolder, 'examples', 'App', 'App.csolution.yml');
+                solution.cmsisJsonFile = new CmsisSettingsJsonFile();
+                solution.cmsisJsonFile.solutionPath = solution.solutionPath;
+
+                await api.setActiveTarget('Board@Debug');
+
+                expect([...files.keys()]).toEqual([path.join(owningFolder, '.vscode', 'cmsis.json')]);
+            } finally {
+                jest.mocked(vscode.workspace.getWorkspaceFolder).mockReset();
+            }
+        });
+
         it('serializes overlapping selections across API instances through refresh', async () => {
             const otherApi = new CsolutionApiV3Impl(existingApi, dataManagerFactory(), solutionManager,
-                csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, clangdManager);
+                csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, pyocdTaskProvider, clangdManager, debugActions);
             commandsProvider.executeCommand.mockImplementation(async () => {
                 const refreshed = new CSolution();
                 refreshed.solutionPath = solution.solutionPath;
@@ -449,7 +547,7 @@ describe('CsolutionApiV3Impl', () => {
         const dataManager = dataManagerFactory();
         const packs = [{ id: 'ARM::CMSIS@6.0.0', version: '6.0.0', installed: true }];
         const query = jest.spyOn(dataManager, 'getPacks').mockResolvedValue({ packs });
-        const catalogApi = new CsolutionApiV3Impl(existingApi, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, clangdManager);
+        const catalogApi = new CsolutionApiV3Impl(existingApi, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, pyocdTaskProvider, clangdManager, debugActions);
         await expect(catalogApi.getPacks()).resolves.toEqual({ packs });
         await expect(catalogApi.getPacks({ scope: 'installed' })).resolves.toEqual({ packs });
         expect(query).toHaveBeenNthCalledWith(1, undefined);
@@ -621,7 +719,7 @@ describe('CsolutionApiV3Impl', () => {
         ];
         const dataManager = dataManagerFactory();
         const query = jest.spyOn(dataManager, 'getPacks').mockResolvedValue({ packs });
-        const catalogApi = new CsolutionApiV3Impl(existingApi, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, clangdManager);
+        const catalogApi = new CsolutionApiV3Impl(existingApi, dataManager, solutionManager, csolutionService, toolsEnvironment, commandsProvider, solutionConverter, buildTaskProvider, pyocdTaskProvider, clangdManager, debugActions);
         for (const [text, expected] of [
             [undefined, packs], ['', packs], ['cMsIs', packs.slice(0, 2)],
             ['[uart]', [packs[1]]], ['.*', []], [' CMSIS ', []], ['no match', []],

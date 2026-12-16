@@ -42,5 +42,7 @@ export function vcpkgManagerFactory(): MockVcpkgManager {
     return {
         acquireDefaultToolsetMdk: jest.fn(() => Promise.resolve()),
         awaitActivation: jest.fn(() => Promise.resolve()),
-    };
+        results: undefined,
+        onDidChangeResults: jest.fn(() => ({ dispose: jest.fn() })),
+    } as unknown as MockVcpkgManager;
 }

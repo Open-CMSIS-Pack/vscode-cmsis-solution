@@ -19,6 +19,7 @@ import 'jest';
 import { CtAggregate, CtRoot, Result } from '../../../json-rpc/csolution-rpc-client';
 import { flatTree } from './component-tree';
 import { mapTree } from './component-tools';
+import { getRowValidationSeverity } from './validation-severity';
 
 describe('component-tools', () => {
     describe('mapTree / variantComponents', () => {
@@ -66,6 +67,68 @@ describe('component-tools', () => {
 
             // When parseComponentId fails (e.g. aggregate ids), we fall back to the aggregate name.
             expect(placeholder?.parsed.class).toBe('UnknownAggregateName');
+        });
+
+        it.each([undefined, '1.8.0'])('keeps an unresolved component visible with activeVersion %s', (activeVersion) => {
+            const aggregate: CtAggregate = {
+                id: 'ARM::CMSIS:DSP',
+                name: 'DSP',
+                result: 'MISSING',
+                selectedCount: 1,
+                activeVersion,
+                variants: [{ name: '', components: [] }],
+            };
+            const validation: Result = {
+                id: activeVersion ? `${aggregate.id}@${activeVersion}` : aggregate.id,
+                result: 'MISSING',
+            };
+            const root: CtRoot = {
+                success: true,
+                classes: [{
+                    name: 'CMSIS',
+                    activeBundle: '',
+                    bundles: [{ name: '', aggregates: [aggregate] }],
+                }],
+            };
+
+            const rows = flatTree(mapTree(root, [validation])).filter(row => row.aggregate.id === aggregate.id);
+
+            expect(rows.map(row => row.key)).toEqual([aggregate.id]);
+            expect(rows[0].parsed.version).toBe(activeVersion);
+            expect(rows[0].validation).toBe(validation);
+            expect(getRowValidationSeverity(rows[0])).toBe('error');
+            expect(aggregate.variants[0].components).toEqual([]);
+        });
+
+        it('shows the newest available version while retaining the missing requested version error', () => {
+            const id = 'ARM::CMSIS:CORE';
+            const aggregate: CtAggregate = {
+                id,
+                name: 'CORE',
+                activeVersion: '99.0.0',
+                result: 'MISSING',
+                selectedCount: 1,
+                variants: [{
+                    name: '',
+                    components: [
+                        { id: `${id}@6.4.0`, pack: 'ARM::CMSIS@6.4.0' },
+                        { id: `${id}@6.2.0`, pack: 'ARM::CMSIS@6.2.0' },
+                    ],
+                }],
+            };
+            const validation: Result = { id, result: 'MISSING' };
+            const root: CtRoot = {
+                success: true,
+                classes: [{ name: 'CMSIS', activeBundle: '', bundles: [{ name: '', aggregates: [aggregate] }] }],
+            };
+
+            const rows = mapTree(root, [validation])[0].children!;
+
+            expect(rows.map(row => row.data.id)).toEqual([`${id}@6.4.0`]);
+            expect(rows[0].parsed.version).toBe('6.4.0');
+            expect(rows[0].aggregate.activeVersion).toBe('99.0.0');
+            expect(rows[0].validation).toBe(validation);
+            expect(getRowValidationSeverity(rows[0])).toBe('error');
         });
 
         it('adds a derived CONFLICT_ONCE validation when an aggregate-level validation exists', () => {
@@ -130,7 +193,10 @@ describe('component-tools', () => {
                 activeVersion: '1.0.0',
                 variants: [{
                     name: 'default',
-                    components: [{ id: 'Vendor::Class:Group:SubB@1.0.0', pack: '' }],
+                    components: [
+                        { id: 'Vendor::Class:Group:SubB@2.0.0', pack: '' },
+                        { id: 'Vendor::Class:Group:SubB@1.0.0', pack: '' },
+                    ],
                 }],
             };
             const validation: Result = {
@@ -153,10 +219,11 @@ describe('component-tools', () => {
 
             const rows = flatTree(mapTree(root, [validation]));
             const rowA = rows.find(row => row.aggregate.id === aggregateA.id);
-            const rowB = rows.find(row => row.aggregate.id === aggregateB.id);
+            const rowsB = rows.filter(row => row.aggregate.id === aggregateB.id);
 
             expect(rowA?.validation).toBeUndefined();
-            expect(rowB?.validation).toBe(validation);
+            expect(rowsB.map(row => row.data.id)).toEqual(['Vendor::Class:Group:SubB@1.0.0']);
+            expect(rowsB[0].validation).toBe(validation);
         });
 
         it('distinguishes validations by bundle within the same class and group', () => {
