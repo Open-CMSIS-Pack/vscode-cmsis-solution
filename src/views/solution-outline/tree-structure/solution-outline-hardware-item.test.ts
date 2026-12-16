@@ -19,6 +19,8 @@ import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import { JsonFile } from '@open-cmsis-pack/cmsis-common/json-file';
 import { parseYamlToCTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item-yaml-parser';
 import { CSolution } from '../../../solutions/csolution';
+import { SolutionRpcData } from '../../../solutions/solution-rpc-data';
+import { csolutionServiceFactory } from '../../../json-rpc/csolution-rpc-client.factory';
 import { HardwareItemBuilder } from './solution-outline-hardware-item';
 import { TestDataHandler } from '../../../__test__/test-data';
 import path from 'node:path';
@@ -69,6 +71,28 @@ describe('HardwareItemBuilder', () => {
         build.setValue('device', 'Vendor::Other');
         const otherHardware = [...builder.createHardwareNodes(csolution, build).values()].find(item => item.getTag() === 'device')!;
         expect(otherHardware.getChildren().map(book => book.getAttribute('docName'))).toEqual(books.map(book => book.getAttribute('docName')));
+        manager.dispose();
+    });
+
+    it('shows manuals for each NPU reported on the device node', async () => {
+        const csolution = new CSolution();
+        await csolution.load(cSolFile);
+        const manager = new DocManager(path.resolve('src/doc-manager/arm-docs.json'));
+        await manager.initialize(testDataHandler.tmpFileName('.npu-docs'));
+        const rpcData = new SolutionRpcData(csolutionServiceFactory());
+        jest.spyOn(rpcData, 'device', 'get').mockReturnValue({
+            id: csolution.getDeviceNameWithVendor(),
+            npu: [{ n: 'Ethos-U55' }, { n: 'Ethos-U85', m: '256MACs' }],
+        });
+
+        const builder = new HardwareItemBuilder(csolution, rpcData, manager);
+        const hardware = [...builder.createHardwareNodes(csolution).values()].find(item => item.getTag() === 'device')!;
+        expect(hardware.getChildren().filter(book => book.getAttribute('docName')?.match(/\/(102420|102023|102685|102684)\//))
+            .map(book => book.getAttribute('label'))).toEqual([
+            'Arm Ethos-U55 NPU Technical Reference Manual',
+            'Arm Ethos-U85 NPU Technical Overview',
+            'Arm Ethos-U85 NPU Technical Reference Manual',
+        ]);
         manager.dispose();
     });
 

@@ -27,7 +27,10 @@ import { DocsYamlFile, getDocParentId, getWebLocationType, IDocRef } from './doc
 import { ArmDocs, armDocName, armDocRef, cbuildCore } from './arm-docs';
 import { DocDownload } from './doc-download';
 import type { CsolutionApiV3 } from '../../api/csolution';
+import type { Device } from '../json-rpc/csolution-rpc-client';
 import { documentKey, documentInfo, DocumentFailure } from './document-info';
+
+type DeviceDocumentInfo = Pick<Device, 'ADI' | 'npu'>;
 
 export type DocumentConfirmation = (existingPaths: readonly string[]) => Promise<boolean>;
 const MISSING_LOCAL_DOCUMENT = 'File not exists';
@@ -38,9 +41,9 @@ export interface DocManager {
     dispose(): void;
     initialize(docsDirectory: string): Promise<ETextFileResult>;
     addBooks(cbuild: CTreeItem): Promise<void>;
-    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string, cores?: readonly string[]): readonly IDocRef[];
-    getArmBooks(cbuild?: CTreeItem, adi?: string): readonly IDocRef[];
-    getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]>;
+    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, device?: DeviceDocumentInfo, cores?: readonly string[]): readonly IDocRef[];
+    getArmBooks(cbuild?: CTreeItem, device?: DeviceDocumentInfo): readonly IDocRef[];
+    getDocuments(target: CsolutionApiV3.DocumentTarget, device?: DeviceDocumentInfo): Promise<CsolutionApiV3.DocumentInfo[]>;
     refreshDocuments(changedPath?: string): Promise<void>;
     addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions, confirm?: DocumentConfirmation): Promise<IDocRef>;
     downloadDocument(key: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions, confirm?: DocumentConfirmation): Promise<IDocRef>;
@@ -150,14 +153,21 @@ class DocManagerImpl implements DocManager {
         }
     }
 
-    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, adi?: string, cores: readonly string[] = [cbuildCore(cbuild)]): readonly IDocRef[] {
+    getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, device?: DeviceDocumentInfo, cores: readonly string[] = [cbuildCore(cbuild)]): readonly IDocRef[] {
         const hardwareBooks = this.file.getDocs(parentId, parentTag);
-        const armBooks = parentTag === 'device' ? this.armBooksForCores(cores, this.armDocs.getCoreSightDocumentIds(adi)) : [];
+        const armBooks = parentTag === 'device' ? this.armBooksForCores(cores, this.getDeviceDocumentIds(parentId, device)) : [];
         return this.uniqueBooks([...hardwareBooks, ...armBooks]);
     }
 
-    getArmBooks(cbuild?: CTreeItem, adi?: string): readonly IDocRef[] {
-        return this.armBooksForCores([cbuildCore(cbuild)], this.armDocs.getCoreSightDocumentIds(adi));
+    getArmBooks(cbuild?: CTreeItem, device?: DeviceDocumentInfo): readonly IDocRef[] {
+        return this.armBooksForCores([cbuildCore(cbuild)], this.getDeviceDocumentIds(cbuild?.getValueAsString('device'), device));
+    }
+
+    private getDeviceDocumentIds(deviceId?: string, device?: DeviceDocumentInfo): string[] {
+        return [
+            ...this.armDocs.getCoreSightDocumentIds(device?.ADI),
+            ...this.armDocs.getNpuDocumentIds(deviceId, device?.npu?.map(({ n }) => n)),
+        ];
     }
 
     private armBooksForCores(cores: readonly string[], additionalIds: string[]): readonly IDocRef[] {
@@ -196,13 +206,13 @@ class DocManagerImpl implements DocManager {
         });
     }
 
-    async getDocuments(target: CsolutionApiV3.DocumentTarget, adi?: string): Promise<CsolutionApiV3.DocumentInfo[]> {
+    async getDocuments(target: CsolutionApiV3.DocumentTarget, device?: DeviceDocumentInfo): Promise<CsolutionApiV3.DocumentInfo[]> {
         await this.pendingUpdate;
         await this.loadDocuments();
         return this.uniqueBooks([
             ...this.file.getDocs(getDocParentId(target.device, 'device') ?? '', 'device'),
             ...this.file.getDocs(target.board ?? '', 'board'),
-            ...this.armBooksForCores(target.cores ?? [], target.device ? this.armDocs.getCoreSightDocumentIds(adi) : []),
+            ...this.armBooksForCores(target.cores ?? [], target.device ? this.getDeviceDocumentIds(target.device, device) : []),
         ]).map(documentInfo);
     }
 

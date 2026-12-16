@@ -125,6 +125,20 @@ describe('CsolutionApiV3Impl', () => {
             expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0031', 'ihi0029', 'ddi0314', 'ddi0480']);
         });
 
+        it('selects NPU documents for the requested device and updates them on a target switch', async () => {
+            solutionManager.getRpcData.mockReturnValue({
+                device: { id: parent.device, npu: [{ n: 'Ethos-U55', m: '128MACs' }, { n: 'Ethos-U55', m: '256MACs' }] },
+            });
+            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0029', '102420']);
+            expect((await api.getDocuments({ device: 'OtherVendor::LPC4300' })).map(doc => doc.arm?.id)).toEqual(['ihi0029']);
+            expect((await api.getDocuments({ device: 'ARM::SSE-315:M55_HE' })).map(doc => doc.arm?.id)).toEqual(['ihi0029', '102023']);
+
+            const nextDevice = 'ARM::SSE-315';
+            jest.mocked(solutionManager.getCsolution().getDeviceNameWithVendor).mockReturnValue(nextDevice);
+            solutionManager.getRpcData.mockReturnValue({ device: { id: nextDevice, npu: [{ n: 'Ethos-U85' }] } });
+            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0029', '102685', '102684']);
+        });
+
         it('keeps a dismissed request visible until it is cleared', async () => {
             const doc = await api.addDocument(parent, 'https://example.com/login');
             jest.spyOn(window, 'showInformationMessage').mockResolvedValueOnce(undefined);
