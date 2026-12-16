@@ -962,6 +962,7 @@
         "title": "Show Solution Outline"
       },
       {
+        "category": "CMSIS",
         "command": "cmsis-csolution.updateDebugTasks",
         "title": "Update Debug Tasks and Launch Configurations"
       },
