@@ -64,6 +64,7 @@ export const activeSolutionTrackerFactory = makeFactory<MockActiveSolutionTracke
     onActiveSolutionFilesChangedEmitter: () => createEventEmitter<string>(),
     onActiveSolutionFilesChanged: (r) => jest.fn(r.onActiveSolutionFilesChangedEmitter!.event),
     activeSolution: () => '',
+    initialDiscovery: () => Promise.resolve(),
     activate: () => jest.fn(),
     mockFireActiveSolutionFilesChanged: (r) => (changedPath: string) => r.onActiveSolutionFilesChangedEmitter?.fire(changedPath),
 });

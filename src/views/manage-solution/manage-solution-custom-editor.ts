@@ -25,10 +25,12 @@ import { CommandsProvider } from '../../vscode-api/commands-provider';
 import { ConfigurationProvider } from '../../vscode-api/configuration-provider';
 import { CsolutionService } from '../../json-rpc/csolution-rpc-client';
 import { SolutionData } from './view/state/manage-solution-state';
-import { COMMAND_OPEN_SOLUTION } from '../../solutions/active-solution-tracker';
+import { ActiveSolutionTracker } from '../../solutions/active-solution-tracker';
 import { IOpenFileExternal } from '../../open-file-external-if';
 import { FileOpenGroupOrchestrator, FileOpenGroupOrchestratorImpl } from '../file-open-group-orchestrator';
 import { pathsEqual } from '../../utils/path-utils';
+
+const inactiveSolutionMessage = 'Manage Solution is only available for the active solution. To switch solutions, use Open Solution in Workspace.';
 
 type EditEntry = {
     label: string;
@@ -118,6 +120,7 @@ export class ManageSolutionCustomEditorProvider implements vscode.CustomEditorPr
     constructor(
         private readonly context: vscode.ExtensionContext,
         private readonly solutionManager: SolutionManager,
+        private readonly activeSolutionTracker: ActiveSolutionTracker,
         private readonly commandsProvider: CommandsProvider,
         private readonly configurationProvider: ConfigurationProvider,
         private readonly csolutionService: CsolutionService,
@@ -183,8 +186,7 @@ export class ManageSolutionCustomEditorProvider implements vscode.CustomEditorPr
             return;
         }
 
-        // A solution change can close tabs that VS Code is still restoring.
-        // Let VS Code finish resolving this editor before waiting for that close.
+        // Let VS Code finish resolving the tab before startup discovery or a text fallback can change it.
         let disposed = false;
         const listener = webviewPanel.onDidDispose(() => { disposed = true; });
         void this.initializeEditor(document, webviewPanel, () => disposed || token.isCancellationRequested)
@@ -202,13 +204,21 @@ export class ManageSolutionCustomEditorProvider implements vscode.CustomEditorPr
         webviewPanel: vscode.WebviewPanel,
         isCancelled: () => boolean,
     ): Promise<void> {
-        const activated = await this.commandsProvider.executeCommand<boolean>(COMMAND_OPEN_SOLUTION, document.uri.fsPath);
-
+        await this.activeSolutionTracker.initialDiscovery;
         if (isCancelled()) {
             return;
         }
-        if (activated === false) {
-            webviewPanel.dispose();
+        if (!pathsEqual(document.uri.fsPath, this.activeSolutionTracker.activeSolution)) {
+            // Reopen Editor With and user editor associations can bypass the extension command.
+            await this.commandsProvider.executeCommand('vscode.openWith', document.uri, 'default', {
+                viewColumn: webviewPanel.viewColumn ?? vscode.ViewColumn.Active,
+                preserveFocus: !webviewPanel.active,
+                preview: false,
+            });
+            if (!isCancelled()) {
+                webviewPanel.dispose();
+            }
+            void vscode.window.showWarningMessage(inactiveSolutionMessage);
             return;
         }
         // Reuse a long-lived webview main and attach it to the current panel.
@@ -272,6 +282,7 @@ export class ManageSolutionCustomEditorProvider implements vscode.CustomEditorPr
 export function registerManageSolutionCommand(
     commandsProvider: CommandsProvider,
     solutionManager: SolutionManager,
+    activeSolutionTracker: ActiveSolutionTracker,
     configurationProvider: ConfigurationProvider,
     fileOpenGroupOrchestrator: FileOpenGroupOrchestrator = new FileOpenGroupOrchestratorImpl(),
 ) {
@@ -295,6 +306,7 @@ export function registerManageSolutionCommand(
     const closingTabs = new Set<vscode.Tab>();
     const hasSameUri = (left: vscode.Uri, right: vscode.Uri): boolean => left.toString() === right.toString();
     const isCsolutionUri = (uri: vscode.Uri): boolean => /\.csolution\.ya?ml$/.test(uri.fsPath);
+    const canOpenUi = (uri: vscode.Uri): boolean => pathsEqual(uri.fsPath, activeSolutionTracker.activeSolution);
 
     const getSolutionEditor = (input: unknown): SolutionEditor | undefined => {
         if (input instanceof vscode.TabInputText && isCsolutionUri(input.uri)) {
@@ -379,7 +391,8 @@ export function registerManageSolutionCommand(
         switchState.preferredTab = preferredTab;
         return enqueueEditorSwitch(editor.uri, async () => {
             // Native replacement can finish, or a newer switch can arrive, while this is queued.
-            if (switchState.switches > 0 || switchState.preferredTab !== preferredTab || !getTabs().includes(preferredTab)) {
+            if (switchState.switches > 0 || switchState.preferredTab !== preferredTab || !getTabs().includes(preferredTab)
+                || (editor.mode === 'ui' && !canOpenUi(editor.uri))) {
                 return;
             }
             await closeOtherEditorModes(editor.uri, editor.mode);
@@ -422,12 +435,20 @@ export function registerManageSolutionCommand(
             void vscode.window.showWarningMessage('No active solution. Open a .csolution.yml first.');
             return;
         }
+        if (desiredMode === 'ui' && !canOpenUi(solutionUri)) {
+            void vscode.window.showWarningMessage(inactiveSolutionMessage);
+            return;
+        }
 
         const switchState = getEditorSwitchState(solutionUri);
         // Set before queueing so tab events cannot compete with an explicit switch.
         switchState.switches++;
         await enqueueEditorSwitch(solutionUri, async () => {
             try {
+                if (desiredMode === 'ui' && !canOpenUi(solutionUri)) {
+                    void vscode.window.showWarningMessage(inactiveSolutionMessage);
+                    return;
+                }
                 const solutionTabs = getTabs().filter(tab => {
                     const editor = getSolutionEditor(tab.input);
                     return editor && hasSameUri(editor.uri, solutionUri);
