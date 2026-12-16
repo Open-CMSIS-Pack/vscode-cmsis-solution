@@ -139,6 +139,20 @@ proposed changes or `change` for implementation.
 
 ## Development Guidelines
 
+### Command declarations
+
+Give every command in `contributes.commands` in [package.json](package.json) the
+`"category": "CMSIS"` property, including commands used only by menus or code.
+VS Code adds the category to the Command Palette label, so omit the prefix from the title.
+
+- Commands appear in the Command Palette by default. Omit `menus.commandPalette` entries
+  that have no `when` condition.
+- Use `"when": "false"` in `menus.commandPalette` for commands that only return a value
+  or require an argument the palette cannot supply. For example, **Remove** needs an
+  outline item, but **Add Document** can use the active target without a selection.
+- Use a menu's `when` clause to control visibility in that menu only. Use command
+  `enablement` when a condition should apply across all UI locations.
+
 ### Text Formatting
 
 Repository-owned UTF-8 text files use LF line endings and exactly one final newline,
