@@ -16,7 +16,7 @@ Generated for release: 1.74.0
 |eta|4.6.0|https://github.com/eta-dev/eta|https://github.com/eta-dev/eta/blob/main/LICENSE|
 |fetch-blob|4.0.0|https://github.com/node-fetch/fetch-blob|https://github.com/node-fetch/fetch-blob/blob/main/LICENSE|
 |formdata-polyfill|4.0.10|https://github.com/jimmywarting/FormData|https://github.com/jimmywarting/FormData/blob/master/LICENSE|
-|glob|14.0.2|https://github.com/isaacs/node-glob|https://github.com/isaacs/node-glob/blob/main/LICENSE.md|
+|glob|14.0.6|https://github.com/isaacs/node-glob|https://github.com/isaacs/node-glob/blob/main/LICENSE.md|
 |graphql-request|7.4.0|https://github.com/jasonkuhrt/graphql-request|https://github.com/jasonkuhrt/graphql-request/blob/main/LICENSE|
 |graphql-tag|2.12.7|https://github.com/apollographql/graphql-tag|https://github.com/apollographql/graphql-tag/blob/main/LICENSE|
 |jsonc-parser|3.3.1|https://github.com/microsoft/node-jsonc-parser|https://github.com/microsoft/node-jsonc-parser/blob/main/LICENSE.md|
@@ -29,11 +29,11 @@ Generated for release: 1.74.0
 |react-dom|18.3.1|https://github.com/facebook/react|https://github.com/facebook/react/blob/main/LICENSE|
 |react-window|1.8.11|https://github.com/bvaughn/react-window|https://github.com/bvaughn/react-window/blob/master/LICENSE.md|
 |sax-ts|1.2.13|https://github.com/Maxim-Mazurok/sax-ts|https://github.com/Maxim-Mazurok/sax-ts/blob/master/LICENSE.md|
-|semver|7.8.5|https://github.com/npm/node-semver|https://github.com/npm/node-semver/blob/main/LICENSE|
+|semver|7.8.6|https://github.com/npm/node-semver|https://github.com/npm/node-semver/blob/main/LICENSE|
 |tcp-port-used|1.0.2|https://github.com/stdarg/tcp-port-used|https://raw.githubusercontent.com/stdarg/tcp-port-used/refs/heads/master/LICENSE|
 |tmp|0.2.7|https://github.com/raszi/node-tmp|https://github.com/raszi/node-tmp/blob/master/LICENSE|
 |vscode-jsonrpc|8.2.1|https://github.com/Microsoft/vscode-languageserver-node|https://github.com/Microsoft/vscode-languageserver-node/blob/main/License.txt|
-|vscode-messenger|0.6.0|https://github.com/TypeFox/vscode-messenger|https://github.com/TypeFox/vscode-messenger/blob/main/LICENSE|
+|vscode-messenger|0.7.0|https://github.com/TypeFox/vscode-messenger|https://github.com/TypeFox/vscode-messenger/blob/main/LICENSE|
 |vscode-messenger-common|0.6.0|https://github.com/TypeFox/vscode-messenger|https://github.com/TypeFox/vscode-messenger/blob/main/LICENSE|
 |vscode-messenger-webview|0.6.0|https://github.com/TypeFox/vscode-messenger|https://github.com/TypeFox/vscode-messenger/blob/main/LICENSE|
 |which|7.0.0|https://github.com/npm/node-which|https://github.com/npm/node-which/blob/main/LICENSE|
