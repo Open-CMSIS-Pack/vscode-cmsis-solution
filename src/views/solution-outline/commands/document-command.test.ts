@@ -286,7 +286,7 @@ describe('DocumentCommand', () => {
         }
     });
 
-    it.each([true, false])('uses explicit target board preference from the palette: %s', async useBoard => {
+    it.each([true, false])('uses the active target when called without a node (board specified: %s)', async useBoard => {
         solution.getBoardName.mockReturnValue('Vendor::ResolvedBoard:RevA');
         solution.getDeviceNameWithVendor.mockReturnValue('Vendor::ResolvedDevice:cm33');
         if (!useBoard) {
@@ -443,7 +443,7 @@ describe('DocumentCommand', () => {
         expect(window.showOpenDialog).not.toHaveBeenCalled();
     });
 
-    it('uses the current palette target after browsing', async () => {
+    it('uses the current active target after browsing when called without a node', async () => {
         window.showOpenDialog.mockImplementationOnce(async () => {
             target.board = undefined;
             return [vscode.Uri.file(localPath)];

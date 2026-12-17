@@ -33,6 +33,7 @@ Arm CMSIS Solution works as a standalone tool and can also interact with other V
 - [clangd](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.vscode-clangd): Adds smart features to the VS Code editor, including code completion, compile errors, and go-to-definition.
 
 ## Feature overview
+
 ![CMSIS Solution Quick Tutorial](https://mdk-packs.github.io/vscode-cmsis-solution-docs/videos/MDK6_Productivity.gif)
 For detailed information, refer to [User Interface](https://mdk-packs.github.io/vscode-cmsis-solution-docs/userinterface.html) in the CMSIS Solution documentation.
 
@@ -58,7 +59,10 @@ Catalog entries persist `id`, `version`, `format`, and `metadataUrl`; these fiel
 are optional for other documents. Documents open using their recorded local path
 when set, or their URL otherwise. Documents are not downloaded automatically.
 
-**Add Document** copies a selected local file into the managed document directory.
+To add a document to a board or device, right-click its node in the **CMSIS** view
+and select **Add Document**. The extension copies the selected Markdown or PDF file
+into the managed document directory.
+
 For eligible web documents, **Import** copies a local file while preserving the
 document's URL and metadata; **Download Document** retrieves the file from the web.
 Import is available for both downloadable files and HTML links; Download Document

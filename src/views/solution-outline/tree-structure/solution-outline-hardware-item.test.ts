@@ -262,13 +262,17 @@ describe('HardwareItemBuilder', () => {
         ]);
     });
 
-    it('contributes document actions for the appropriate row or context menu', async () => {
+    it('keeps document actions out of the Command Palette and on the appropriate outline items', async () => {
         const manifest = new JsonFile(path.resolve('package.json'));
         expect(await manifest.load()).toBe(ETextFileResult.Success);
+        expect(manifest.errors).toEqual([]);
         const { commands, menus } = (manifest.content as {
             contributes: {
                 commands: { command: string; icon?: string; title: string }[];
-                menus: { 'view/item/context': { command: string; when: string; group: string }[] };
+                menus: {
+                    commandPalette: { command: string; when?: string }[];
+                    'view/item/context': { command: string; when: string; group: string }[];
+                };
             };
         }).contributes;
         const actions = [
@@ -281,6 +285,7 @@ describe('HardwareItemBuilder', () => {
         ];
         for (const { command: id, entries } of actions) {
             const command = `cmsis-csolution.${id}`;
+            expect(menus.commandPalette.filter(menu => menu.command === command)).toEqual([{ command, when: 'false' }]);
             expect(menus['view/item/context'].filter(menu => menu.command === command)).toEqual(
                 entries.map(([group, feature]) => ({
                     command, group, when: `view == cmsis-csolution.outline && viewItem =~ /(^|;)${feature}(;|$)/`,
