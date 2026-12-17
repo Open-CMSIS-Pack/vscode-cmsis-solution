@@ -134,7 +134,7 @@
     },
     {
         "name": "vscode-messenger",
-        "version": "0.6.0",
+        "version": "0.7.0",
         "spdx": "MIT",
         "url": "https://github.com/TypeFox/vscode-messenger",
         "license": "https://github.com/TypeFox/vscode-messenger/blob/main/LICENSE"
