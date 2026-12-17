@@ -127,7 +127,7 @@
     },
     {
         "name": "semver",
-        "version": "7.8.5",
+        "version": "7.8.6",
         "spdx": "ISC",
         "url": "https://github.com/npm/node-semver",
         "license": "https://github.com/npm/node-semver/blob/main/LICENSE"
@@ -239,7 +239,7 @@
     },
     {
         "name": "glob",
-        "version": "14.0.2",
+        "version": "14.0.6",
         "spdx": "BlueOak-1.0.0",
         "url": "https://github.com/isaacs/node-glob",
         "license": "https://github.com/isaacs/node-glob/blob/main/LICENSE.md"
