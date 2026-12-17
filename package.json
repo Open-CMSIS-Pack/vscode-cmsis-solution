@@ -40,7 +40,7 @@
   "csolution": {
     "uv2csolutionVersion": "1.6.0",
     "toolboxVersion": "nightly",
-    "rpcVersion": "0.0.13"
+    "rpcVersion": "0.0.14"
   },
   "scripts": {
     "preprepare": "npm run download:rpc-interface",
@@ -696,6 +696,7 @@
         "title": "What's New"
       },
       {
+        "category": "CMSIS",
         "command": "cmsis-csolution.openHelp",
         "title": "Help",
         "shortTitle": "Help"
@@ -943,6 +944,7 @@
         "title": "Path to output directory of active clangd information"
       },
       {
+        "category": "CMSIS",
         "command": "cmsis-csolution.list.find",
         "title": "Find a File in Solution"
       },
@@ -954,10 +956,12 @@
         "enablement": "cmsis-csolution.activeSolutionState == active"
       },
       {
+        "category": "CMSIS",
         "command": "cmsis-csolution.edit",
         "title": "Go to Definition"
       },
       {
+        "category": "CMSIS",
         "command": "cmsis-csolution.showSolutionOutline",
         "title": "Show Solution Outline"
       },
@@ -967,6 +971,7 @@
         "title": "Update Debug Tasks and Launch Configurations"
       },
       {
+        "category": "CMSIS",
         "command": "cmsis-csolution.getActiveTargetSet",
         "title": "Get Name of Active Run and Debug Configuration (Format: target-type@set)"
       }
@@ -978,51 +983,12 @@
           "when": "false"
         },
         {
-          "command": "cmsis-csolution.refresh"
-        },
-        {
           "command": "cmsis-csolution.refreshSolution",
           "when": "false"
         },
         {
           "command": "cmsis-csolution.refreshDirty",
           "when": "false"
-        },
-        {
-          "command": "cmsis-csolution.build"
-        },
-        {
-          "command": "cmsis-csolution.rebuild"
-        },
-        {
-          "command": "cmsis-csolution.cmsisLoad"
-        },
-        {
-          "command": "cmsis-csolution.cmsisErase"
-        },
-        {
-          "command": "cmsis-csolution.cmsisRun"
-        },
-        {
-          "command": "cmsis-csolution.cmsisTargetInfo"
-        },
-        {
-          "command": "cmsis-csolution.clean"
-        },
-        {
-          "command": "cmsis-csolution.cmsisLoadAndRun"
-        },
-        {
-          "command": "cmsis-csolution.cmsisLoadAndDebug"
-        },
-        {
-          "command": "cmsis-csolution.cmsisAttachDebugger"
-        },
-        {
-          "command": "cmsis-csolution.cmsisDetachDebugger"
-        },
-        {
-          "command": "cmsis-csolution.openSolution"
         },
         {
           "command": "cmsis-csolution.activateSolution",
@@ -1037,7 +1003,39 @@
           "when": "false"
         },
         {
+          "command": "cmsis-csolution.getBoardName",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.getPackRootPath",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.getActiveTargetSet",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.getSolutionFile",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.getSolutionName",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.getSolutionDir",
+          "when": "false"
+        },
+        {
           "command": "cmsis-csolution.getSolutionPath",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.getBinaryFile",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.getBinaryFiles",
           "when": "false"
         },
         {
@@ -1081,7 +1079,8 @@
           "when": "false"
         },
         {
-          "command": "cmsis-csolution.addDocument"
+          "command": "cmsis-csolution.addDocument",
+          "when": "false"
         },
         {
           "command": "cmsis-csolution.downloadDocument",
@@ -1108,27 +1107,12 @@
           "when": "false"
         },
         {
-          "command": "cmsis-csolution.createSolution"
-        },
-        {
-          "command": "cmsis-csolution.openHelp"
-        },
-        {
-          "command": "cmsis-csolution.manageComponentsPacks"
-        },
-        {
-          "command": "cmsis-csolution.manageSolution"
-        },
-        {
           "command": "cmsis-csolution.openManageSolutionUiEditor",
-          "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId != 'cmsis.manageSolution'"
+          "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId != 'cmsis.manageSolution' && resourcePath in cmsis-csolution.activeSolution"
         },
         {
           "command": "cmsis-csolution.openManageSolutionTextEditor",
           "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId == 'cmsis.manageSolution'"
-        },
-        {
-          "command": "cmsis-csolution.configureSolution"
         },
         {
           "command": "cmsis-csolution.getTargetPack",
@@ -1136,6 +1120,14 @@
         },
         {
           "command": "cmsis-csolution.addToGroup",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.remove",
+          "when": "false"
+        },
+        {
+          "command": "cmsis-csolution.mergeFile",
           "when": "false"
         },
         {
@@ -1543,7 +1535,7 @@
         {
           "command": "cmsis-csolution.openManageSolutionUiEditor",
           "group": "navigation@1",
-          "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId != 'cmsis.manageSolution'"
+          "when": "resourceFilename =~ /\\.csolution\\.yml$/ && activeCustomEditorId != 'cmsis.manageSolution' && resourcePath in cmsis-csolution.activeSolution"
         },
         {
           "command": "cmsis-csolution.openManageSolutionTextEditor",

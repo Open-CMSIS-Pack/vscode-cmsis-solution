@@ -72,6 +72,9 @@ export interface ActiveSolutionTracker {
      */
     activeSolution: string | undefined;
 
+    /** Completes when startup discovery has selected the initial active solution, if any. */
+    readonly initialDiscovery: Promise<void>;
+
     activate(context: vscode.ExtensionContext): Promise<void>;
 }
 
@@ -97,6 +100,11 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
     private _solutions: string[] = [];
     private workspaceState: vscode.Memento | undefined;
     private solutionChangePending = false;
+    private _initialDiscovery = Promise.resolve();
+
+    public get initialDiscovery(): Promise<void> {
+        return this._initialDiscovery;
+    }
 
     public constructor(
         protected readonly commandsProvider: CommandsProvider,
@@ -147,9 +155,11 @@ export class ActiveSolutionTrackerImpl implements ActiveSolutionTracker {
         this.configurationProvider.onChangeConfiguration(this.debouncedRefresh.bind(this), manifest.CONFIG_EXCLUDE);
 
         // Discover the active solution as soon as all extension listeners are registered.
-        void context.extension.activate().then(() => {
+        this._initialDiscovery = Promise.resolve(context.extension.activate()).then(() => {
             this.debouncedRefresh.cancel();
             return this.refresh();
+        }).catch(error => {
+            console.error('Failed to discover the initial CMSIS solution:', error);
         });
     }
 

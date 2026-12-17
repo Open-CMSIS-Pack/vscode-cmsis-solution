@@ -18,6 +18,7 @@ import * as path from 'node:path';
 import { JsonFile } from '@open-cmsis-pack/cmsis-common/json-file';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
+import { splitVendorNameId } from '../data-manager/pack-data';
 
 export interface ArmDoc {
     docId: string;
@@ -36,7 +37,7 @@ interface ArmCatalog {
     docs: ArmDoc[];
     kindOrder: Record<string, number>;
     coreArch: Record<string, string>;
-    knownNpus: { pattern: string; npu: string }[];
+    knownNpus?: { pattern: string; npu: string }[];
 }
 
 export function normalizeCore(core: string): string {
@@ -98,6 +99,23 @@ export class ArmDocs {
 
     getCoreSightDocumentIds(adi?: string): string[] {
         return this.all().filter(doc => doc.all || (doc.adi && doc.adi === adi)).map(doc => doc.docId);
+    }
+
+    getNpuDocumentIds(deviceId?: string, npuNames: readonly string[] = []): string[] {
+        const models = new Set(npuNames.map(name => name.trim().toLowerCase()).filter(Boolean));
+        if (models.size === 0) {
+            const deviceName = splitVendorNameId(deviceId)?.name.trim();
+            if (deviceName) {
+                for (const { pattern, npu } of this.catalog?.knownNpus ?? []) {
+                    if (new RegExp(pattern, 'i').test(deviceName)) {
+                        models.add(npu.trim().toLowerCase());
+                    }
+                }
+            }
+        }
+        return this.all()
+            .filter(doc => doc.npus?.some(name => models.has(name.trim().toLowerCase())))
+            .map(doc => doc.docId);
     }
 
     metadataUrl(name: string): string | undefined {

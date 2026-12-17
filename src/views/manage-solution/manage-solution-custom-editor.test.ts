@@ -27,8 +27,9 @@ import { OpenCommand } from '../solution-outline/commands/open-command';
 import { openFileExternalFactory } from '../../open-file-external.factories';
 import { extensionContextFactory } from '../../vscode-api/extension-context.factories';
 import { manageSolutionWebviewMainFactory } from './manage-solution-webview-main.factories';
+import { ManageSolutionWebviewMain } from './manage-solution-webview-main';
 import { csolutionServiceFactory } from '../../json-rpc/csolution-rpc-client.factory';
-import { COMMAND_OPEN_SOLUTION } from '../../solutions/active-solution-tracker';
+import { activeSolutionTrackerFactory } from '../../solutions/active-solution-tracker.factories';
 
 type MockTabGroup = { tabs: vscode.Tab[]; viewColumn?: vscode.ViewColumn };
 
@@ -40,14 +41,25 @@ type MockTabGroups = {
 };
 
 describe('ManageSolutionCustomEditorProvider', () => {
-    it('finishes resolving a restored tab while solution change confirmation is pending', async () => {
-        let finishConfirmation!: (accepted: boolean) => void;
-        const confirmation = new Promise<boolean>(resolve => { finishConfirmation = resolve; });
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each([true, false])('resolves a restored tab while discovery is pending, then checks whether it is active: %s', async isActive => {
+        let finishDiscovery!: () => void;
+        const activeSolutionTracker = activeSolutionTrackerFactory({
+            activeSolution: undefined,
+            initialDiscovery: new Promise<void>(resolve => { finishDiscovery = resolve; }),
+        });
         const commandsProvider = commandsProviderFactory();
-        commandsProvider.executeCommand.mockReturnValue(confirmation);
+        const extensionUri = vscode.Uri.file('/extension');
+        const context = { ...extensionContextFactory(), extensionUri, extensionPath: extensionUri.fsPath };
+        const viewColumn = 2 as vscode.ViewColumn;
+        const attachToPanel = jest.spyOn(ManageSolutionWebviewMain.prototype, 'attachToPanel').mockImplementation(() => {});
+        jest.spyOn(ManageSolutionWebviewMain.prototype, 'activate').mockResolvedValue(undefined);
+        jest.spyOn(ManageSolutionWebviewMain.prototype, 'sendContextData').mockResolvedValue(undefined);
         const provider = new ManageSolutionCustomEditorProvider(
-            extensionContextFactory() as unknown as vscode.ExtensionContext,
+            context as unknown as vscode.ExtensionContext,
             solutionManagerFactory(),
+            activeSolutionTracker,
             commandsProvider,
             configurationProviderFactory(),
             csolutionServiceFactory(),
@@ -61,6 +73,9 @@ describe('ManageSolutionCustomEditorProvider', () => {
         const panel = {
             dispose: panelDisposed,
             onDidDispose: jest.fn().mockReturnValue({ dispose: disposeListener }),
+            active: true,
+            viewColumn,
+            webview: {},
         } as unknown as vscode.WebviewPanel;
 
         const resolution = provider.resolveCustomEditor(document, panel, token);
@@ -68,13 +83,24 @@ describe('ManageSolutionCustomEditorProvider', () => {
             resolution.then(() => true),
             new Promise<boolean>(resolve => setImmediate(() => resolve(false))),
         ]);
-        expect(commandsProvider.executeCommand).toHaveBeenCalledWith(COMMAND_OPEN_SOLUTION, uri.fsPath);
         expect(resolved).toBe(true);
+        expect(attachToPanel).not.toHaveBeenCalled();
         expect(panelDisposed).not.toHaveBeenCalled();
 
-        finishConfirmation(false);
+        activeSolutionTracker.activeSolution = isActive ? uri.fsPath : '/workspace/other.csolution.yml';
+        finishDiscovery();
         await new Promise<void>(resolve => setImmediate(resolve));
-        expect(panelDisposed).toHaveBeenCalledTimes(1);
+        if (isActive) {
+            expect(attachToPanel).toHaveBeenCalledWith(panel, uri);
+            expect(commandsProvider.executeCommand).not.toHaveBeenCalled();
+            expect(panelDisposed).not.toHaveBeenCalled();
+        } else {
+            expect(attachToPanel).not.toHaveBeenCalled();
+            expect(commandsProvider.executeCommand.mock.calls).toEqual([
+                ['vscode.openWith', uri, 'default', { viewColumn, preserveFocus: false, preview: false }],
+            ]);
+            expect(panelDisposed).toHaveBeenCalledTimes(1);
+        }
         expect(disposeListener).toHaveBeenCalledTimes(1);
     });
 });
@@ -90,6 +116,7 @@ describe('registerManageSolutionCommand', () => {
     let onDidChangeTabsHandler: ((event: vscode.TabChangeEvent) => void) | undefined;
     let commandsProvider: ReturnType<typeof commandsProviderFactory>;
     let solutionManager: ReturnType<typeof solutionManagerFactory>;
+    let activeSolutionTracker: ReturnType<typeof activeSolutionTrackerFactory>;
     let configurationProvider: ReturnType<typeof configurationProviderFactory>;
     const originalTabGroups = vscode.window.tabGroups;
     const originalActiveTextEditor = Object.getOwnPropertyDescriptor(vscode.window, 'activeTextEditor');
@@ -121,7 +148,7 @@ describe('registerManageSolutionCommand', () => {
     // Advance to the next event-loop turn, after queued editor switches and their events settle.
     const settleTabEvents = () => new Promise<void>(resolve => setImmediate(resolve));
 
-    const register = () => registerManageSolutionCommand(commandsProvider, solutionManager, configurationProvider);
+    const register = () => registerManageSolutionCommand(commandsProvider, solutionManager, activeSolutionTracker, configurationProvider);
 
     beforeEach(() => {
         onDidChangeTabsHandler = undefined;
@@ -139,6 +166,7 @@ describe('registerManageSolutionCommand', () => {
 
         (vscode.window as unknown as { tabGroups: MockTabGroups }).tabGroups = tabGroups;
         commandsProvider = commandsProviderFactory();
+        activeSolutionTracker = activeSolutionTrackerFactory({ activeSolution: solutionUri.fsPath });
         solutionManager = solutionManagerFactory({
             loadState: activeSolutionLoadStateFactory({ solutionPath: solutionUri.fsPath }),
         });
@@ -199,7 +227,7 @@ describe('registerManageSolutionCommand', () => {
                 }
                 return undefined;
             });
-            registerManageSolutionCommand(commandsProvider, solutionManager, configurationProvider, groupOrchestrator);
+            registerManageSolutionCommand(commandsProvider, solutionManager, activeSolutionTracker, configurationProvider, groupOrchestrator);
             await new OpenCommand(solutionManager, commandsProvider, openFileExternalFactory(), undefined, groupOrchestrator)
                 .activate(extensionContextFactory());
         });
@@ -516,6 +544,52 @@ describe('registerManageSolutionCommand', () => {
             expect(commandsProvider.executeCommand).toHaveBeenCalledTimes(1);
             expect(tabGroups.all[0].tabs).toEqual([original]);
         }
+    });
+
+    it.each([true, false])('does not open Manage Solution from an ineligible YAML tab (another solution active: %s)', async anotherSolutionActive => {
+        const inactiveUri = vscode.Uri.file('/workspace/folder/other.csolution.yml');
+        const inactiveText = makeTab('text', inactiveUri);
+        const activeUi = makeTab('ui');
+        tabGroups.all = [{ tabs: [activeUi, inactiveText] }];
+        if (!anotherSolutionActive) {
+            activeSolutionTracker.activeSolution = undefined;
+        }
+        register();
+
+        await commandsProvider.mockRunRegistered(commandOpenUiEditor, inactiveUri);
+
+        expect(commandsProvider.executeCommand).not.toHaveBeenCalled();
+        expect(tabGroups.close).not.toHaveBeenCalled();
+        expect(tabGroups.all[0].tabs).toEqual([activeUi, inactiveText]);
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('Open Solution in Workspace'));
+    });
+
+    it('does not close the inactive YAML tab while VS Code resolves a native Manage Solution request', async () => {
+        const inactiveUri = vscode.Uri.file('/workspace/folder/other.csolution.yml');
+        const inactiveText = makeTab('text', inactiveUri);
+        const activeUi = makeTab('ui');
+        tabGroups.all = [{ tabs: [activeUi, inactiveText] }];
+        register();
+
+        const rejectedUi = makeTab('ui', inactiveUri);
+        openTab(rejectedUi);
+        await settleTabEvents();
+
+        expect(tabGroups.close).not.toHaveBeenCalled();
+        expect(tabGroups.all[0].tabs).toEqual([activeUi, inactiveText, rejectedUi]);
+    });
+
+    it('leaves the YAML tab open if its solution becomes inactive before a queued UI switch starts', async () => {
+        const textTab = makeTab('text');
+        tabGroups.all = [{ tabs: [textTab] }];
+        register();
+
+        const switchToUi = commandsProvider.mockRunRegistered(commandOpenUiEditor, solutionUri);
+        activeSolutionTracker.activeSolution = vscode.Uri.file('/workspace/folder/other.csolution.yml').fsPath;
+        await switchToUi;
+
+        expect(tabGroups.close).not.toHaveBeenCalled();
+        expect(commandsProvider.executeCommand).not.toHaveBeenCalled();
     });
 
     it.each(['ui', 'text'] as const)('keeps the %s tab when switching from the toolbar', async mode => {
