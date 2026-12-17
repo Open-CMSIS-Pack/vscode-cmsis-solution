@@ -23,7 +23,7 @@ import { CSolution } from '../../../solutions/csolution';
 import { SolutionOutlineItemBuilder } from './solution-outline-item-builder';
 import { buildPackOverviewLink } from './pack-tooltip';
 import { IDocRef } from '../../../doc-manager/docs-yaml-file';
-import { deviceAdiFor } from '../../../solutions/solution-rpc-data';
+import { deviceInfoFor } from '../../../solutions/solution-rpc-data';
 
 export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
 
@@ -57,8 +57,8 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
 
         this.createDbgConfigNode(hardwareItem, isBoard, cbuild);
 
-        const adi = isBoard ? undefined : deviceAdiFor(this.rpcData?.device, hardwareName);
-        for (const doc of this.docManager?.getBooks(hardwareName, hardwareType, cbuild ?? csolution.getCbuildTop(), adi, cores) ?? []) {
+        const device = isBoard ? undefined : deviceInfoFor(this.rpcData?.device, hardwareName);
+        for (const doc of this.docManager?.getBooks(hardwareName, hardwareType, cbuild ?? csolution.getCbuildTop(), device, cores) ?? []) {
             this.createBookNode(hardwareItem, doc);
         }
         hardwareItem.getChildren().sort((a, b) =>

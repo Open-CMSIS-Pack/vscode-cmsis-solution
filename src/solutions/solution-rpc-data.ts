@@ -60,11 +60,11 @@ export interface SolutionRpcData {
     expandString(str: string, context: string): string
 }
 
-export function deviceAdiFor(device: Device | undefined, id: string | undefined): string | undefined {
+export function deviceInfoFor(device: Device | undefined, id: string | undefined): Device | undefined {
     const requested = splitDeviceId(id);
     const cached = splitDeviceId(device?.id);
     if (requested && cached && requested.name === cached.name && (!requested.vendor || requested.vendor === cached.vendor)) {
-        return device?.ADI;
+        return device;
     }
     return undefined;
 }

@@ -352,7 +352,8 @@ export class SolutionManagerImpl implements SolutionManager {
             // update RPC data if requested
             if (updateRpcData) {
                 await this.updateRpcData();
-                if (this.loadState === newState && this.rpcData.device?.ADI) {
+                const device = this.rpcData.device;
+                if (this.loadState === newState && (device?.ADI || device?.npu?.length)) {
                     this.setLoadState(newState, true);
                 }
             }

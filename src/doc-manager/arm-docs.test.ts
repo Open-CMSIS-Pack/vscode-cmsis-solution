@@ -41,6 +41,17 @@ describe('ArmDocs', () => {
         expect(docs.getCoreSightDocumentIds(adi)).toEqual(expected);
     });
 
+    it.each<[string, string[] | undefined, string[]]>([
+        ['ARM::SSE-315:M55_HE', undefined, ['102023']],
+        ['ARM::sse-314:M55_HE', [], ['102420']],
+        ['SSE-320', [' '], ['102685', '102684']],
+        ['SSE-315', [' ethos-u55 ', 'Ethos-U85', 'ETHOS-U55'], ['102420', '102685', '102684']],
+        ['SSE-315', ['Unknown NPU'], []],
+        ['SSE-3150', undefined, []],
+    ])('selects applicable NPU manuals for %s with reported names %j', (device, npus, expected) => {
+        expect(docs.getNpuDocumentIds(device, npus)).toEqual(expected);
+    });
+
     const name = armDocName({ docId: 'ddi0439', version: 'b', title: 'M4', kind: 'trm' });
 
     it('supplies metadata endpoints without downloading', () => {

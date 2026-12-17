@@ -37,7 +37,7 @@ import type { ClangdManager } from '../solutions/clangd-manager';
 import type { CmsisCommands } from '../tasks/commands/cmsis-commands';
 import { documentInfo, DocumentFailure } from '../doc-manager/document-info';
 import { cbuildCore } from '../doc-manager/arm-docs';
-import { deviceAdiFor } from '../solutions/solution-rpc-data';
+import { deviceInfoFor } from '../solutions/solution-rpc-data';
 import { pickDocument } from '../views/solution-outline/commands/document-command';
 
 export class CsolutionApiV3Impl implements CsolutionApiV3 {
@@ -73,8 +73,8 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
                 cores: Array.from(solution.cbuildYmlRoot.values(), build => cbuildCore(build.getChildItem())),
             };
         }
-        const adi = deviceAdiFor(this.solutionManager.getRpcData()?.device, target.device);
-        return this.solutionManager.getDocManager().getDocuments(target, adi);
+        const device = deviceInfoFor(this.solutionManager.getRpcData()?.device, target.device);
+        return this.solutionManager.getDocManager().getDocuments(target, device);
     }
 
     public async addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions) {
