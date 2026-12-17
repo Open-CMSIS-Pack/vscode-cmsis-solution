@@ -63,17 +63,26 @@ To add a document to a board or device, right-click its node in the **CMSIS** vi
 and select **Add Document**. The extension copies the selected Markdown or PDF file
 into the managed document directory.
 
-For eligible web documents, **Import** copies a local file while preserving the
-document's URL and metadata; **Download Document** retrieves the file from the web.
-Import is available for both downloadable files and HTML links; Download Document
-is available only for downloadable files. Both commands are unavailable for user
-documents and local or pack files. Replacing an existing destination file requires **Overwrite** confirmation.
-The selected source file remains unchanged.
+Use **Download Document** for a direct PDF link. Use **Add document manually** to
+associate a file with a web document while keeping its URL and metadata. For a
+landing page marked **Requested**, open the page, obtain the file, then use
+**Add document manually** beside the request. Replacing a managed file requires
+**Overwrite** confirmation. The selected source file remains unchanged.
 
-Managed files use `docs/<vendor>/<hardware>/<basename>/<filename>` beside
-`docs.yml`; common Arm documents use `docs/<id>-<version>/<id>-<version>.<format>`.
-HTML links use the selected file's name for imported hardware documents and its
-extension for imported common documents, without changing the recorded URL or format.
+Documents can share a title or filename. The list combines entries only when they
+have the same full URL or point to the same local path.
+Managed board and device files use
+`docs/<vendor>/<hardware>/<basename>-<hash>/<filename>` beside `docs.yml`.
+The folder uses up to 16 characters from the basename and 32 hexadecimal digits
+from a SHA-256 hash of the hardware and source. This bounds the folder name to
+49 characters on every platform. Very long filenames or home directories can still
+exceed Windows path limits. Common Arm documents keep
+`docs/<id>-<version>/<id>-<version>.<format>`.
+
+The extension migrates a previous managed copy when it can identify its owner.
+If several entries shared one file, it keeps the old file for recovery and marks
+the entries as missing. Download or import each document again. Existing indexes
+in old folders are left in place.
 **Remove Document** removes a user entry and its managed document directory,
 including companion files. External legacy files are retained.
 

@@ -74,6 +74,21 @@ describe('OpenCommand', () => {
         expect(open).toHaveBeenCalledWith(state === 'existing' ? testFile : name);
     });
 
+    it('does not open the original file if the user copy is missing', async () => {
+        const open = jest.spyOn(mockOpenFileExternal, 'openFile').mockClear();
+        const manager = solutionManagerFactory();
+        const doc = manager.getDocManager().file.ensureDoc(testFile, 'Vendor::Board', 'board');
+        doc.mode = 'user';
+        doc.path = path.join(testFolder, 'missing.pdf');
+        const item = new COutlineItem('book');
+        item.setAttribute('docName', doc.name);
+        item.setAttribute('docParentId', doc.parentId);
+        item.setAttribute('docParentTag', doc.parentTag);
+        await new OpenCommand(manager, commandsProvider, mockOpenFileExternal, mockAnnotationChecker).activate(extensionContextFactory());
+        await commandsProvider.mockRunRegistered(OpenCommand.openDocCommandId, item);
+        expect(open).not.toHaveBeenCalled();
+    });
+
     it('falls back to the document name when its inventory entry is unavailable', async () => {
         const open = jest.spyOn(mockOpenFileExternal, 'openFile');
         open.mockClear();

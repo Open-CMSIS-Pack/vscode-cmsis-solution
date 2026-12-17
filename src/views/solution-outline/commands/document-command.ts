@@ -109,7 +109,8 @@ export class DocumentCommand {
     }
 
     private async importDocument(node?: COutlineItem): Promise<void> {
-        if (node?.getAttribute('docLocationType') !== 'W') {
+        const location = node?.getAttribute('docLocationType');
+        if (!node || (location !== 'W' && location !== 'H')) {
             return;
         }
         const manager = this.solutionManager.getDocManager();
@@ -119,10 +120,11 @@ export class DocumentCommand {
             return;
         }
         const doc = manager.file.getDoc(name, target.parentId, target.parentTag);
-        if (!doc?.isWebDoc()) {
+        if (!doc || (!doc.isWebDoc() && !(doc.locationType === 'H' && doc.requested))) {
             return;
         }
-        const extensions = [(doc.format || path.extname(doc.getDestinationPath()).slice(1)).toLowerCase()];
+        const extensions = doc.isWebDoc()
+            ? [(doc.format || path.extname(doc.getDestinationPath()).slice(1)).toLowerCase()] : undefined;
         const localPath = await pickDocument('Add document manually', extensions, this.window);
         if (!localPath) {
             return;

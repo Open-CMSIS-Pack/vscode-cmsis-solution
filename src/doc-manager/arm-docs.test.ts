@@ -34,7 +34,7 @@ describe('ArmDocs', () => {
     });
 
     it.each<[string | undefined, string[]]>([
-        ['ADIv5', ['ihi0031', 'ihi0029', 'ddi0314', 'ddi0480']],
+        ['ADIv5', ['ihi0031', 'ihi0029', 'ddi0314', '100536']],
         ['ADIv6', ['ihi0074', 'ihi0029', '100806']],
         [undefined, ['ihi0029']],
     ])('selects only the applicable CoreSight documents for %s', (adi, expected) => {

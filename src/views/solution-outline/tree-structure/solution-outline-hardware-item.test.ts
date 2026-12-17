@@ -127,9 +127,10 @@ describe('HardwareItemBuilder', () => {
             ['file', 'device.dbgconf'],
             ['book', 'A device guide'],
             ['book', 'Device guide'],
+            ['book', 'Device guide'],
         ]);
         expect(device.getChildren().filter(item => item.getTag() === 'book').map(item => item.getAttribute('docName')))
-            .toEqual([alphabeticalName, name]);
+            .toEqual([alphabeticalName, name, additionalName]);
         expect(device.getChildren().every(item => item.getParent() === device)).toBe(true);
         expect(device.getFeatures()).toBe('docParent');
     });
@@ -320,6 +321,25 @@ describe('HardwareItemBuilder', () => {
         expect(importable.map(book => book.getAttribute('docName'))).toEqual([names[0]]);
     });
 
+    it('offers manual import only while a landing page request is pending', async () => {
+        const csolution = new CSolution();
+        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
+        const device = 'Vendor::Device';
+        csolution.getCbuildTop()!.setValue('device', device);
+        const name = 'https://example.com/login';
+        const key = documentKey(device, 'device', name);
+        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
+        const book = () => builder.createHardwareNodes(csolution).get(device)!.getChildren()
+            .find(item => item.getAttribute('docName') === name)!;
+        await docManager.addDocument({ device }, name);
+        await docManager.requestDocument(key, { reason: 'Read the guide', prompt: false });
+        expect(book().getAttribute('description')).toBe('Requested');
+        expect(book().getAttribute('tooltip')).toContain('Read the guide');
+        expect(book().getAttribute('features')).toContain('docNeedsManualAdd');
+        await docManager.clearDocumentRequest(key);
+        expect(book().getAttribute('features')).not.toContain('docNeedsManualAdd');
+    });
+
     it('updates the inline actions after a failed download and a successful manual add', async () => {
         const csolution = new CSolution();
         expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
@@ -333,6 +353,10 @@ describe('HardwareItemBuilder', () => {
         const features = () => builder.createHardwareNodes(csolution).get(parentId)!.getChildren()
             .find(book => book.getAttribute('docName') === name)?.getAttribute('features')?.split(';');
 
+        expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsDownload']);
+
+        jest.spyOn(DocDownload.prototype, 'downloadDocument').mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+        await expect(docManager.downloadDocument(key)).rejects.toMatchObject({ error: { kind: 'timeout' } });
         expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsDownload']);
 
         jest.spyOn(DocDownload.prototype, 'downloadDocument').mockRejectedValueOnce(new Error('Download unavailable'));

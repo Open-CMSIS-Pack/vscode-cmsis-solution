@@ -180,7 +180,10 @@ export class OpenCommand {
                 ? this.solutionManager.getDocManager().file.getDoc(name, parentId, parentTag)
                 : undefined;
             const localPath = doc ? doc.path : node.getAttribute('docPath');
-            return localPath && fileExists(localPath) ? localPath : doc?.name || name || node.getAttribute('docPath');
+            if (localPath && fileExists(localPath)) {
+                return localPath;
+            }
+            return doc?.mode === 'user' && !doc.isWeb() ? undefined : name || node.getAttribute('docPath');
         } else if (command === OpenCommand.openPrjConfCommandId) {
             return node.getAttribute('prjConfPath');
         } else if (command === OpenCommand.openPrjCmakeCommandId) {

@@ -122,7 +122,7 @@ describe('CsolutionApiV3Impl', () => {
             const nextDevice = 'ARM::NextDevice';
             jest.mocked(solutionManager.getCsolution().getDeviceNameWithVendor).mockReturnValue(nextDevice);
             solutionManager.getRpcData.mockReturnValue({ device: { id: nextDevice, ADI: 'ADIv5' } });
-            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0031', 'ihi0029', 'ddi0314', 'ddi0480']);
+            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0031', 'ihi0029', 'ddi0314', '100536']);
         });
 
         it('selects NPU documents for the requested device and updates them on a target switch', async () => {
@@ -137,6 +137,42 @@ describe('CsolutionApiV3Impl', () => {
             jest.mocked(solutionManager.getCsolution().getDeviceNameWithVendor).mockReturnValue(nextDevice);
             solutionManager.getRpcData.mockReturnValue({ device: { id: nextDevice, npu: [{ n: 'Ethos-U85' }] } });
             expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0029', '102685', '102684']);
+        });
+
+        it('records a request without interaction and returns the copy when it becomes available', async () => {
+            const key = await api.addDocument(parent, 'https://example.com/login');
+            const changed = jest.fn();
+            const subscription = api.onDidChangeDocuments(changed);
+            const browser = jest.spyOn(vscode.env, 'openExternal');
+            const result = await api.requestDocument(key, { reason: 'Read the register map', prompt: false });
+            expect(result.requested).toEqual({ by: 'agent', reason: 'Read the register map', at: expect.any(String) });
+            expect(result.path).toBeUndefined();
+            expect(changed).toHaveBeenCalledWith({ documents: [{ parent, name: key.name }] });
+            await manager.initialize(files.tmpDir);
+            expect((await api.getDocuments(parent))[0].requested).toEqual(result.requested);
+            await api.clearDocumentRequest(key);
+            expect((await api.getDocuments(parent))[0].requested).toBeUndefined();
+            const source = path.join(files.tmpDir, 'manual.pdf');
+            writeFileSync(source, '%PDF-user copy');
+            const copy = await api.importDocument(key, source);
+            expect(await api.requestDocument(key, { reason: 'Read again', prompt: false })).toEqual(copy);
+            expect(window.showInformationMessage).not.toHaveBeenCalled();
+            expect(window.showOpenDialog).not.toHaveBeenCalled();
+            expect(browser).not.toHaveBeenCalled();
+            subscription.dispose();
+        });
+
+        it('rejects a non-interactive request when the inventory cannot be saved', async () => {
+            const key = await api.addDocument(parent, 'https://example.com/login');
+            jest.spyOn(manager.file, 'save').mockResolvedValueOnce(ETextFileResult.Error);
+            const changed = jest.fn();
+            const subscription = api.onDidChangeDocuments(changed);
+            await expect(api.requestDocument(key, { reason: 'Read the guide', prompt: false }))
+                .rejects.toMatchObject({ error: { kind: 'unknown' } });
+            expect(changed).not.toHaveBeenCalled();
+            expect(window.showInformationMessage).not.toHaveBeenCalled();
+            expect(window.showOpenDialog).not.toHaveBeenCalled();
+            subscription.dispose();
         });
 
         it('keeps a dismissed request visible until it is cleared', async () => {

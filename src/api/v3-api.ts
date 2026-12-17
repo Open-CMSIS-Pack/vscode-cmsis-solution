@@ -95,7 +95,7 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
 
     public async requestDocument(key: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest) {
         const info = documentInfo(await this.solutionManager.getDocManager().requestDocument(key, request));
-        if (info.path) {
+        if (info.path || request.prompt === false) {
             return info;
         }
         const url = info.error?.url || info.name;

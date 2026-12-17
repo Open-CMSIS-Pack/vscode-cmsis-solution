@@ -501,7 +501,7 @@ describe('CSolution', () => {
         expect(findNodeByLabel(cmakeProject!, 'group', 'Generated Sources')).toBeDefined();
     });
 
-    it('shows the preferred book once across build contexts', async () => {
+    it('shows both same-title manuals from different cores even when only one has a local copy', async () => {
         const csolution = new CSolution();
         expect(await csolution.load(path.join(tmpSolutionDir, 'WestSupport', 'solution.csolution.yml'))).toBe(ETextFileResult.Success);
         const [first, second] = [...csolution.cbuildYmlRoot.values()].map(build => build.getChildItem()!);
@@ -517,7 +517,7 @@ describe('CSolution', () => {
         const tree = new SolutionOutlineTree(csolution, rpcData, docManager).createTree();
         const device = findNodeByLabel(tree, 'device', `Device: ${csolution.getDeviceNameWithVendor()}`);
         const matches = device?.getChildren().filter(item => item.getAttribute('label') === firstBook.title);
-        expect(matches?.map(item => item.getAttribute('docName'))).toEqual([secondBook.name]);
+        expect(matches?.map(item => item.getAttribute('docName'))).toEqual([firstBook.name, secondBook.name]);
     });
 
     it('test tree content for Image Only multicore solution', async () => {
