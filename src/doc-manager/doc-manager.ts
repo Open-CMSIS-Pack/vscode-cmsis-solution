@@ -15,7 +15,6 @@
  */
 
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
@@ -23,7 +22,7 @@ import { Event, EventEmitter } from 'vscode';
 import { expandRootVars, getCmsisPackRoot, pathIsAncestor, pathsEqual } from '../utils/path-utils';
 import * as fsUtils from '../utils/fs-utils';
 import { splitPackId } from '../data-manager/pack-data';
-import { DocsYamlFile, getDocParentId, getWebLocationType, IDocRef } from './docs-yaml-file';
+import { DocsYamlFile, getDocParentId, getWebLocationType, IDocRef, localDocumentPath, localSourceId } from './docs-yaml-file';
 import { ArmDocs, armDocName, armDocRef, cbuildCore } from './arm-docs';
 import { DocDownload } from './doc-download';
 import type { CsolutionApiV3 } from '../../api/csolution';
@@ -90,7 +89,70 @@ class DocManagerImpl implements DocManager {
                 this.checkLocalPath(doc);
             }
         }
-        return this.file.save();
+        return this.migrateLegacyCopies(true);
+    }
+
+    private async migrateLegacyCopies(initialize = false): Promise<ETextFileResult> {
+        const docs = this.file.getDocParents().flatMap(parent => parent.docs);
+        // Determine ownership before detaching any references. Never move an external or bundled file.
+        const legacy = docs.filter(doc => doc.path && pathIsAncestor(this.managedRoot, doc.path)
+            && pathsEqual(doc.path, doc.getLegacyDestinationPath()));
+        if (!legacy.length) {
+            return initialize ? this.file.save() : ETextFileResult.Unchanged;
+        }
+        const shared = new Set(legacy.filter(doc => docs.some(other => other !== doc && pathsEqual(other.path, doc.path))));
+        const copies: { source: string; destination: string }[] = [];
+        let saved = false;
+        try {
+            for (const doc of legacy) {
+                const source = doc.path!;
+                if (shared.has(doc)) {
+                    doc.path = undefined;
+                    doc.documentError = new DocumentFailure('missing-file',
+                        'Several documents shared the previous file. Download or import this document again.').error;
+                    continue;
+                }
+                if (!fsUtils.fileExists(source) || !fsUtils.getFileStats(source).isFile()) {
+                    continue;
+                }
+                if (!doc.isWeb()) {
+                    doc.sourceId ??= localSourceId(doc.name);
+                }
+                const destination = doc.getDestinationPath();
+                if (!pathIsAncestor(this.managedRoot, destination) || fsUtils.fileExists(destination)) {
+                    continue;
+                }
+                try {
+                    fsUtils.createDirectory(path.dirname(destination));
+                    fsUtils.copyFile(source, destination, false);
+                } catch (error) {
+                    // Keep the existing reference usable if the destination is read-only or too long.
+                    console.error('Failed to migrate document', source, error);
+                    continue;
+                }
+                copies.push({ source, destination });
+                doc.path = destination;
+            }
+            const result = await this.file.save();
+            saved = result !== ETextFileResult.Error;
+            return result;
+        } finally {
+            // Commit the inventory before retiring old files. A legacy folder may contain another document's index.
+            if (!saved) {
+                this.file.clear();
+            }
+            for (const { source, destination } of copies) {
+                if (saved && docs.some(doc => !doc.isWeb() && doc.name && pathsEqual(localDocumentPath(doc.name), source))) {
+                    continue;
+                }
+                const obsolete = saved ? source : destination;
+                try {
+                    fsUtils.deleteFileIfExists(obsolete);
+                } catch (error) {
+                    console.error('Failed to remove the redundant document copy', obsolete, error);
+                }
+            }
+        }
     }
 
     private checkLocalPath(doc: IDocRef): void {
@@ -126,7 +188,7 @@ class DocManagerImpl implements DocManager {
         for (const book of cbuild.getGrandChildren(`${parentTag}-books`)) {
             const name = book.getValue('name');
             const docPath = name && !getWebLocationType(name)
-                ? book.resolvePath(expandRootVars(name.startsWith('file://') ? fileURLToPath(name) : name))
+                ? book.resolvePath(name.startsWith('file://') ? localDocumentPath(name) : expandRootVars(name))
                 : undefined;
             this.addBook(parentId, parentTag, name, book.getValue('title'), book.getValue('category'), docPath);
         }
@@ -183,6 +245,8 @@ class DocManagerImpl implements DocManager {
         }
         if (result === ETextFileResult.NotExists) {
             this.file.clear();
+        } else if (result === ETextFileResult.Success && await this.migrateLegacyCopies() === ETextFileResult.Error) {
+            throw new DocumentFailure('unknown', 'Failed to save the migrated document inventory.');
         }
     }
 
@@ -217,23 +281,30 @@ class DocManagerImpl implements DocManager {
     }
 
     private uniqueBooks(books: readonly IDocRef[]): IDocRef[] {
-        const byTitle = new Map<string, IDocRef>();
-        for (const book of books) {
-            const title = book.title.trim().replace(/\s+/g, ' ').toLowerCase();
-            const current = byTitle.get(title);
-            if (!current || this.bookPreference(book) > this.bookPreference(current)) {
-                byTitle.set(title, book);
+        const preferBy = (items: readonly IDocRef[], key: (book: IDocRef) => string | undefined) => {
+            const selected = new Map<string | IDocRef, IDocRef>();
+            for (const book of items) {
+                const id = key(book) ?? book;
+                const current = selected.get(id);
+                if (!current || this.bookPreference(book) > this.bookPreference(current)) {
+                    selected.set(id, book);
+                }
             }
-        }
-        return [...byTitle.values()];
+            return [...selected.values()];
+        };
+        const byUrl = preferBy(books, book => book.isWeb() ? book.name : undefined);
+        return preferBy(byUrl, book => {
+            const source = book.path || (!book.isWeb() && book.mode !== 'user' && book.name);
+            const file = source ? localDocumentPath(source) : undefined;
+            return process.platform === 'win32' ? file?.toLowerCase() : file;
+        });
     }
 
     private bookPreference(book: IDocRef): number {
         const location = book.locationType;
         // Keep the original source path for pack matching. A downloaded or imported copy can live elsewhere.
-        const localName = book.isWeb() ? undefined
-            : expandRootVars(book.name.startsWith('file://') ? fileURLToPath(book.name) : book.name);
-        const localPath = book.path ? expandRootVars(book.path) : localName;
+        const localName = book.isWeb() ? undefined : localDocumentPath(book.name);
+        const localPath = book.path ? expandRootVars(book.path) : book.mode === 'user' ? undefined : localName;
         // A saved path can outlive the file. Check that a PDF file is still available before preferring it.
         const hasPdf = fsUtils.fileExists(localPath) && path.extname(localPath).toLowerCase() === '.pdf'
             && fsUtils.getFileStats(localPath).isFile();
@@ -304,7 +375,7 @@ class DocManagerImpl implements DocManager {
         const web = !!getWebLocationType(source);
         let name: string;
         try {
-            name = web ? source : path.resolve(expandRootVars(source.startsWith('file://') ? fileURLToPath(source) : source));
+            name = web ? source : localDocumentPath(source);
         } catch (error) {
             throw new DocumentFailure('unknown', error instanceof Error ? error.message : String(error));
         }
@@ -330,14 +401,21 @@ class DocManagerImpl implements DocManager {
                 if (tag === 'common') {
                     throw new DocumentFailure('unknown', 'Expected an Arm documentation URL.');
                 }
-                const existing = this.file.getDocs(parentId, tag).find(item => item.mode === 'user' && !item.isWeb()
-                    && pathsEqual(path.basename(item.name), path.basename(name)));
-                const candidate = existing ?? new DocsYamlFile(this.file.fileName).ensureDoc(name, parentId, tag);
+                const docs = this.file.getDocs(parentId, tag);
+                const existing = docs.find(item => !item.isWeb() && pathsEqual(localDocumentPath(item.name), name))
+                    ?? docs.find(item => pathsEqual(item.path, name));
+                const candidate = new DocsYamlFile(this.file.fileName).ensureDoc(existing?.name ?? name, parentId, tag);
                 candidate.mode = 'user';
-                const sameSource = existing && pathsEqual(existing.name, name) && fsUtils.fileExists(existing.path);
-                const destination = sameSource && !options.overwrite && !confirm ? existing.path
+                if (!candidate.isWeb()) {
+                    candidate.sourceId = existing?.sourceId ?? localSourceId(candidate.name);
+                }
+                const sameCopy = existing && (existing.mode === 'user' || existing.isWeb())
+                    && pathsEqual(existing.path, name) && fsUtils.fileExists(name);
+                const reuse = existing?.mode === 'user' && !options.overwrite && !confirm && fsUtils.fileExists(existing.path);
+                const destination = sameCopy || reuse ? existing.path
                     : await this.copyDocument(candidate, name, !!options.overwrite, confirm);
                 doc = existing ?? this.file.ensureDoc(name, parentId, tag);
+                doc.sourceId = candidate.sourceId;
                 key.name = doc.name;
                 doc.path = destination;
             }
@@ -424,7 +502,7 @@ class DocManagerImpl implements DocManager {
     }
 
     private async copyDocument(doc: IDocRef, localPath: string, overwrite: boolean, confirm?: DocumentConfirmation): Promise<string> {
-        const source = path.resolve(expandRootVars(localPath.startsWith('file://') ? fileURLToPath(localPath) : localPath));
+        const source = localDocumentPath(localPath);
         if (!fsUtils.fileExists(source) || !fsUtils.getFileStats(source).isFile()) {
             throw new DocumentFailure('missing-file', `Expected a local file: ${localPath}`);
         }
@@ -540,6 +618,9 @@ class DocManagerImpl implements DocManager {
             return existing;
         }
         const doc = this.file.ensureDoc(name, parentId, parentTag);
+        if (docPath) {
+            doc.sourceId = localSourceId(docPath);
+        }
         doc.title = title;
         doc.category = category;
         doc.path = docPath;

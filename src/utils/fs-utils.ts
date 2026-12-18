@@ -153,8 +153,8 @@ export function deleteFileIfExists(filePath?: string) {
     }
 }
 
-export function copyFile(source: string, destination: string) {
-    fs.copyFileSync(source, destination);
+export function copyFile(source: string, destination: string, overwrite = true) {
+    fs.copyFileSync(source, destination, overwrite ? 0 : fs.constants.COPYFILE_EXCL);
 }
 
 export function renameFile(source: string, destination: string) {

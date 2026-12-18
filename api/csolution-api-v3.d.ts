@@ -26,7 +26,7 @@ export interface CsolutionApiV3 extends CsolutionApiV2 {
     addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions): Promise<CsolutionApiV3.DocumentInfo>;
     /** Download a PDF, reusing an existing copy unless overwrite is set. Concurrent calls share the transfer. */
     downloadDocument(document: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions): Promise<CsolutionApiV3.DocumentInfo>;
-    /** Ask the user to obtain the document. Resolves with the imported copy. Dismissal rejects with cancelled. */
+    /** Record a request. By default wait for the imported copy and reject with cancelled on dismissal. */
     requestDocument(document: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest): Promise<CsolutionApiV3.DocumentInfo>;
     /** Associate a local file with a URL. Omit localPath to select the file interactively. */
     importDocument(document: CsolutionApiV3.DocumentKey, localPath?: string, options?: { overwrite?: boolean }): Promise<CsolutionApiV3.DocumentInfo>;
@@ -124,7 +124,13 @@ export namespace CsolutionApiV3 {
         at?: string;
     }
     export interface DocumentFailure extends Error { readonly error: DocumentError }
-    export interface DocumentRequest { by?: 'agent' | 'user'; reason: string; error?: DocumentError }
+    export interface DocumentRequest {
+        by?: 'agent' | 'user';
+        reason: string;
+        error?: DocumentError;
+        /** Set to false to return after saving the request without opening any UI. Defaults to true. */
+        prompt?: boolean;
+    }
     export interface DocumentInfo extends DocumentKey {
         title: string;
         category?: string;

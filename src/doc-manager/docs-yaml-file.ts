@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
@@ -23,7 +25,7 @@ import { CTreeItemWrap, ITreeItemWrap } from '@open-cmsis-pack/cmsis-common/tree
 import { comparePackIds, splitVendorNameId } from '../data-manager/pack-data';
 import { splitDeviceId } from '../data-manager/device-data';
 import { isWebAddress } from '../util';
-import { expandRootVars, getCmsisPackRoot } from '../utils/path-utils';
+import { backToForwardSlashes, expandRootVars, getCmsisPackRoot, pathIsAncestor } from '../utils/path-utils';
 import type { CsolutionApiV3 } from '../../api/csolution';
 
 export interface IDocRef extends ITreeItemWrap {
@@ -41,12 +43,14 @@ export interface IDocRef extends ITreeItemWrap {
     metadataUrl: string | undefined;
     readonly locationType: string;
     readonly indexDir: string | undefined;
+    sourceId: string | undefined;
     readonly downloadUrl: URL;
     mode: 'user' | undefined;
     error: string | undefined;
     requested: CsolutionApiV3.DocumentInfo['requested'];
     documentError: CsolutionApiV3.DocumentError | undefined;
     getDestinationPath(localPath?: string): string;
+    getLegacyDestinationPath(): string | undefined;
     isPdf(): boolean;
     isWebDoc(): boolean;
     isWeb(): boolean;
@@ -75,6 +79,21 @@ export interface DocsYamlFile extends ITreeItemFile {
     ensureParent(parentId: string, parentTag: string, packId?: string): CTreeItem;
     ensureDoc(name: string, parentId: string, parentTag: string): IDocRef;
     removeDoc(name: string, parentId: string, parentTag?: string): boolean;
+}
+
+export function localDocumentPath(source: string): string {
+    return path.resolve(expandRootVars(source.startsWith('file://') ? fileURLToPath(source) : source));
+}
+
+// Use the path only as a registration key. The managed copy remains usable without the original.
+export function localSourceId(source: string): string {
+    const file = localDocumentPath(source);
+    for (const [key, root] of [['pack', getCmsisPackRoot()], ['home', homedir()]]) {
+        if (pathIsAncestor(root, file)) {
+            return key + '/' + backToForwardSlashes(path.relative(root, file));
+        }
+    }
+    return 'file/' + backToForwardSlashes(file);
 }
 
 export function getDocParentId(parentId?: string, parentTag?: string) {
@@ -118,6 +137,8 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
     override get nameKey(): string { return 'name'; }
     get parentId(): string { return this.parent?.id ?? ''; }
     get parentTag(): string { return this.parent?.tag ?? ''; }
+    get sourceId(): string | undefined { return this.getValue('source-id'); }
+    set sourceId(value: string | undefined) { this.setValue('source-id', value); }
     get path(): string | undefined { return this.getValue('path'); }
     set path(value: string | undefined) {
         this.setValue('path', value);
@@ -147,19 +168,34 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
         if (/^\$\{CMSIS_PACK_ROOT\}(?:[/\\]|$)/.test(name)) {
             return 'P';
         }
-        const absoluteName = path.resolve(expandRootVars(name.startsWith('file://') ? fileURLToPath(name) : name));
+        const absoluteName = localDocumentPath(name);
         const relativeToPackRoot = path.relative(getCmsisPackRoot(), absoluteName);
         return relativeToPackRoot !== '..' && !relativeToPackRoot.startsWith(`..${path.sep}`)
             && !path.isAbsolute(relativeToPackRoot) ? 'P' : 'L';
     }
     get indexDir(): string | undefined {
-        const locationType = this.locationType;
+        if (this.parentTag !== 'device' && this.parentTag !== 'board') {
+            return this.legacyIndexDir;
+        }
+        const parent = getDocParentId(this.parentId, this.parentTag) ?? '';
+        const { vendor = '', name = '' } = splitVendorNameId(parent) ?? {};
+        const source = this.name || this.path || '';
+        const web = getWebLocationType(source);
+        const basename = this.getBasename(source, web ?? 'L');
+        // This encoding is a storage contract. Never vary the length with the installation path.
+        const identity = ['v1', this.parentTag, parent, web ? 'url' : 'file', web ? source : this.sourceId ?? localSourceId(source)];
+        const digest = createHash('sha256').update(identity.join('\0'), 'utf8').digest('hex').slice(0, 32);
+        const prefix = basename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 16) || 'index';
+        return this.item?.resolvePath(path.join('docs', vendor, name, `${prefix}-${digest}`));
+    }
+
+    private get legacyIndexDir(): string | undefined {
         if (this.parentTag === 'common') {
             return this.item?.resolvePath(path.join('docs', this.commonBasename));
         }
         const { vendor = '', name = '' } = splitVendorNameId(this.parent?.id ?? '') ?? {};
         const source = this.name || this.path || '';
-        const basename = this.getBasename(source, locationType);
+        const basename = this.getBasename(source, this.locationType);
         return this.item?.resolvePath(path.join('docs', vendor, name, basename));
     }
     get downloadUrl(): URL {
@@ -216,7 +252,22 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
     isDownloaded(): boolean { return this.locationType === 'W' && this.path !== undefined; }
 
     getDestinationPath(localPath?: string): string {
-        const directory = this.indexDir;
+        return this.destinationPath(this.indexDir, localPath);
+    }
+
+    getLegacyDestinationPath(): string | undefined {
+        if (this.parentTag !== 'device' && this.parentTag !== 'board') {
+            return undefined;
+        }
+        try {
+            return this.destinationPath(this.legacyIndexDir);
+        } catch {
+            // Pack files, external references and invalid legacy locations are never moved.
+            return undefined;
+        }
+    }
+
+    private destinationPath(directory: string | undefined, localPath?: string): string {
         if (!directory) {
             throw new Error('This document has no managed directory.');
         }

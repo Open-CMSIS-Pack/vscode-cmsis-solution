@@ -16,6 +16,7 @@
 
 import * as path from 'node:path';
 import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import { pathToFileURL, URL } from 'node:url';
 import { JsonFile } from '@open-cmsis-pack/cmsis-common/json-file';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
@@ -280,7 +281,7 @@ describe('DocManager', () => {
         expect(manager.getArmBooks().map(doc => doc.id)).toEqual(['ihi0029']);
     });
 
-    it('prefers a pack reference until the matching Arm PDF is available locally', async () => {
+    it('keeps equally titled pack and Arm references visible regardless of download state', async () => {
         const build = createBuild({
             device: deviceId,
             'device-pack': 'Vendor::DevicePack@1.0.0',
@@ -292,22 +293,40 @@ describe('DocManager', () => {
         arm.path = destination;
         expect(await manager.file.save()).toBe(ETextFileResult.Success);
 
-        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual([webName]);
-        expect((await manager.getDocuments({ device: deviceId })).map(book => book.name)).toEqual([webName]);
+        const names = [webName, arm.name];
+        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual(names);
+        expect((await manager.getDocuments({ device: deviceId })).map(book => book.name)).toEqual(names);
 
         fsUtils.writeTextFile(destination, '%PDF-1.7');
 
-        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual([arm.name]);
-        expect((await manager.getDocuments({ device: deviceId })).map(book => book.name)).toEqual([arm.name]);
+        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual(names);
+        expect((await manager.getDocuments({ device: deviceId })).map(book => book.name)).toEqual(names);
         expect(manager.file.getDoc(webName, deviceId, 'device')).toBeDefined();
         expect(await manager.removeLocalCopy(documentKey('arm-docs', 'common', arm.name))).toBe(true);
-        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual([webName]);
+        expect(manager.getBooks(deviceId, 'device').map(book => book.name)).toEqual(names);
+    });
+
+    it('combines equal URLs and normalized paths across parents without removing the source records', async () => {
+        const source = path.join(testData.tmpDir, 'guide.pdf');
+        fsUtils.writeTextFile(source, 'Same file');
+        await manager.addBooks(createBuild({
+            board: boardId, device: deviceId,
+            'board-books': [{ name: webName, title: 'Board' }, { name: pathToFileURL(source).href, title: 'Reference' }],
+            'device-books': [{ name: webName, title: 'Device' }, { name: source, title: 'Guide' }],
+        }));
+        const selected = await manager.getDocuments({ board: boardId, device: deviceId });
+        expect(selected.filter(book => !book.arm).map(book => book.name)).toEqual([webName, source]);
+        expect(manager.file.getDocs(boardId, 'board')).toHaveLength(2);
+        expect(manager.file.getDocs(deviceId, 'device')).toHaveLength(2);
+        await manager.importDocument(documentKey(boardId, 'board', webName), source);
+        const updated = await manager.getDocuments({ board: boardId, device: deviceId });
+        expect(updated.filter(book => book.name === webName).map(book => book.title)).toEqual(['Board']);
     });
 
     it.each([
         { kind: 'device', parentId: deviceId, owning: 'DFP', other: 'BSP' },
         { kind: 'board', parentId: boardId, owning: 'BSP', other: 'DFP' },
-    ] as const)('prefers a $kind document from its owning pack when both PDFs exist', async ({ kind, parentId, owning, other }) => {
+    ] as const)('keeps distinct $kind paths with identical titles', async ({ kind, parentId, owning, other }) => {
         const packRoot = path.join(testData.tmpDir, 'packs');
         jest.replaceProperty(process, 'env', { ...process.env, CMSIS_PACK_ROOT: packRoot });
         const otherPdf = path.join(packRoot, 'Vendor', other, '1.0.0', 'manual.pdf');
@@ -320,12 +339,13 @@ describe('DocManager', () => {
             [`${kind}-books`]: [{ name: otherPdf, title: 'Manual' }, { name: owningPdf, title: 'Manual' }],
         }));
 
-        expect(manager.getBooks(parentId, kind).filter(book => book.parentTag === kind).map(book => book.name)).toEqual([owningPdf]);
-        expect((await manager.getDocuments({ [kind]: parentId })).filter(book => book.title === 'Manual').map(book => book.name)).toEqual([owningPdf]);
+        const expected = [otherPdf, owningPdf];
+        expect(manager.getBooks(parentId, kind).filter(book => book.parentTag === kind).map(book => book.name)).toEqual(expected);
+        expect((await manager.getDocuments({ [kind]: parentId })).filter(book => book.title === 'Manual').map(book => book.name)).toEqual(expected);
 
         fsUtils.deleteFileIfExists(owningPdf);
 
-        expect(manager.getBooks(parentId, kind).filter(book => book.parentTag === kind).map(book => book.name)).toEqual([otherPdf]);
+        expect(manager.getBooks(parentId, kind).filter(book => book.parentTag === kind).map(book => book.name)).toEqual(expected);
     });
 
     it.each(['relative path', 'file URL'])('copies a user book from a %s and persists its managed path', async inputType => {
@@ -335,7 +355,7 @@ describe('DocManager', () => {
 
         const doc = await manager.addDocument({ device: `${deviceId}:CPU0` }, input, { title: 'User manual', category: 'reference' });
 
-        const destination = path.join(testData.tmpDir, 'docs', 'Vendor', 'Device', 'user', 'user.pdf');
+        const destination = path.join(doc.indexDir!, 'user.pdf');
         expect(doc).toEqual(expect.objectContaining({ name: source, path: destination, title: 'User manual', category: 'reference', mode: 'user' }));
         expect(readFileSync(source, 'utf8')).toBe('User document');
         expect(readFileSync(destination, 'utf8')).toBe('User document');
@@ -344,20 +364,38 @@ describe('DocManager', () => {
         expect(stored.getDoc(source, deviceId, 'device')?.path).toBe(destination);
     });
 
-    it.each([false, true])('reuses a same-filename user entry and confirms overwriting its managed file, approved: %s', async approved => {
+    it('keeps identical files at different paths separate even with the same title and filename', async () => {
+        const parent = { board: boardId };
+        const sources = ['first', 'second'].map(folder => path.join(testData.tmpDir, folder, 'manual.pdf'));
+        const confirm = jest.fn();
+        for (const source of sources) {
+            fsUtils.writeTextFile(source, 'Same bytes');
+            await manager.addDocument(parent, source, { title: 'Manual' }, confirm);
+        }
+        expect(confirm).not.toHaveBeenCalled();
+        const manuals = (await manager.getDocuments(parent)).filter(doc => doc.title === 'Manual');
+        expect(manuals.map(doc => doc.name)).toEqual(sources);
+        expect(manuals[0].folder).not.toBe(manuals[1].folder);
+        const renamed = await manager.addDocument(parent, pathToFileURL(sources[0]).href, { title: 'Renamed' });
+        expect(renamed.indexDir).toBe(manuals[0].folder);
+        expect(manager.file.getDocs(boardId, 'board')).toHaveLength(2);
+        await manager.removeDocument(manuals[1]);
+        expect(readFileSync(manuals[0].path!, 'utf8')).toBe('Same bytes');
+    });
+
+    it.each([false, true])('confirms replacing a managed copy from the same source, approved: %s', async approved => {
         const source = path.join(testData.tmpDir, 'old', 'manual.pdf');
-        const replacement = path.join(testData.tmpDir, 'new', 'manual.pdf');
         fsUtils.writeTextFile(source, 'Original document');
-        fsUtils.writeTextFile(replacement, 'Replacement document');
         const original = await manager.addDocument({ board: boardId }, source, { title: 'Original title', category: 'reference' });
         const other = await manager.addDocument({ device: deviceId }, source, { title: 'Device manual' });
+        fsUtils.writeTextFile(source, 'Replacement document');
         const destination = original!.path!;
         const before = manager.file.stringify();
         const changed = jest.fn();
         manager.onDidChangeDocuments(changed);
         const confirm = jest.fn().mockResolvedValue(approved);
 
-        const result = manager.addDocument({ board: boardId }, replacement, { title: 'New title', category: 'other' }, confirm);
+        const result = manager.addDocument({ board: boardId }, source, { title: 'New title', category: 'other' }, confirm);
 
         if (approved) {
             await result;
@@ -371,8 +409,7 @@ describe('DocManager', () => {
         })]);
         expect(readFileSync(destination, 'utf8')).toBe(approved ? 'Replacement document' : 'Original document');
         expect(readFileSync(other!.path!, 'utf8')).toBe('Original document');
-        expect(readFileSync(source, 'utf8')).toBe('Original document');
-        expect(readFileSync(replacement, 'utf8')).toBe('Replacement document');
+        expect(readFileSync(source, 'utf8')).toBe('Replacement document');
         if (!approved) {
             expect(manager.file.stringify()).toBe(before);
         }
@@ -419,6 +456,8 @@ describe('DocManager', () => {
         await manager.file.save();
         const destination = doc.getDestinationPath();
         fsUtils.writeTextFile(destination, 'Existing document');
+        doc.path = destination;
+        await manager.file.save();
         const confirm = jest.fn();
         const copy = jest.spyOn(fsUtils, 'copyFile');
 
@@ -464,7 +503,7 @@ describe('DocManager', () => {
         manager = new DocManager(path.join(__dirname, 'arm-docs.json'), downloader);
         await manager.initialize(testData.tmpDir);
         const doc = manager.file.ensureDoc(webName, boardId, 'board');
-        const destination = path.join(testData.tmpDir, 'docs', 'Vendor', 'Board', 'manual', 'manual.pdf');
+        const destination = doc.getDestinationPath();
         fsUtils.writeTextFile(destination, 'Original document');
         doc!.path = path.join(testData.tmpDir, 'previous.pdf');
         doc!.error = 'Previous error';
@@ -505,6 +544,95 @@ describe('DocManager', () => {
         await expect(manager.downloadDocument(key, { overwrite: true })).rejects.toMatchObject({ error: { kind: 'network' } });
         const [result] = await manager.getDocuments({ board: boardId });
         expect(result).toMatchObject({ path: previous, error: { kind: 'network', detail: 'Connection reset' } });
+    });
+
+    it('keeps same-title downloads and their indexes independent across reload and removal', async () => {
+        const parent = { device: deviceId };
+        const urls = ['https://example.com/a/manual.pdf', 'https://example.com/b/manual.pdf'];
+        for (const url of urls) {
+            await manager.addDocument(parent, url, { title: 'Manual' });
+        }
+        const [first, second] = urls.map(url => documentKey(deviceId, 'device', url));
+        await manager.requestDocument(second, { reason: 'Read B', prompt: false });
+        const download = jest.spyOn(DocDownload.prototype, 'downloadDocument').mockImplementation(async (url, destination) => {
+            fsUtils.writeTextFile(destination, url.href);
+        });
+        const a = await manager.downloadDocument(first);
+        const index = path.join(a.indexDir!, 'index.txt');
+        fsUtils.writeTextFile(index, 'Index A');
+        const visible = async () => (await manager.getDocuments(parent)).filter(book => book.title === 'Manual');
+        expect((await visible()).map(doc => doc.requested?.reason)).toEqual([undefined, 'Read B']);
+        const b = await manager.downloadDocument(second);
+        expect(b.requested).toBeUndefined();
+        expect(download).toHaveBeenCalledTimes(2);
+        expect(readFileSync(b.path!, 'utf8')).toBe(urls[1]);
+        await manager.initialize(testData.tmpDir);
+        expect((await visible()).map(doc => doc.folder)).toEqual([a.indexDir, b.indexDir]);
+        await manager.downloadDocument(second, { overwrite: true });
+        expect(await manager.removeLocalCopy(second)).toBe(true);
+        expect(fsUtils.fileExists(b.indexDir)).toBe(false);
+        expect(readFileSync(a.path!, 'utf8')).toBe(urls[0]);
+        expect(readFileSync(index, 'utf8')).toBe('Index A');
+    });
+
+    it('keeps the same inventory layout across homes and works after deleting the originals', async () => {
+        const home = jest.spyOn(os, 'homedir');
+        const folders: string[] = [];
+        for (const user of ['alice', 'bob']) {
+            const root = path.join(testData.tmpDir, user);
+            home.mockReturnValue(root);
+            const source = path.join(root, 'books', 'manual.pdf');
+            fsUtils.writeTextFile(source, user);
+            await manager.initialize(root);
+            const doc = await manager.addDocument({ board: boardId }, source);
+            fsUtils.deleteFileIfExists(source);
+            manager.file.clear();
+            await manager.initialize(root);
+            const [copy] = await manager.getDocuments({ board: boardId });
+            expect(copy.folder).toBe(doc.indexDir);
+            expect(readFileSync(copy.path!, 'utf8')).toBe(user);
+            folders.push(path.relative(root, copy.folder!));
+        }
+        expect(folders[0]).toBe(folders[1]);
+    });
+
+    it('migrates an unambiguous legacy file only after the inventory can be saved', async () => {
+        const legacy = path.join(testData.tmpDir, 'docs', 'Vendor', 'Board', 'manual', 'manual.pdf');
+        fsUtils.writeTextFile(legacy, 'Existing manual');
+        const doc = manager.file.ensureDoc(webName, boardId, 'board');
+        doc.path = legacy;
+        const destination = doc.getDestinationPath();
+        expect(await manager.file.save()).toBe(ETextFileResult.Success);
+        jest.spyOn(manager.file, 'save').mockResolvedValueOnce(ETextFileResult.Error);
+        expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Error);
+        expect(fsUtils.fileExists(destination)).toBe(false);
+        expect(readFileSync(legacy, 'utf8')).toBe('Existing manual');
+        expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Success);
+        expect(fsUtils.fileExists(legacy)).toBe(false);
+        expect(readFileSync(destination, 'utf8')).toBe('Existing manual');
+        expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Unchanged);
+        expect(manager.file.getDoc(webName, boardId, 'board')!.path).toBe(destination);
+    });
+
+    it('detaches every owner of an ambiguous legacy file and preserves it for recovery', async () => {
+        const legacy = path.join(testData.tmpDir, 'docs', 'Vendor', 'Board', 'manual', 'manual.pdf');
+        const index = path.join(path.dirname(legacy), 'index.txt');
+        fsUtils.writeTextFile(legacy, 'Unknown owner');
+        fsUtils.writeTextFile(index, 'Legacy index');
+        const urls = ['https://example.com/a/manual.pdf', 'https://example.com/b/manual.pdf'];
+        for (const url of urls) {
+            manager.file.ensureDoc(url, boardId, 'board').path = legacy;
+        }
+        expect(await manager.file.save()).toBe(ETextFileResult.Success);
+        expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Success);
+        const books = await manager.getDocuments({ board: boardId });
+        expect(books.map(doc => doc.name)).toEqual(urls);
+        expect(books.map(doc => [doc.path, doc.error?.kind])).toEqual([[undefined, 'missing-file'], [undefined, 'missing-file']]);
+        expect(await manager.removeLocalCopy(books[0])).toBe(false);
+        await manager.importDocument(books[1], legacy);
+        expect(await manager.removeLocalCopy(books[1])).toBe(true);
+        expect(readFileSync(legacy, 'utf8')).toBe('Unknown owner');
+        expect(readFileSync(index, 'utf8')).toBe('Legacy index');
     });
 
     it('prepares common Arm PDF metadata and transfer arguments', async () => {
@@ -674,7 +802,7 @@ describe('DocManager', () => {
             const name = state === 'H' ? 'https://example.com/manual.html' : state === 'L' ? path.join(testData.tmpDir, 'local.pdf')
                 : state === 'P' ? '${CMSIS_PACK_ROOT}/manual.pdf' : webName;
             const doc = manager.file.ensureDoc(name, boardId, 'board');
-            const destination = path.join(testData.tmpDir, 'docs', 'Vendor', 'Board', 'manual', 'manual.pdf');
+            const destination = path.join(doc.indexDir!, 'manual.pdf');
             const external = path.join(testData.tmpDir, 'external.pdf');
             fsUtils.writeTextFile(external, 'External');
             if (state === 'directory') {

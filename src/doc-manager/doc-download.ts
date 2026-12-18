@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -37,6 +37,10 @@ interface ArmMetadata {
     version?: string;
     versionLabel?: string;
     _links?: { resources?: ArmResource[] };
+}
+
+function temporarySibling(destination: string): string {
+    return path.join(path.dirname(destination), `.${randomBytes(8).toString('hex')}.part`);
 }
 
 export class DocDownload {
@@ -104,9 +108,17 @@ export class DocDownload {
     }
 
     private async downloadArmDoc(url: URL, destination: string, requirePdf: boolean, armDocId: string, signal: AbortSignal, options: CsolutionApiV3.DownloadOptions) {
-        const { url: resource, resolvedVersion, versionLabel } = await this.getArmPdf(url, armDocId, signal);
+        // Retry a stalled metadata lookup once, leaving the original deadline in force for the PDF.
+        const firstAttempt = AbortSignal.timeout(15_000);
+        const { url: resource, resolvedVersion, versionLabel } = await this.getArmPdf(url, armDocId, AbortSignal.any([signal, firstAttempt]))
+            .catch(error => {
+                if (signal.aborted || !firstAttempt.aborted) {
+                    throw error;
+                }
+                return this.getArmPdf(url, armDocId, signal);
+            });
         await mkdir(path.dirname(destination), { recursive: true });
-        const temporary = `${destination}.${randomUUID()}.part`;
+        const temporary = temporarySibling(destination);
         try {
             const response = await this.fetchResponse(resource, signal, requirePdf ? 'application/pdf' : '*/*');
             await this.writeResponse(response, temporary, requirePdf, signal, options);
@@ -131,7 +143,7 @@ export class DocDownload {
             signal.throwIfAborted();
             await mkdir(path.dirname(destination), { recursive: true });
             signal.throwIfAborted();
-            const sibling = `${destination}.${randomUUID()}.part`;
+            const sibling = temporarySibling(destination);
             try {
                 await copyFile(temporary, sibling);
                 signal.throwIfAborted();

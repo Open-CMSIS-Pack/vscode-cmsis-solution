@@ -101,13 +101,10 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         }
 
         const localPath = doc.documentError?.kind === 'missing-file' ? undefined : doc.path;
-        const filePath = localPath ?? doc.name;
-        if (!filePath) {
-            return;
-        }
+        const filePath = localPath ?? (doc.mode === 'user' && !doc.isWeb() ? doc.path : doc.name);
 
         const locationType = doc.locationType;
-        const tooltip = [`\`${filePath}\``];
+        const tooltip = filePath ? [`\`${filePath}\``] : [];
         if (locationType === 'P' && doc.mode !== 'user') {
             const packId = this.docManager?.file.getDocParent(doc.parentId, doc.parentTag)?.packId;
             if (packId) {
@@ -144,13 +141,16 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
             if (isPdf) {
                 bookItem.addFeature('pdfDoc');
             }
-            if (doc.error) {
+            if (doc.error && doc.documentError?.kind !== 'timeout') {
                 bookItem.addFeature('docNeedsManualAdd');
             } else if (isPdf && !localPath) {
                 bookItem.addFeature('docNeedsDownload');
             }
         } else if (locationType === 'H') {
             bookItem.addFeature('webLink');
+            if (doc.requested && !localPath) {
+                bookItem.addFeature('docNeedsManualAdd');
+            }
         }
         if (doc.mode === 'user') {
             bookItem.addFeature('userDoc');
@@ -159,7 +159,7 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
             bookItem.addFeature('localCopy');
         }
 
-        const useCommand = isWebAddress(filePath) || !filePath.toLowerCase().endsWith('.md');
+        const useCommand = !filePath || isWebAddress(filePath) || !filePath.toLowerCase().endsWith('.md');
         if (useCommand) {
             bookItem.setAttribute('command', 'cmsis-csolution.openDocFile');
         }

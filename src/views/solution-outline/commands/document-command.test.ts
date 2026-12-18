@@ -125,6 +125,22 @@ describe('DocumentCommand', () => {
         expect(window.showErrorMessage).not.toHaveBeenCalled();
     });
 
+    it('fulfils a pending landing page request with a selected local PDF', async () => {
+        const node = nodeFor('board', 'book');
+        const docName = 'https://example.com/login';
+        node.setAttribute('docName', docName);
+        node.setAttribute('docLocationType', 'H');
+        node.setAttribute('features', 'docFile;webLink;docNeedsManualAdd');
+        const doc = await manager.addDocument({ board: 'Vendor::Selected' }, docName);
+        await manager.requestDocument(documentKey(doc.parentId, doc.parentTag, docName), { reason: 'Read the guide', prompt: false });
+        await commands.mockRunRegistered(DocumentCommand.importCommandId, node);
+        expect(window.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ filters: { Documents: ['md', 'pdf'] } }));
+        expect(window.showErrorMessage).not.toHaveBeenCalled();
+        const [stored] = await manager.getDocuments({ board: 'Vendor::Selected' });
+        expect(stored.requested).toBeUndefined();
+        expect(stored.path).toBe(path.join(doc.indexDir!, 'manual.pdf'));
+    });
+
     it.each(['webDoc', 'webLink'])(
         'ignores Download and Add document manually for an H book with the %s feature', async feature => {
             const node = nodeFor('board', 'book');
@@ -157,10 +173,10 @@ describe('DocumentCommand', () => {
             manager = new DocManager(undefined, new DocDownload());
             await manager.initialize(testData.tmpDir);
             solutionManager.getDocManager.mockReturnValue(manager);
-            const previousPath = path.join(testData.tmpDir, 'docs', 'Vendor', 'Selected', 'manual', 'manual.pdf');
-            fsUtils.writeTextFile(previousPath, 'Existing document');
             const isAdd = command === DocumentCommand.addCommandId;
-            const doc = await manager.addDocument({ board: 'Vendor::Selected' }, isAdd ? previousPath : name, { title: 'Original title' });
+            const doc = await manager.addDocument({ board: 'Vendor::Selected' }, isAdd ? localPath : name, { title: 'Original title' });
+            const previousPath = doc.getDestinationPath();
+            fsUtils.writeTextFile(previousPath, 'Existing document');
             doc!.mode = isAdd ? 'user' : undefined;
             doc!.path = previousPath;
             doc!.error = 'Previous error';
@@ -184,7 +200,7 @@ describe('DocumentCommand', () => {
             if (!approved) {
                 expect(manager.file.stringify()).toBe(before);
             } else {
-                const stored = manager.file.getDoc(isAdd ? previousPath : name, 'Vendor::Selected', 'board');
+                const stored = manager.file.getDoc(isAdd ? localPath : name, 'Vendor::Selected', 'board');
                 expect(stored?.path).toBe(previousPath);
                 expect(stored?.error).toBeUndefined();
                 expect(stored?.title).toBe(isAdd ? path.basename(localPath) : 'Original title');

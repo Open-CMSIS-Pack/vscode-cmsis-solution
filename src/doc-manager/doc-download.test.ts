@@ -118,7 +118,7 @@ describe('DocDownload', () => {
         await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
-    it('owns one timeout shared by Arm metadata and file transfer', async () => {
+    it('keeps the original Arm download deadline after retrying stalled metadata', async () => {
         const downloader = new DocDownload();
         const metadataUrl = new URL('https://documentation-service.arm.com/documentation/100230/latest');
         const downloadUrl = new URL('https://example.com/100230.pdf');
@@ -126,21 +126,23 @@ describe('DocDownload', () => {
         const signal = new AbortController().signal;
         const metadata = Response.json({ _links: { resources: [{ href: downloadUrl.href, extension: 'pdf', name: '100230.pdf' }] } });
         Object.defineProperty(metadata, 'url', { value: metadataUrl.href });
-        const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(signal);
+        const stalled = new AbortController();
+        const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(signal).mockReturnValueOnce(stalled.signal);
         const request = jest.spyOn(globalThis, 'fetch')
+            .mockImplementationOnce(async (_url, options) => {
+                stalled.abort(new DOMException('Stalled metadata', 'TimeoutError'));
+                options!.signal!.throwIfAborted();
+                throw new Error('Expected the first request to be cancelled');
+            })
             .mockResolvedValueOnce(metadata)
             .mockResolvedValueOnce(new Response('%PDF-test'));
 
         await downloader.downloadDocument(metadataUrl, destination, true, '100230');
 
-        expect(timeout).toHaveBeenCalledTimes(1);
-        expect(timeout).toHaveBeenCalledWith(120_000);
-        expect(request).toHaveBeenNthCalledWith(1, metadataUrl, {
-            signal, redirect: 'manual', headers: { Accept: 'application/json' },
-        });
-        expect(request).toHaveBeenNthCalledWith(2, downloadUrl, {
-            signal, redirect: 'manual', headers: { Accept: 'application/pdf' },
-        });
+        expect(timeout.mock.calls).toEqual([[120_000], [15_000]]);
+        expect(request.mock.calls.map(([url]) => url)).toEqual([metadataUrl, metadataUrl, downloadUrl]);
+        expect(request.mock.calls[1][1]?.signal).toBe(signal);
+        expect(request.mock.calls[2][1]?.signal).toBe(signal);
         expect((await stat(destination)).isFile()).toBe(true);
     });
 
@@ -175,7 +177,10 @@ describe('DocDownload', () => {
         const directory = await temporaryDirectory.mock.results[0].value;
         const temporary = path.join(directory, 'document');
         expect(output).toHaveBeenCalledWith(temporary, { flags: 'wx', mode: 0o600 });
-        expect(copy).toHaveBeenCalledWith(temporary, expect.stringContaining(`${destination}.`));
+        const sibling = String(copy.mock.calls[0][1]);
+        expect(copy).toHaveBeenCalledWith(temporary, sibling);
+        expect(path.dirname(sibling)).toBe(path.dirname(destination));
+        expect(path.basename(sibling)).toMatch(/^\.[a-f0-9]{16}\.part$/);
         expect(await readFile(destination, 'utf8')).toBe(content);
         expect((await stat(destination)).mode & 0o200).toBe(0o200);
         await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });

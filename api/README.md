@@ -44,7 +44,9 @@ V2 is unchanged; the additional methods below are available only in V3.
 `getDocuments()` reads the active target's device, board and core documentation from the
 inventory. It returns an empty list when no solution is loaded. Supply `{ device, board, cores }`
 to query explicitly using the full hardware names. Each result carries its `parent` and
-`name` and can be passed directly to the other document methods.
+`name` and can be passed directly to the other document methods. Equal titles and
+filenames can appear more than once. Only identical URLs (including query and
+fragment) or equal normalized local paths are combined in the results.
 
 ```typescript
 const manual = await api.addDocument({ device: 'NXP::LPC4300' }, pdfUrl, { format: 'pdf' });
@@ -58,6 +60,13 @@ without a filename extension. User-added Arm documentation under `{ common: 'arm
 appears for all targets. A download reuses the local copy by default. Pass `overwrite: true`
 to refresh it. The initiating caller can set `timeoutMs`, `maxBytes`, and `onProgress`.
 
+Use the returned `folder` for derived files. A board or device document's relative
+folder depends on its parent and source and is independent of registration order.
+For a local addition, `name` identifies the registration and `path` points to the
+inventory copy. You can move or delete the original after copying. The folder key
+uses the path relative to the pack root or home directory when possible, otherwise
+the normalized absolute path. Workspace names have no effect.
+
 For a manual behind a login, register its landing page and call
 `await api.requestDocument(manual, { reason: 'Read the register map' })`. The user can
 open the page and select the downloaded file. The promise returns the document with its
@@ -65,6 +74,21 @@ local path. Dismissing the prompt rejects with `error.kind === 'cancelled'` and 
 the request visible in the CMSIS view. `clearDocumentRequest` clears the mark.
 `importDocument(manual, localPath)` associates an existing file with the same URL.
 Omitting the path opens the file picker.
+
+To record a request without waiting for the user, set `prompt` to `false`.
+
+```typescript
+const result = await api.requestDocument(manual, {
+    reason: 'Read the register map',
+    prompt: false,
+});
+```
+
+This returns an available local copy immediately or saves the request and returns
+its `requested` details without opening a dialog, browser or file picker. Subscribe
+to `onDidChangeDocuments` and query `getDocuments` again to observe completion.
+A successful download or import clears the request. Omitting `prompt` or setting
+it to `true` keeps the interactive behavior.
 
 `removeLocalCopy` deletes the managed copy and its derived files and retains the reference.
 `removeDocument` deletes a user entry and its managed folder. Subscribe to
