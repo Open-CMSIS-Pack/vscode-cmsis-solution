@@ -18,11 +18,13 @@ jest.mock('vscode');
 
 import path from 'path';
 import * as vscode from 'vscode';
+import { URI } from 'vscode-uri';
 import { createItemCommand, solutionOutlineUriScheme, TreeViewProviderImpl } from './treeview-provider';
 import { COutlineItem } from './tree-structure/solution-outline-item';
 import { OpenCommand } from './commands/open-command';
 import { extensionContextFactory } from '../../vscode-api/extension-context.factories';
 import { FileChangeHandlers } from '../../vscode-api/file-watcher-provider';
+import * as pathUtils from '../../utils/path-utils';
 
 const sourceOpener = (): Pick<OpenCommand, 'resolveSourceFileCommand' | 'isConfigWizardCandidate'> => ({
     resolveSourceFileCommand: jest.fn(async uri => ({ command: 'vscode.open', title: 'Open', arguments: [uri] })),
@@ -103,6 +105,10 @@ describe('createItemCommand', () => {
 });
 
 describe('TreeViewProviderImpl tooltip rendering', () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
     it('uses markdown tooltip with theme icons enabled when tooltip text is available', () => {
         const provider = createProvider();
         const node = new COutlineItem('file');
@@ -114,6 +120,32 @@ describe('TreeViewProviderImpl tooltip rendering', () => {
 
         expect(String(tooltip)).toBe('tooltip with $(link-external)');
         expect(tooltip.supportThemeIcons).toBe(true);
+    });
+
+    it('passes a plain-text book tooltip to VS Code for file decoration', () => {
+        const provider = createProvider();
+        const node = new COutlineItem('book');
+        const documentPath = path.join('docs', 'guide.pdf');
+        node.setAttribute('label', 'Guide');
+        node.setAttribute('resourcePath', documentPath);
+        node.setAttribute('tooltip', documentPath);
+
+        const treeItem = provider.getTreeItem(node);
+
+        expect(treeItem.tooltip).toBe(documentPath);
+        expect(treeItem.resourceUri?.fsPath).toBe(vscode.Uri.file(documentPath).fsPath);
+    });
+
+    it('passes a plain-text path for a pack-sourced file so VS Code can append the decoration', () => {
+        const packRoot = path.resolve('packs');
+        jest.spyOn(pathUtils, 'getCmsisPackRoot').mockReturnValue(packRoot);
+        const provider = createProvider();
+        const node = new COutlineItem('file');
+        const filePath = URI.file(path.join(packRoot, 'Vendor', 'Device', '1.0.0', 'startup.c')).fsPath;
+        node.setAttribute('label', 'startup.c');
+        node.setAttribute('resourcePath', filePath);
+
+        expect(provider.getTreeItem(node).tooltip).toBe(filePath);
     });
 
     it('does not set a tooltip when tooltip text is missing', () => {

@@ -104,18 +104,13 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         const filePath = localPath ?? (doc.mode === 'user' && !doc.isWeb() ? doc.path : doc.name);
 
         const locationType = doc.locationType;
-        const tooltip = filePath ? [`\`${filePath}\``] : [];
-        if (locationType === 'P' && doc.mode !== 'user') {
-            const packId = this.docManager?.file.getDocParent(doc.parentId, doc.parentTag)?.packId;
-            if (packId) {
-                tooltip.push(`From pack: \`${packId}\``);
-            }
-        }
+        const tooltip = filePath ? [filePath] : [];
         if (doc.requested) {
             tooltip.push(`Requested: ${doc.requested.reason}`);
             hardwareItem.setAttribute('description', 'Document requested');
         }
-        if (doc.error) {
+        // Books without a resource URI cannot receive an error decoration.
+        if (!filePath && doc.error) {
             tooltip.push(`Error: ${doc.error}`);
         }
 
@@ -133,7 +128,7 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         bookItem.setAttribute('docLocationType', locationType);
         bookItem.setAttribute('docHasPath', localPath !== undefined ? '1' : '0');
         bookItem.setAttribute('docError', doc.error);
-        bookItem.setAttribute('tooltip', tooltip.join('\n\n'));
+        bookItem.setAttribute('tooltip', tooltip.join('\n'));
         bookItem.addFeature('docFile');
         if (locationType === 'W') {
             bookItem.addFeature('webDoc');
