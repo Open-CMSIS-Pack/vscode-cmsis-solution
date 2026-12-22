@@ -30,6 +30,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { spawn } from 'child_process';
 import { log } from '../utils/logger';
+import { CMSIS_TOOLBOX_FOLDER } from '../../manifest';
 
 let cachedVSCodeExecutablePath: string | undefined;
 
@@ -49,9 +50,12 @@ export type LaunchOptions = {
 }
 
 export const launchVsCode = async ({ vsCodeExecutablePath, testDirectories, defaultTimeoutMillis }: LaunchOptions): Promise<playwright.ElectronApplication> => {
-    // Disable authentication providers in test environment to avoid timeout errors
+    // Pack setup runs in an empty workspace before an Arm Tools environment is active.
+    const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') ?? 'PATH';
+    const toolboxBin = path.join(CMSIS_TOOLBOX_FOLDER, 'bin');
     const testEnv = {
         VSCODE_SKIP_GETTING_STARTED: 'true',
+        [pathKey]: [toolboxBin, process.env[pathKey]].filter(Boolean).join(path.delimiter),
     };
 
     return await launchElectron(vsCodeExecutablePath, [
