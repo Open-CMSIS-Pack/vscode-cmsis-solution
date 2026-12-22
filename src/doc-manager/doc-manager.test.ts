@@ -19,15 +19,54 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import { pathToFileURL, URL } from 'node:url';
 import { JsonFile } from '@open-cmsis-pack/cmsis-common/json-file';
-import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
+import { ETextFileResult, TextFile } from '@open-cmsis-pack/cmsis-common/text-file';
 import { DocManager } from './doc-manager';
 import { DocsYamlFile } from './docs-yaml-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { TestDataHandler } from '../__test__/test-data';
+import { textFileSystemFactory } from '../__test__/text-file-system';
 import { ArmDoc, armDocName } from './arm-docs';
 import { DocDownload } from './doc-download';
 import { documentKey } from './document-info';
 import * as fsUtils from '../utils/fs-utils';
+
+describe('DocManager solution inventory', () => {
+    const testData = new TestDataHandler();
+
+    afterAll(() => testData.dispose());
+
+    it('restores a managed copy and its registration when saving the removal fails', async () => {
+        const fileSystem = textFileSystemFactory();
+        TextFile.setFileSystem(fileSystem);
+        const manager = new DocManager();
+        try {
+            const solutionPath = path.join(testData.tmpDir, 'Example.csolution.yml');
+            const source = path.join(testData.tmpDir, 'manual.pdf');
+            fsUtils.writeTextFile(source, 'Original');
+            await manager.setActiveSolution(solutionPath);
+            const parent = { solution: 'active' } as const;
+            const added = await manager.addDocument(parent, source);
+            fsUtils.writeTextFile(path.join(added.indexDir!, 'companion.txt'), 'Companion');
+            fileSystem.write.mockImplementationOnce(() => { throw new Error('Access denied'); });
+            const key = { parent, name: added.name };
+            const changed = jest.fn();
+            manager.onDidChangeDocuments(changed);
+
+            await expect(manager.removeDocument(key)).rejects.toThrow('Access denied');
+
+            expect(readFileSync(added.path!, 'utf8')).toBe('Original');
+            expect(readFileSync(path.join(added.indexDir!, 'companion.txt'), 'utf8')).toBe('Companion');
+            expect(await manager.getDocuments(parent)).toMatchObject([{ ...key, path: added.path }]);
+            expect(changed).not.toHaveBeenCalled();
+            expect(await manager.removeDocument(key)).toBe(true);
+            expect(fsUtils.fileExists(added.indexDir)).toBe(false);
+            expect(readFileSync(source, 'utf8')).toBe('Original');
+        } finally {
+            manager.dispose();
+            TextFile.setFileSystem();
+        }
+    });
+});
 
 describe('DocManager catalog registration', () => {
     const testData = new TestDataHandler();

@@ -86,15 +86,22 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
     }
 
     public async importDocument(key: CsolutionApiV3.DocumentKey, localPath?: string, options?: { overwrite?: boolean }) {
+        const manager = this.solutionManager.getDocManager();
+        const activeSolution = manager.activeSolution;
         const source = localPath ?? await pickDocument('Select the downloaded document');
         if (!source) {
             throw new DocumentFailure('cancelled', 'Document selection cancelled.');
         }
-        return documentInfo(await this.solutionManager.getDocManager().importDocument(key, source, options));
+        if ('solution' in key.parent && manager.activeSolution !== activeSolution) {
+            throw new DocumentFailure('cancelled', 'The active solution changed.');
+        }
+        return documentInfo(await manager.importDocument(key, source, options));
     }
 
     public async requestDocument(key: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest) {
-        const info = documentInfo(await this.solutionManager.getDocManager().requestDocument(key, request));
+        const manager = this.solutionManager.getDocManager();
+        const activeSolution = manager.activeSolution;
+        const info = documentInfo(await manager.requestDocument(key, request));
         if (info.path || request.prompt === false) {
             return info;
         }
@@ -113,6 +120,9 @@ export class CsolutionApiV3Impl implements CsolutionApiV3 {
             }
         } else if (action !== select) {
             throw new DocumentFailure('cancelled', 'Document request dismissed.');
+        }
+        if ('solution' in key.parent && manager.activeSolution !== activeSolution) {
+            throw new DocumentFailure('cancelled', 'The active solution changed.');
         }
         return this.importDocument(key);
     }

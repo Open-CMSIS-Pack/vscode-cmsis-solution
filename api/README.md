@@ -1,3 +1,19 @@
+/**
+ * Copyright 2026 Arm Limited
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 # CMSIS Solution Extension API
 
 This API provides other VSCode extensions access to a subset of functionality implemented by the CMSIS Solution
@@ -47,6 +63,13 @@ to query explicitly using the full hardware names. Each result carries its `pare
 `name` and can be passed directly to the other document methods. Equal titles and
 filenames can appear more than once. Only identical URLs (including query and
 fragment) or equal normalized local paths are combined in the results.
+
+Use `{ solution: 'active' }` as the target or parent to list or add documents for the
+active solution. Pass the returned document to `removeDocument` to remove its entry and
+managed copy. The solution's inventory and managed copies live under its `.cmsis/`
+directory. A query returns an empty list when no solution is active. Adding or removing
+a solution document requires an active solution. Fetch fresh document keys after
+switching solutions.
 
 ```typescript
 const manual = await api.addDocument({ device: 'NXP::LPC4300' }, pdfUrl, { format: 'pdf' });

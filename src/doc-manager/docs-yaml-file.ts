@@ -85,6 +85,11 @@ export function localDocumentPath(source: string): string {
     return path.resolve(expandRootVars(source.startsWith('file://') ? fileURLToPath(source) : source));
 }
 
+export function managedDocsRoot(fileName: string, solution = false): string {
+    const docs = path.resolve(path.dirname(fileName), 'docs');
+    return solution ? path.join(docs, path.basename(fileName, '.docs.yml')) : docs;
+}
+
 // Use the path only as a registration key. The managed copy remains usable without the original.
 export function localSourceId(source: string): string {
     const file = localDocumentPath(source);
@@ -139,9 +144,15 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
     get parentTag(): string { return this.parent?.tag ?? ''; }
     get sourceId(): string | undefined { return this.getValue('source-id'); }
     set sourceId(value: string | undefined) { this.setValue('source-id', value); }
-    get path(): string | undefined { return this.getValue('path'); }
+    get path(): string | undefined {
+        const value = this.getValue('path');
+        return value && this.parentTag === 'solution' ? this.item?.resolvePath(value) : value;
+    }
     set path(value: string | undefined) {
-        this.setValue('path', value);
+        const fileName = this.item?.rootFileName;
+        const stored = value && fileName && this.parentTag === 'solution'
+            ? backToForwardSlashes(path.relative(path.dirname(fileName), value)) : value;
+        this.setValue('path', stored);
         if (value) {
             this.documentError = undefined;
             this.requested = undefined;
@@ -174,7 +185,7 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
             && !path.isAbsolute(relativeToPackRoot) ? 'P' : 'L';
     }
     get indexDir(): string | undefined {
-        if (this.parentTag !== 'device' && this.parentTag !== 'board') {
+        if (this.parentTag !== 'device' && this.parentTag !== 'board' && this.parentTag !== 'solution') {
             return this.legacyIndexDir;
         }
         const parent = getDocParentId(this.parentId, this.parentTag) ?? '';
@@ -186,7 +197,11 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
         const identity = ['v1', this.parentTag, parent, web ? 'url' : 'file', web ? source : this.sourceId ?? localSourceId(source)];
         const digest = createHash('sha256').update(identity.join('\0'), 'utf8').digest('hex').slice(0, 32);
         const prefix = basename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 16) || 'index';
-        return this.item?.resolvePath(path.join('docs', vendor, name, `${prefix}-${digest}`));
+        const directory = `${prefix}-${digest}`;
+        if (this.parentTag === 'solution' && this.item) {
+            return path.join(managedDocsRoot(this.item.rootFileName, true), directory);
+        }
+        return this.item?.resolvePath(path.join('docs', vendor, name, directory));
     }
 
     private get legacyIndexDir(): string | undefined {
@@ -277,12 +292,15 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
                 : this.format === undefined ? '' : `.${this.pathComponent(this.format, 'format')}`;
             return path.join(directory, `${this.commonBasename}${extension}`);
         }
-        if ((this.parentTag === 'device' || this.parentTag === 'board') && (this.isWeb() || this.mode === 'user')) {
-            const hardware = splitVendorNameId(this.parentId);
-            if (this.isWeb() || hardware?.vendor !== undefined) {
-                this.pathComponent(hardware?.vendor, 'vendor');
+        if ((this.parentTag === 'device' || this.parentTag === 'board' || this.parentTag === 'solution')
+            && (this.isWeb() || this.mode === 'user')) {
+            if (this.parentTag !== 'solution') {
+                const hardware = splitVendorNameId(this.parentId);
+                if (this.isWeb() || hardware?.vendor !== undefined) {
+                    this.pathComponent(hardware?.vendor, 'vendor');
+                }
+                this.pathComponent(hardware?.name, 'hardware name');
             }
-            this.pathComponent(hardware?.name, 'hardware name');
             const source = this.locationType === 'H' ? localPath ?? this.path ?? '' : this.name || this.path || '';
             const url = this.isWebDoc() ? this.downloadUrl : undefined;
             const fileName = url
@@ -291,7 +309,7 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
             this.pathComponent(path.basename(directory), 'basename');
             return path.join(directory, this.pathComponent(fileName, 'filename'));
         }
-        throw new Error('Only common documents and board or device web or user documents are supported.');
+        throw new Error('Only common documents and board, device or solution web or user documents are supported.');
     }
 
     private get commonBasename(): string {

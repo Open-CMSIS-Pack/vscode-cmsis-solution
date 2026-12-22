@@ -114,7 +114,7 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
         TextFile.setErrorReporter();
     } });
 
-    const docManager = new DocManager(path.join(context.extensionPath, 'dist', 'arm-docs.json'));
+    const docManager = new DocManager(path.join(context.extensionPath, 'dist', 'arm-docs.json'), undefined, fileWatcherProvider);
 
     // Companion Extensions
     type SerialMonitorExtension = {
