@@ -85,6 +85,20 @@ export function localDocumentPath(source: string): string {
     return path.resolve(expandRootVars(source.startsWith('file://') ? fileURLToPath(source) : source));
 }
 
+function parseLocalDocumentPath(source: string, expandVariables = false): path.ParsedPath {
+    // The source can come from an inventory written on a different operating system.
+    let file = source;
+    if (source.startsWith('file://')) {
+        const url = new URL(source);
+        const windows = !!url.hostname || /^\/[a-z](?::|%3a)(?:\/|$)/i.test(url.pathname);
+        file = fileURLToPath(url, { windows });
+    }
+    if (expandVariables) {
+        file = expandRootVars(file);
+    }
+    return (path.posix.isAbsolute(file) ? path.posix : path.win32).parse(file);
+}
+
 export function managedDocsRoot(fileName: string, solution = false): string {
     const docs = path.resolve(path.dirname(fileName), 'docs');
     return solution ? path.join(docs, path.basename(fileName, '.docs.yml')) : docs;
@@ -288,7 +302,7 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
         }
         if (this.parentTag === 'common') {
             const extension = this.locationType === 'H'
-                ? path.extname(this.pathComponent(path.basename(localPath ?? this.path ?? ''), 'filename'))
+                ? path.posix.extname(this.pathComponent(parseLocalDocumentPath(localPath ?? this.path ?? '').base, 'filename'))
                 : this.format === undefined ? '' : `.${this.pathComponent(this.format, 'format')}`;
             return path.join(directory, `${this.commonBasename}${extension}`);
         }
@@ -301,11 +315,12 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
                 }
                 this.pathComponent(hardware?.name, 'hardware name');
             }
-            const source = this.locationType === 'H' ? localPath ?? this.path ?? '' : this.name || this.path || '';
+            const reference = this.name || this.path || '';
+            const source = getWebLocationType(reference, this.format) === 'H' ? localPath ?? this.path ?? '' : reference;
             const url = this.isWebDoc() ? this.downloadUrl : undefined;
             const fileName = url
                 ? url.pathname.endsWith('/') ? undefined : decodeURIComponent(path.posix.basename(url.pathname))
-                : path.basename(expandRootVars(source.startsWith('file://') ? fileURLToPath(source) : source));
+                : parseLocalDocumentPath(source, true).base;
             this.pathComponent(path.basename(directory), 'basename');
             return path.join(directory, this.pathComponent(fileName, 'filename'));
         }
@@ -336,7 +351,7 @@ class DocRefWrap extends CTreeItemWrap implements IDocRef {
     private getBasename(source: string, locationType: string): string {
         return locationType === 'W' || locationType === 'H'
             ? path.posix.parse(new URL(source.startsWith('www.') ? `https://${source}` : source).pathname).name || 'index'
-            : path.parse(source.startsWith('file://') ? fileURLToPath(source) : source).name;
+            : parseLocalDocumentPath(source).name;
     }
 }
 

@@ -35,6 +35,34 @@ describe('DocManager solution inventory', () => {
 
     afterAll(() => testData.dispose());
 
+    it('reopens and removes a Windows-created solution document using its original storage key', async () => {
+        const manager = new DocManager();
+        try {
+            const solutionPath = path.join(testData.tmpDir, 'WindowsExample.csolution.yml');
+            const cmsisDir = path.join(testData.tmpDir, '.cmsis');
+            const folder = path.join(cmsisDir, 'docs', 'WindowsExample', 'reference.manual-b7fa31fa23b838b17636024f7757739f');
+            const copy = path.join(folder, 'reference.manual.pdf');
+            fsUtils.writeTextFile(copy, 'Managed copy');
+
+            const parent = { solution: 'active' } as const;
+            const name = 'C:\\Users\\Engineer\\Long Documents\\reference.manual.pdf';
+            const inventory = new DocsYamlFile(path.join(cmsisDir, 'WindowsExample.docs.yml'));
+            const doc = inventory.ensureDoc(name, 'active', 'solution');
+            doc.mode = 'user';
+            doc.sourceId = 'home/Long Documents/reference.manual.pdf';
+            doc.path = copy;
+            expect(await inventory.save()).toBe(ETextFileResult.Success);
+
+            await manager.setActiveSolution(solutionPath);
+            expect(await manager.getDocuments(parent)).toMatchObject([{ parent, name, folder, path: copy }]);
+            expect(await manager.removeDocument({ parent, name })).toBe(true);
+            expect(await manager.getDocuments(parent)).toEqual([]);
+            expect(fsUtils.fileExists(folder)).toBe(false);
+        } finally {
+            manager.dispose();
+        }
+    });
+
     it('restores a managed copy and its registration when saving the removal fails', async () => {
         const fileSystem = textFileSystemFactory();
         TextFile.setFileSystem(fileSystem);
