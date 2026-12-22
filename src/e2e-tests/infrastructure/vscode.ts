@@ -30,6 +30,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { spawn } from 'child_process';
 import { log } from '../utils/logger';
+import { CMSIS_TOOLBOX_FOLDER } from '../../manifest';
 
 let cachedVSCodeExecutablePath: string | undefined;
 
@@ -49,9 +50,12 @@ export type LaunchOptions = {
 }
 
 export const launchVsCode = async ({ vsCodeExecutablePath, testDirectories, defaultTimeoutMillis }: LaunchOptions): Promise<playwright.ElectronApplication> => {
-    // Disable authentication providers in test environment to avoid timeout errors
+    // Pack setup runs in an empty workspace before an Arm Tools environment is active.
+    const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') ?? 'PATH';
+    const toolboxBin = path.join(CMSIS_TOOLBOX_FOLDER, 'bin');
     const testEnv = {
         VSCODE_SKIP_GETTING_STARTED: 'true',
+        [pathKey]: [toolboxBin, process.env[pathKey]].filter(Boolean).join(path.delimiter),
     };
 
     return await launchElectron(vsCodeExecutablePath, [
@@ -89,6 +93,16 @@ const getCodeCliExecutableRelativePath = (platform: typeof process.platform): st
     }
 };
 
+const spawnCodeCli = (executable: string, args: string[]) => {
+    if (process.platform === 'win32') {
+        // The Windows CLI is a .cmd file. Quote paths for profiles and workspaces with spaces.
+        const command = [executable, ...args].map(arg => `"${arg}"`).join(' ');
+        return spawn(command, { shell: true, stdio: 'pipe' });
+    }
+
+    return spawn(executable, args, { stdio: 'pipe' });
+};
+
 export const installExtension = async ({ extensionId, vsCodeExecutablePath, testDirectories }: InstallExtensionOptions): Promise<void> => {
     const codeCliExecutablePath = path.resolve(path.dirname(vsCodeExecutablePath), getCodeCliExecutableRelativePath(process.platform));
 
@@ -103,13 +117,10 @@ export const installExtension = async ({ extensionId, vsCodeExecutablePath, test
     }
 
     try {
-        const process = spawn(codeCliExecutablePath, [
+        const process = spawnCodeCli(codeCliExecutablePath, [
             `--extensions-dir=${testDirectories.extensions}`,
             `--install-extension=${extensionId}`,
-        ], {
-            shell: true,
-            stdio: 'pipe'
-        });
+        ]);
 
         let stdout = '';
         let stderr = '';
@@ -151,16 +162,13 @@ export const openWorkspaceInExistingWindow = async ({ testDirectories, workspace
 
     log('info', '🔄 Opening workspace in existing VS Code window:', workspaceDir);
 
-    const codeCliProcess = spawn(codeCliExecutablePath, [
+    const codeCliProcess = spawnCodeCli(codeCliExecutablePath, [
         `--user-data-dir=${testDirectories.userData}`,
         `--extensions-dir=${testDirectories.extensions}`,
         '--reuse-window',
         '--skip-add-to-recently-opened',
         workspaceDir,
-    ], {
-        shell: true,
-        stdio: 'pipe'
-    });
+    ]);
 
     let stderr = '';
 
