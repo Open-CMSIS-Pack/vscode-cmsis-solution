@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { constructor } from '@open-cmsis-pack/cmsis-common/constructor';
 import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
-import { Disposable, Event, EventEmitter, RelativePattern } from 'vscode';
+import { Event, EventEmitter } from 'vscode';
 import { expandRootVars, getCmsisPackRoot, getFileNameNoExt, pathIsAncestor, pathsEqual } from '../utils/path-utils';
 import * as fsUtils from '../utils/fs-utils';
 import { splitPackId } from '../data-manager/pack-data';
@@ -29,12 +29,10 @@ import { DocDownload } from './doc-download';
 import type { CsolutionApiV3 } from '../../api/csolution';
 import type { Device } from '../json-rpc/csolution-rpc-client';
 import { documentKey, documentInfo, DocumentFailure } from './document-info';
-import { FileWatcherProvider } from '../vscode-api/file-watcher-provider';
 
 type DeviceDocumentInfo = Pick<Device, 'ADI' | 'npu'>;
 
 export type DocumentConfirmation = (existingPaths: readonly string[]) => Promise<boolean>;
-const MISSING_LOCAL_DOCUMENT = 'File not exists';
 
 class DocumentInventory {
     readonly file: DocsYamlFile;
@@ -65,7 +63,6 @@ export interface DocManager {
     getBooks(parentId: string, parentTag: string, cbuild?: CTreeItem, device?: DeviceDocumentInfo, cores?: readonly string[]): readonly IDocRef[];
     getArmBooks(cbuild?: CTreeItem, device?: DeviceDocumentInfo): readonly IDocRef[];
     getDocuments(target: CsolutionApiV3.DocumentTarget, device?: DeviceDocumentInfo): Promise<CsolutionApiV3.DocumentInfo[]>;
-    refreshDocuments(changedPath?: string): Promise<void>;
     addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions, confirm?: DocumentConfirmation): Promise<IDocRef>;
     downloadDocument(key: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions, confirm?: DocumentConfirmation): Promise<IDocRef>;
     importDocument(key: CsolutionApiV3.DocumentKey, localPath: string, options?: { overwrite?: boolean }, confirm?: DocumentConfirmation): Promise<IDocRef>;
@@ -79,18 +76,16 @@ export interface DocManager {
 class DocManagerImpl implements DocManager {
     private readonly globalInventory = new DocumentInventory();
     private activeInventory?: DocumentInventory;
-    private solutionWatcher?: Disposable;
     private readonly changeEmitter = new EventEmitter<CsolutionApiV3.DocumentsChangeEvent>();
     public readonly onDidChangeDocuments = this.changeEmitter.event;
 
     private readonly armDocs: ArmDocs;
 
-    constructor(catalogFileName?: string, private readonly downloader = new DocDownload(), private readonly fileWatcher?: FileWatcherProvider) {
+    constructor(catalogFileName?: string, private readonly downloader = new DocDownload()) {
         this.armDocs = new ArmDocs(catalogFileName);
     }
 
     dispose(): void {
-        this.solutionWatcher?.dispose();
         this.activeInventory?.cancellation?.abort();
         this.activeInventory = undefined;
         this.changeEmitter.dispose();
@@ -103,8 +98,6 @@ class DocManagerImpl implements DocManager {
         if (this.activeSolution?.path === solutionPath) {
             return;
         }
-        this.solutionWatcher?.dispose();
-        this.solutionWatcher = undefined;
         this.activeInventory?.cancellation?.abort();
         this.activeInventory = undefined;
         if (!solutionPath) {
@@ -116,16 +109,10 @@ class DocManagerImpl implements DocManager {
         const stem = getFileNameNoExt(solutionPath);
         const inventory = new DocumentInventory(path.join(directory, '.cmsis', `${stem}.docs.yml`), { path: solutionPath });
         this.activeInventory = inventory;
-        const refresh = (changedPath: string) => {
-            if (this.activeInventory === inventory && (pathsEqual(changedPath, inventory.file.fileName)
-                || pathIsAncestor(inventory.managedRoot, changedPath))) {
-                void this.refreshInventory(inventory, changedPath).catch(console.error);
-            }
-        };
-        this.solutionWatcher = this.fileWatcher?.watchFiles(new RelativePattern(directory, '.cmsis/{*.docs.yml,docs/**/*}'), {
-            onCreate: refresh, onChange: refresh, onDelete: refresh,
-        });
-        await this.refreshInventory(inventory);
+        await this.queueUpdate(inventory, () => this.loadDocuments(inventory));
+        if (this.activeInventory === inventory) {
+            this.changeEmitter.fire({});
+        }
     }
 
     getSolutionBooks(solutionPath: string): readonly IDocRef[] {
@@ -151,11 +138,6 @@ class DocManagerImpl implements DocManager {
             return ETextFileResult.Error;
         }
         this.addArmBooks();
-        for (const parent of this.file.getDocParents()) {
-            for (const doc of parent.docs) {
-                this.checkLocalPath(doc);
-            }
-        }
         return this.migrateLegacyCopies(true);
     }
 
@@ -219,20 +201,6 @@ class DocManagerImpl implements DocManager {
                     console.error('Failed to remove the redundant document copy', obsolete, error);
                 }
             }
-        }
-    }
-
-    private checkLocalPath(doc: IDocRef): void {
-        if (doc.path === undefined) {
-            return;
-        }
-        const hadMissingPathError = doc.error === MISSING_LOCAL_DOCUMENT;
-        if (!fsUtils.fileExists(doc.path) || !fsUtils.getFileStats(doc.path).isFile()) {
-            if (!hadMissingPathError || doc.documentError?.kind !== 'missing-file') {
-                doc.documentError = new DocumentFailure('missing-file', MISSING_LOCAL_DOCUMENT).error;
-            }
-        } else if (hadMissingPathError) {
-            doc.documentError = undefined;
         }
     }
 
@@ -317,38 +285,6 @@ class DocManagerImpl implements DocManager {
             && await this.migrateLegacyCopies() === ETextFileResult.Error) {
             throw new DocumentFailure('unknown', 'Failed to save the migrated document inventory.');
         }
-    }
-
-    async refreshDocuments(changedPath?: string): Promise<void> {
-        await this.refreshInventory(this.globalInventory, changedPath);
-    }
-
-    private refreshInventory(inventory: DocumentInventory, changedPath?: string): Promise<void> {
-        return this.queueUpdate(inventory, async () => {
-            const { file } = inventory;
-            const refreshAll = !changedPath || pathsEqual(changedPath, file.fileName);
-            await this.loadDocuments(inventory);
-            if (inventory.solution && inventory !== this.activeInventory) {
-                return;
-            }
-            const docs = inventory.solution ? file.getDocs('active', 'solution') : file.getDocParents().flatMap(parent => parent.docs);
-            const affected = docs.filter(doc => refreshAll || (doc.path && changedPath
-                && (pathsEqual(changedPath, doc.path) || pathIsAncestor(changedPath, doc.path))));
-            for (const doc of affected) {
-                this.checkLocalPath(doc);
-            }
-            if (file.isModified() && (!inventory.solution || file.exists())) {
-                await this.saveDocuments(inventory);
-            }
-            if (inventory.solution && inventory !== this.activeInventory) {
-                return;
-            }
-            if (refreshAll) {
-                this.changeEmitter.fire({});
-            } else if (affected.length) {
-                this.changeEmitter.fire({ documents: affected.map(doc => documentKey(doc.parentId, doc.parentTag, doc.name)) });
-            }
-        });
     }
 
     async getDocuments(target: CsolutionApiV3.DocumentTarget, device?: DeviceDocumentInfo): Promise<CsolutionApiV3.DocumentInfo[]> {

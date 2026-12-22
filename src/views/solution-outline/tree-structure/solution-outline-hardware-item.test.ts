@@ -372,46 +372,6 @@ describe('HardwareItemBuilder', () => {
         expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'localCopy']);
     });
 
-    it.each(['managed', 'external'] as const)('shows Add document manually after a %s PDF is deleted and documents refresh', async storage => {
-        const csolution = new CSolution();
-        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
-        const parentId = 'Vendor::Device';
-        csolution.getCbuildTop()!.setValue('device', parentId);
-        const name = 'https://example.com/manual.pdf';
-        const doc = docManager.file.ensureDoc(name, parentId, 'device');
-        const localPath = storage === 'managed' ? doc.getDestinationPath() : path.join(testDataHandler.tmpDir, 'external.pdf');
-        doc.path = localPath;
-        fsUtils.writeTextFile(localPath, '%PDF-1.7');
-        expect(await docManager.file.save()).toBe(ETextFileResult.Success);
-
-        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
-        const book = () => builder.createHardwareNodes(csolution).get(parentId)!.getChildren()
-            .find(item => item.getAttribute('docName') === name)!;
-        expect(book().getAttribute('features')).toBe(storage === 'managed' ? 'docFile;webDoc;pdfDoc;localCopy' : 'docFile;webDoc;pdfDoc');
-        expect(book().getAttribute('docHasPath')).toBe('1');
-
-        const changed = jest.fn();
-        docManager.onDidChangeDocuments(changed);
-        fsUtils.deleteFileIfExists(localPath);
-        await docManager.refreshDocuments(localPath);
-
-        expect(changed).toHaveBeenCalledWith({ documents: [documentKey(parentId, 'device', name)] });
-        const refreshed = book();
-        expect(refreshed.getAttribute('features')).toBe('docFile;webDoc;pdfDoc;docNeedsManualAdd');
-        expect(refreshed.getAttribute('docHasPath')).toBe('0');
-        expect(refreshed.getAttribute('docPath')).toBe(name);
-        expect(refreshed.getAttribute('docError')).toBe('File not exists');
-        expect(docManager.file.getDoc(name, parentId, 'device')).toEqual(expect.objectContaining({ path: localPath }));
-        expect(await docManager.getDocuments({ device: parentId })).toContainEqual(expect.objectContaining({
-            name, error: expect.objectContaining({ kind: 'missing-file' }),
-        }));
-
-        fsUtils.writeTextFile(localPath, '%PDF-1.7');
-        await docManager.refreshDocuments(localPath);
-        expect(book().getAttribute('features')).toBe(storage === 'managed' ? 'docFile;webDoc;pdfDoc;localCopy' : 'docFile;webDoc;pdfDoc');
-        expect(book().getAttribute('docError')).toBeUndefined();
-    });
-
     it('offers inline manual add for a W non-PDF error and excludes H errors', async () => {
         const csolution = new CSolution();
         expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);

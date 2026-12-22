@@ -74,8 +74,8 @@ previous copy and records the failure. The outline owns its overwrite prompts, a
 V3's `requestDocument` owns the prompt to obtain a document manually.
 
 `removeLocalCopy` deletes the managed folder and keeps the URL. `removeDocument`
-removes a user entry and its managed folder. Inventory saves and external file
-changes notify consumers. [V3 document API](../api/README.md#target-documents)
+removes a user entry and its managed folder. Inventory updates notify consumers.
+[V3 document API](../api/README.md#target-documents)
 
 Open Documentation reads the current inventory and opens the local file when it
 exists. Otherwise it opens the original document URL.

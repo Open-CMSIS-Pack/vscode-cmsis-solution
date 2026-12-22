@@ -173,51 +173,6 @@ describe('DocManager catalog registration', () => {
             path: customPath, error: 'Previous download failed',
         }));
     });
-
-    it.each(['common', 'board', 'device'])('validates all %s document paths and clears only recovered missing-file errors', async parentTag => {
-        const parentId = parentTag === 'common' ? 'arm-docs' : `Vendor::${parentTag}`;
-        const name = 'https://example.com/manual.pdf';
-        const missingPath = path.join(testData.tmpDir, 'missing.pdf');
-        const existingPath = path.join(testData.tmpDir, 'existing.pdf');
-        fsUtils.writeTextFile(existingPath, '%PDF-1.7');
-        const missing = manager.file.ensureDoc(name, parentId, parentTag);
-        missing.path = missingPath;
-        missing.mode = 'user';
-        missing.error = 'Download failed';
-        const existing = manager.file.ensureDoc('existing.pdf', parentId, parentTag);
-        existing.path = existingPath;
-        existing.error = 'Unrelated error';
-        const noPath = manager.file.ensureDoc('https://example.com/online.html', parentId, parentTag);
-        const noPathError = manager.file.ensureDoc('https://example.com/failed.pdf', parentId, parentTag);
-        noPathError.error = 'HTTP 404';
-        expect(await manager.file.save()).toBe(ETextFileResult.Success);
-
-        expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Success);
-
-        const reloaded = new DocsYamlFile(manager.file.fileName);
-        expect(await reloaded.load()).toBe(ETextFileResult.Success);
-        expect(reloaded.getDoc(name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: missingPath, error: 'File not exists', mode: 'user',
-        }));
-        expect(reloaded.getDoc(existing.name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: existingPath, error: 'Unrelated error',
-        }));
-        expect(reloaded.getDoc(noPath.name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: undefined, error: undefined,
-        }));
-        expect(reloaded.getDoc(noPathError.name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: undefined, error: 'HTTP 404',
-        }));
-
-        fsUtils.writeTextFile(missingPath, '%PDF-1.7');
-        expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Success);
-
-        expect(await reloaded.load()).toBe(ETextFileResult.Success);
-        expect(reloaded.getDoc(name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: missingPath, error: undefined, mode: 'user',
-        }));
-        expect(reloaded.getDoc(existing.name, parentId, parentTag)?.error).toBe('Unrelated error');
-    });
 });
 
 describe('DocManager', () => {
@@ -762,16 +717,8 @@ describe('DocManager', () => {
         const key = documentKey(deviceId, 'device', webName);
         await manager.addDocument(key.parent, key.name, { title: 'My manual' });
         const arm = await manager.addDocument({ common: 'arm-docs' }, 'https://developer.arm.com/documentation/123456/latest');
-        const changed = jest.fn();
-        manager.onDidChangeDocuments(changed);
-        const otherWindow = new DocsYamlFile(manager.file.fileName);
-        await otherWindow.load();
-        otherWindow.getDoc(webName, deviceId, 'device')!.category = 'reference';
-        await otherWindow.save();
-        await manager.refreshDocuments(otherWindow.fileName);
-        expect(changed).toHaveBeenCalledWith({});
         expect(await manager.getDocuments({ device: deviceId })).toEqual([
-            expect.objectContaining({ name: webName, title: 'My manual', category: 'reference', user: true }),
+            expect.objectContaining({ name: webName, title: 'My manual', user: true }),
             expect.objectContaining({ arm: expect.objectContaining({ id: 'ihi0029' }) }),
             expect.objectContaining({ name: arm.name, arm: expect.objectContaining({ id: '123456', version: 'latest' }) }),
         ]);
