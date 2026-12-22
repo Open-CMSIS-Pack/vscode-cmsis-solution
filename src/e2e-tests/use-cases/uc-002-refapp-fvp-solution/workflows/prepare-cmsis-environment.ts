@@ -18,12 +18,21 @@ import { TerminalDriver } from '../../../drivers/Terminal-driver';
 import { VsCodeDriver } from '../../../infrastructure/vscode-driver';
 import * as fs from 'fs-extra';
 import * as path from 'path';
+import { CMSIS_TOOLBOX_FOLDER } from '../../../../manifest';
 import type {
     CreateSolutionFixture,
     RequiredPack,
 } from './wf-001-refapp-fvp-solution';
 
 const PACK_INDEX_URL = 'https://www.keil.com/pack/index.pidx';
+
+// Pack setup runs before a solution environment is active. Use the bundled executable
+// without relying on the integrated terminal's PATH.
+const isWindows = process.platform === 'win32';
+const cpackgetPath = path.join(CMSIS_TOOLBOX_FOLDER, 'bin', isWindows ? 'cpackget.exe' : 'cpackget');
+const cpackgetCommand = isWindows
+    ? `& '${cpackgetPath.replaceAll("'", "''")}'`
+    : `'${cpackgetPath.replaceAll("'", "'\"'\"'")}'`;
 
 export const prepareCmsisEnvironment = async (
     vsCodeDriver: VsCodeDriver,
@@ -41,6 +50,10 @@ export const prepareCmsisEnvironment = async (
         await terminalDriver.runCommand(
             `python -m pip install ${fixture.required_python_packages.join(' ')}`,
         );
+    }
+
+    if (!await fs.pathExists(cpackgetPath)) {
+        throw new Error(`Bundled cpackget not found at ${cpackgetPath}. Run npm ci before the E2E tests.`);
     }
 
     await preparePackRoot(terminalDriver);
@@ -68,7 +81,7 @@ const preparePackRoot = async (
     terminalDriver: TerminalDriver,
 ): Promise<void> => {
     const listResult = await terminalDriver.runCommand(
-        'cpackget list --quiet',
+        `${cpackgetCommand} list --quiet`,
         {
             allowFailure: true,
         },
@@ -76,12 +89,12 @@ const preparePackRoot = async (
 
     if (listResult.exitCode !== 0) {
         await terminalDriver.runCommand(
-            `cpackget init ${PACK_INDEX_URL}`,
+            `${cpackgetCommand} init ${PACK_INDEX_URL}`,
         );
     }
 
     await terminalDriver.runCommand(
-        'cpackget update-index',
+        `${cpackgetCommand} update-index`,
     );
 };
 
@@ -95,7 +108,7 @@ const installPack = async (
         : '';
 
     await terminalDriver.runCommand(
-        `cpackget add "${source}"${agreeLicense}`,
+        `${cpackgetCommand} add "${source}"${agreeLicense}`,
     );
 };
 
