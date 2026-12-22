@@ -48,7 +48,7 @@ describe('provideFileDecoration', () => {
         ['P', 'Pack sourced'],
         ['L', 'Local document'],
         ['W', 'Web document'],
-        ['H', 'Web page'],
+        ['H', 'Hyperlink to a web page'],
     ])('decorates documents with location %s', (locationType, tooltip) => {
         const root = new COutlineItem('root');
         const book = root.createChild('book');
@@ -81,7 +81,7 @@ describe('provideFileDecoration', () => {
         ['P', '1', 'Pack sourced'],
         ['L', '1', 'Local document'],
         ['W', '0', 'Web document'],
-        ['H', '0', 'Web page'],
+        ['H', '0', 'Hyperlink to a web page'],
         ['W', '1', undefined],
         ['H', '1', undefined],
     ])('prioritizes errors and restores location %s with path flag %s after clearing', (locationType, hasPath, tooltip) => {
@@ -132,8 +132,8 @@ describe('provideFileDecoration', () => {
         const result = treeViewDecorationProvider.provideFileDecoration(uri);
 
         expect(result).toEqual({
-            badge: TreeViewFileDecorationProvider.badge,
-            tooltip: TreeViewFileDecorationProvider.tooltip,
+            badge: 'P',
+            tooltip: 'Pack sourced',
             color: { id: TreeViewFileDecorationProvider.themeColor },
         });
     });

@@ -224,6 +224,7 @@ describe('HardwareItemBuilder', () => {
                 doc.error = 'Document unavailable';
             } else if (name === 'user.pdf') {
                 doc.mode = 'user';
+                doc.error = 'File not exists';
             }
         }
         const builder = new HardwareItemBuilder(csolution, undefined, docManager);
@@ -253,8 +254,10 @@ describe('HardwareItemBuilder', () => {
         expect(books.map(book => book.getAttribute('docLocationType'))).toEqual(['W', 'H', 'L', 'L']);
         expect(books.map(book => book.getAttribute('docHasPath'))).toEqual(['1', '0', '0', '0']);
         expect(books[0].getAttribute('docError')).toBe('Document unavailable');
-        expect(books[0].getAttribute('tooltip')).toBe(`\`${selectedPath}\`\n\nError: Document unavailable`);
-        expect(books[1].getAttribute('tooltip')).toBe(`\`${names[1]}\``);
+        expect(books[0].getAttribute('tooltip')).toBe(selectedPath);
+        expect(books[1].getAttribute('tooltip')).toBe(names[1]);
+        expect(books[3].getAttribute('resourcePath')).toBeUndefined();
+        expect(books[3].getAttribute('tooltip')).toBe('Error: File not exists');
         expect(books.map(book => book.getAttribute('command'))).toEqual([
             undefined,
             'cmsis-csolution.openDocFile',
@@ -334,7 +337,7 @@ describe('HardwareItemBuilder', () => {
         await docManager.addDocument({ device }, name);
         await docManager.requestDocument(key, { reason: 'Read the guide', prompt: false });
         expect(book().getAttribute('description')).toBe('Requested');
-        expect(book().getAttribute('tooltip')).toContain('Read the guide');
+        expect(book().getAttribute('tooltip')).toBe(`${name}\nRequested: Read the guide`);
         expect(book().getAttribute('features')).toContain('docNeedsManualAdd');
         await docManager.clearDocumentRequest(key);
         expect(book().getAttribute('features')).not.toContain('docNeedsManualAdd');
@@ -466,7 +469,7 @@ describe('HardwareItemBuilder', () => {
         expect(book?.getAttribute('docPath')).toBe(names[0]);
     });
 
-    it.each([undefined, 'user'] as const)('shows the owning pack only for non-user pack documents (mode: %s)', async mode => {
+    it.each([undefined, 'user'] as const)('uses the path as the pack document tooltip (mode: %s)', async mode => {
         const csolution = new CSolution();
         await csolution.load(cSolFile);
         const parentId = csolution.getDeviceNameWithVendor();
@@ -482,11 +485,7 @@ describe('HardwareItemBuilder', () => {
         expect(book.getAttribute('resourcePath')).toBe(doc.path);
         expect(book.getAttribute('iconPath')).toBeUndefined();
         expect(book.getAttribute('docLocationType')).toBe('P');
-        expect(book.getAttribute('tooltip')).toBe(mode === 'user' ? `\`${doc.path}\`` : `\`${doc.path}\`\n\nFrom pack: \`${packId}\``);
-
-        docManager.file.getDocParent(parentId, 'device')!.item!.setValue('pack', undefined);
-        const bookWithoutPack = builder.createHardwareNodes(csolution).get(parentId)!.getChildren()[0];
-        expect(bookWithoutPack.getAttribute('tooltip')).toBe(`\`${doc.path}\``);
+        expect(book.getAttribute('tooltip')).toBe(doc.path);
     });
 
     it.each(['Vendor::Device', 'Device'])('shows %s inventory without a supplied build tree', async parentId => {
