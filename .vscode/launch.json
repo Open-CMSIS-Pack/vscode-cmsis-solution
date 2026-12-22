@@ -7,6 +7,7 @@
         {
             "name": "Desktop Extension",
             "type": "extensionHost",
+            "autoAttachChildProcesses": true,
             "request": "launch",
             "args": [
                 "--extensionDevelopmentPath=${workspaceFolder}",
