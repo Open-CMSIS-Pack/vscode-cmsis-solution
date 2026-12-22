@@ -332,7 +332,8 @@ class DocManagerImpl implements DocManager {
                 return;
             }
             const docs = inventory.solution ? file.getDocs('active', 'solution') : file.getDocParents().flatMap(parent => parent.docs);
-            const affected = docs.filter(doc => refreshAll || (doc.path && pathsEqual(changedPath, doc.path)));
+            const affected = docs.filter(doc => refreshAll || (doc.path && changedPath
+                && (pathsEqual(changedPath, doc.path) || pathIsAncestor(changedPath, doc.path))));
             for (const doc of affected) {
                 this.checkLocalPath(doc);
             }
