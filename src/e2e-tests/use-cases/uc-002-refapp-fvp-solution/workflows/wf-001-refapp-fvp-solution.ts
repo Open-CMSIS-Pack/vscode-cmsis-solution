@@ -560,18 +560,21 @@ export const runWf001RefAppFVPSolution = async (
                 .getRoleByName('tab', { name: 'Debug Console' })
                 .click();
 
+            // VS Code only renders the visible rows of the Debug Console. Filter the
+            // full output, then check the tree so the filter input cannot match itself.
+            const debugConsole = vsCodeDriver.page.getRoleByName('tree', { name: 'Debug Console' });
+            const filter = vsCodeDriver.page.getLocator('.part.panel').getByPlaceholder(/^Filter /);
+            const expectDebugOutput = async (expected: string) => {
+                await filter.fill(expected);
+                try {
+                    await expect(debugConsole).toContainText(expected, { timeout: DEFAULT_TIMEOUT_MS });
+                } finally {
+                    await filter.clear();
+                }
+            };
+
             // 2. Verify debugger started and execution reached main()
-            const debugConsole =
-                vsCodeDriver.page.getLocator('#workbench\\.panel\\.repl');
-
-            await expect(debugConsole).toBeVisible({
-                timeout: DEFAULT_TIMEOUT_MS,
-            });
-
-            await expect(debugConsole).toContainText(
-                fixture.expected_debug.output_contains,
-                { timeout: DEFAULT_TIMEOUT_MS },
-            );
+            await expectDebugOutput(fixture.expected_debug.output_contains);
 
             // 3. Stop debugger
             const stopButton = vsCodeDriver.page.getLocator(
@@ -585,10 +588,7 @@ export const runWf001RefAppFVPSolution = async (
             await stopButton.click();
 
             // 4. Verify debug session terminated
-            await expect(debugConsole).toContainText(
-                'gdbserver stopped',
-                { timeout: DEFAULT_TIMEOUT_MS },
-            );
+            await expectDebugOutput('gdbserver stopped');
 
             await expect(stopButton).not.toBeVisible({
                 timeout: DEFAULT_TIMEOUT_MS,
