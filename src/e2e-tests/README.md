@@ -98,13 +98,43 @@ workflows:
 1. **Build and package the extension** before running tests:
 
    ```bash
+   npm ci
    npm run build
    npm run package
    ```
 
-2. **Example repositories**: Tests automatically clone required repositories on first run
+   Keep a VSIX that matches your platform in the repository root. The suite installs the
+   VSIX files it finds there, so move packages for other platforms out of the root.
 
-3. **VS Code**: Framework downloads VS Code stable automatically via `@vscode/test-electron`
+2. **Arm tools**: Use the compiler from [the E2E vcpkg configuration](./vcpkg-configuration.json)
+   and make sure it has an active Arm license. The suite uses the extension's bundled
+   CMSIS-Toolbox for FVP pack setup, so no separate installation is needed.
+
+3. **Python**: The FVP test runs `python -m pip` from VS Code's terminal. Have Python with
+   pip on PATH before starting the suite. An activated virtual environment keeps test
+   dependencies separate; on Ubuntu, install `portaudio19-dev` for PyAudio.
+
+4. **VS Code and examples**: The suite downloads VS Code stable and clones its example
+   repositories automatically.
+
+### Run locally on Windows
+
+Run from PowerShell at the repository root, with the Windows VSIX and tools set up as above:
+
+```powershell
+npm.cmd run e2e
+```
+
+No Xvfb or Playwright browser download is needed. The tests drive VS Code's own Electron window.
+
+### Run on Ubuntu
+
+Use a desktop session, or run with a virtual display as the
+[nightly workflow](../../.github/workflows/nightly.yml) does:
+
+```bash
+xvfb-run -a npm run e2e
+```
 
 ### Basic Commands
 

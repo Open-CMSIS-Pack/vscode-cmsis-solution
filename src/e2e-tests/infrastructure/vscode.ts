@@ -89,6 +89,16 @@ const getCodeCliExecutableRelativePath = (platform: typeof process.platform): st
     }
 };
 
+const spawnCodeCli = (executable: string, args: string[]) => {
+    if (process.platform === 'win32') {
+        // The Windows CLI is a .cmd file. Quote paths for profiles and workspaces with spaces.
+        const command = [executable, ...args].map(arg => `"${arg}"`).join(' ');
+        return spawn(command, { shell: true, stdio: 'pipe' });
+    }
+
+    return spawn(executable, args, { stdio: 'pipe' });
+};
+
 export const installExtension = async ({ extensionId, vsCodeExecutablePath, testDirectories }: InstallExtensionOptions): Promise<void> => {
     const codeCliExecutablePath = path.resolve(path.dirname(vsCodeExecutablePath), getCodeCliExecutableRelativePath(process.platform));
 
@@ -103,13 +113,10 @@ export const installExtension = async ({ extensionId, vsCodeExecutablePath, test
     }
 
     try {
-        const process = spawn(codeCliExecutablePath, [
+        const process = spawnCodeCli(codeCliExecutablePath, [
             `--extensions-dir=${testDirectories.extensions}`,
             `--install-extension=${extensionId}`,
-        ], {
-            shell: true,
-            stdio: 'pipe'
-        });
+        ]);
 
         let stdout = '';
         let stderr = '';
@@ -151,16 +158,13 @@ export const openWorkspaceInExistingWindow = async ({ testDirectories, workspace
 
     log('info', '🔄 Opening workspace in existing VS Code window:', workspaceDir);
 
-    const codeCliProcess = spawn(codeCliExecutablePath, [
+    const codeCliProcess = spawnCodeCli(codeCliExecutablePath, [
         `--user-data-dir=${testDirectories.userData}`,
         `--extensions-dir=${testDirectories.extensions}`,
         '--reuse-window',
         '--skip-add-to-recently-opened',
         workspaceDir,
-    ], {
-        shell: true,
-        stdio: 'pipe'
-    });
+    ]);
 
     let stderr = '';
 
