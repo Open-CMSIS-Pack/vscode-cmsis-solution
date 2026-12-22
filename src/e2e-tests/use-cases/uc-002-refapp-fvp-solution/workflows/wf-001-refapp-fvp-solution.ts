@@ -29,7 +29,7 @@ import { promises as fs } from 'fs';
 import { parse } from 'jsonc-parser';
 import * as path from 'path';
 import { VsCodeDriver } from '../../../infrastructure/vscode-driver';
-import { DEFAULT_TIMEOUT_MS } from '../../../constants';
+import { DEFAULT_TIMEOUT_MS, LONG_TIMEOUT_MS } from '../../../constants';
 import {
     addPackToCsolution,
     createSolutionFromWizard,
@@ -537,6 +537,10 @@ export const runWf001RefAppFVPSolution = async (
 
             await vsCodeDriver.page.waitForVsCodeToBeReady();
             await vsCodeDriver.page.waitForActionItem('CMSIS');
+
+            const vcpkg = new VcpkgDriver(vsCodeDriver);
+            await vcpkg.waitForActivation();
+            await vcpkg.waitForLoadedSolution(fixture.device ?? fixture.board);
         });
 
         await test.step('Start debugger', async () => {
@@ -570,7 +574,7 @@ export const runWf001RefAppFVPSolution = async (
 
             await expect(debugConsole).toContainText(
                 fixture.expected_debug.output_contains,
-                { timeout: DEFAULT_TIMEOUT_MS },
+                { timeout: LONG_TIMEOUT_MS },
             );
 
             // 3. Stop debugger

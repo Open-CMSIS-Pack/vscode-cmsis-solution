@@ -268,13 +268,13 @@ jobs:
         with:
           pattern: cmsis-csolution-nightly-win32-x64-*.vsix
 
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          node-version: '24'
-          package-manager-cache: false
+      # - name: Setup Node
+      #   uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      #   env:
+      #     NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      #   with:
+      #     node-version: '24'
+      #     package-manager-cache: false
 
       - name: Setup vcpkg environment
         uses: ARM-software/cmsis-actions/vcpkg@8a50b77681a484568e08f31fb7c2285c4735f682 # v1.3
