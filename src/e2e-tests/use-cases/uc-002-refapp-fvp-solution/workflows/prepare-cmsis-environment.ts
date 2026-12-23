@@ -14,132 +14,53 @@
  * limitations under the License.
  */
 
-import { TerminalDriver } from '../../../drivers/Terminal-driver';
-import { VsCodeDriver } from '../../../infrastructure/vscode-driver';
-import * as fs from 'fs-extra';
-import * as path from 'path';
-import type {
-    CreateSolutionFixture,
-    RequiredPack,
-} from './wf-001-refapp-fvp-solution';
+import { execFile } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { promisify } from 'node:util';
+import { getCmsisToolboxRoot } from '../../../../utils/path-utils';
+import { TASK_TIMEOUT_MS } from '../../../constants';
+import type { CreateSolutionFixture } from './wf-001-refapp-fvp-solution';
 
 const PACK_INDEX_URL = 'https://www.keil.com/pack/index.pidx';
+const execute = promisify(execFile);
 
 export const prepareCmsisEnvironment = async (
-    vsCodeDriver: VsCodeDriver,
     fixture: CreateSolutionFixture,
+    runTests: (fixture: CreateSolutionFixture) => Promise<void>,
 ): Promise<void> => {
-    const terminalDriver = new TerminalDriver(vsCodeDriver);
+    const cpackget = path.join(getCmsisToolboxRoot(), 'bin', process.platform === 'win32' ? 'cpackget.exe' : 'cpackget');
+    const previousPackRoot = process.env.CMSIS_PACK_ROOT;
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uc-002-'));
 
-    const setupDirectory = path.join(
-        vsCodeDriver.testWorkspaceDirectory,
-        '.e2e-setup',
-    );
+    try {
+        // Keep the local pack registration and its temporary checkout together for the worker's lifetime.
+        process.env.CMSIS_PACK_ROOT = path.join(directory, 'packs');
+        await execute(cpackget, ['init', PACK_INDEX_URL], { timeout: TASK_TIMEOUT_MS });
 
-    // Check the same interpreter the integrated terminal will use for pip and FVP.
-    if (fixture.required_python_packages.length > 0) {
-        const python = await terminalDriver.runCommand('python --version', { allowFailure: true });
-        if (python.exitCode !== 0 || !/^Python 3\.11\./.test(python.output)) {
-            throw new Error(
-                'UC-002 requires Python 3.11. Activate a Python 3.11 virtual environment before running npm run e2e. ' +
-                'See src/e2e-tests/README.md.\n' +
-                `python --version returned exit code ${python.exitCode}: ${python.output}`,
-            );
+        for (const pack of fixture.required_packs) {
+            let source = pack.source;
+            if (pack.repository) {
+                const checkout = path.join(directory, pack.repository.directory);
+                await execute('git', ['clone', '--depth', '1', pack.repository.url, checkout], { timeout: TASK_TIMEOUT_MS });
+                source = path.join(checkout, pack.source);
+            }
+
+            const args = ['add', source];
+            if (pack.agree_embedded_license) {
+                args.push('--agree-embedded-license');
+            }
+            await execute(cpackget, args, { timeout: TASK_TIMEOUT_MS });
         }
 
-        await terminalDriver.runCommand(
-            `python -m pip install ${fixture.required_python_packages.join(' ')}`,
-        );
-    }
-
-    await preparePackRoot(terminalDriver);
-
-    for (const pack of fixture.required_packs) {
-        const source = await resolvePackSource(
-            terminalDriver,
-            pack,
-            setupDirectory,
-        );
-
-        await installPack(
-            terminalDriver,
-            pack,
-            source,
-        );
-    }
-
-    await vsCodeDriver.page
-        .getCommands()
-        .runCommandFromPalette('View: Kill All Terminals');
-};
-
-const preparePackRoot = async (
-    terminalDriver: TerminalDriver,
-): Promise<void> => {
-    const listResult = await terminalDriver.runCommand(
-        'cpackget list --quiet',
-        {
-            allowFailure: true,
-        },
-    );
-
-    if (listResult.exitCode !== 0) {
-        await terminalDriver.runCommand(
-            `cpackget init ${PACK_INDEX_URL}`,
-        );
-    }
-
-    await terminalDriver.runCommand(
-        'cpackget update-index',
-    );
-};
-
-const installPack = async (
-    terminalDriver: TerminalDriver,
-    pack: RequiredPack,
-    source: string,
-): Promise<void> => {
-    const agreeLicense = pack.agree_embedded_license
-        ? ' --agree-embedded-license'
-        : '';
-
-    await terminalDriver.runCommand(
-        `cpackget add "${source}"${agreeLicense}`,
-    );
-};
-
-const resolvePackSource = async (
-    terminalDriver: TerminalDriver,
-    pack: RequiredPack,
-    setupDirectory: string,
-): Promise<string> => {
-    if (!pack.repository) {
-        return pack.source;
-    }
-
-    const checkoutDirectory = path.join(
-        setupDirectory,
-        pack.repository.directory,
-    );
-
-    const packSource = path.join(
-        checkoutDirectory,
-        pack.source,
-    );
-
-    if (!await fs.pathExists(packSource)) {
-        if (await fs.pathExists(checkoutDirectory)) {
-            throw new Error(
-                `Repository checkout exists but pack source was not found: ${packSource}`,
-            );
+        await runTests(fixture);
+    } finally {
+        if (previousPackRoot === undefined) {
+            delete process.env.CMSIS_PACK_ROOT;
+        } else {
+            process.env.CMSIS_PACK_ROOT = previousPackRoot;
         }
-
-        await fs.ensureDir(setupDirectory);
-
-        await terminalDriver.runCommand(
-            `git clone --depth 1 "${pack.repository.url}" "${checkoutDirectory}"`,
-        );
+        await fs.rm(directory, { recursive: true, force: true });
     }
-
-    return packSource;
 };

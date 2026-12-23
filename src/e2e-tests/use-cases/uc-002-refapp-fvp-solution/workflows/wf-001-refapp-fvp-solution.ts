@@ -47,7 +47,6 @@ import {
     waitForBuild,
 } from '../../../utils/helper';
 import { log } from '../../../utils/logger';
-import { prepareCmsisEnvironment } from './prepare-cmsis-environment';
 
 export { loadYamlFixture } from '../../../utils/usecases';
 
@@ -62,7 +61,6 @@ export type RequiredPack = {
 
 // Fixture type
 export type CreateSolutionFixture = {
-    required_python_packages: string[];
     required_packs: RequiredPack[];
     board: string;
     device?: string;
@@ -207,11 +205,6 @@ export const runWf001RefAppFVPSolution = async (
         // Start from a clean notification state so error checks only include this workflow.
         await vsCodeDriver.page.getCommands().runCommandFromPalette('Notifications: Clear All Notifications');
         await vsCodeDriver.page.openCmsisPanel();
-
-        // Prepare CMSIS environment
-        await test.step('Prepare CMSIS environment', async () => {
-            await prepareCmsisEnvironment(vsCodeDriver, fixture);
-        });
 
         // Create and load solution
         const { createdSolution, artifacts } = await test.step(
