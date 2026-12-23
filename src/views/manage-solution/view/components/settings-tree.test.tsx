@@ -565,8 +565,14 @@ describe('isolated settings fields', () => {
         fireEvent.mouseEnter(browse);
         expect(await screen.findByRole('tooltip')).toHaveTextContent('Select File');
         fireEvent.mouseLeave(browse);
+        await waitFor(() => {
+            const tooltip = screen.queryByRole('tooltip');
+            if (tooltip) {
+                expect(tooltip).not.toBeVisible();
+            }
+        });
         fireEvent.mouseEnter(open);
-        await waitFor(() => expect(screen.getByRole('tooltip', { name: 'Open File' })).toBeVisible());
+        await waitFor(() => expect(screen.getByText('Open File')).toBeVisible());
     });
 
     it('preserves an edited file path when Open is acknowledged before its edit', () => {
