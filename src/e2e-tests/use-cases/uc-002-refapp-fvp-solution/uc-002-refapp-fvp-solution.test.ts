@@ -15,10 +15,21 @@
  */
 
 import * as path from 'path';
-import { test } from '../../fixtures';
+import { test as base } from '../../fixtures';
 import { log } from '../../utils/logger';
+import { prepareCmsisEnvironment } from './workflows/prepare-cmsis-environment';
 import { loadYamlFixture, runWf001RefAppFVPSolution, CreateSolutionFixture } from './workflows/wf-001-refapp-fvp-solution';
-import * as fs from 'fs-extra';
+
+// The wizard discovers local reference applications when VS Code starts.
+const test = base.extend<object, { solutionFixture: CreateSolutionFixture }>({
+    // eslint-disable-next-line no-empty-pattern
+    solutionFixture: [async ({}, use) => {
+        const fixture = await loadYamlFixture<CreateSolutionFixture>(
+            path.resolve(__dirname, 'fixtures', 'wf-001-refapp-fvp-solution.yml'),
+        );
+        await prepareCmsisEnvironment(fixture, use);
+    }, { scope: 'worker', auto: true }],
+});
 
 test.use({
     trace: 'retain-on-failure',
@@ -26,25 +37,14 @@ test.use({
 });
 
 test.describe('Create CMSIS Solution from Reference Application with FVP', () => {
-    let fixture: CreateSolutionFixture;
-
-    test.beforeAll(async () => {
-        fixture = await loadYamlFixture<CreateSolutionFixture>(
-            path.resolve(__dirname, 'fixtures', 'wf-001-refapp-fvp-solution.yml'),
-        );
-    });
-
     test.afterEach(async ({ vsCodeDriver }) => {
         await vsCodeDriver.cleanupTestState();
-        await fs.remove(
-            path.join(vsCodeDriver.testWorkspaceDirectory, '.e2e-setup'),
-        );
     });
 
     test('UC-002 WF-001 Create CMSIS Solution from Reference Application with FVP',
-        async ({ vsCodeDriver }, testInfo) => {
+        async ({ vsCodeDriver, solutionFixture }, testInfo) => {
             log('info', 'Executing Test:', testInfo.title);
-            await runWf001RefAppFVPSolution(vsCodeDriver, fixture);
+            await runWf001RefAppFVPSolution(vsCodeDriver, solutionFixture);
         },
     );
 });

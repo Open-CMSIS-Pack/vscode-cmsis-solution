@@ -98,8 +98,10 @@ export class DocDownload {
         }
     }
 
-    async downloadDocument(url: URL, destination: string, requirePdf: boolean, armDocId?: string, options: CsolutionApiV3.DownloadOptions = {}): Promise<{ resolvedVersion?: string; versionLabel?: string } | void> {
-        const signal = AbortSignal.timeout(options.timeoutMs ?? 120_000);
+    async downloadDocument(url: URL, destination: string, requirePdf: boolean, armDocId?: string,
+        options: CsolutionApiV3.DownloadOptions & { signal?: AbortSignal } = {}): Promise<{ resolvedVersion?: string; versionLabel?: string } | void> {
+        const timeout = AbortSignal.timeout(options.timeoutMs ?? 120_000);
+        const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
         if (armDocId !== undefined) {
             return this.downloadArmDoc(url, destination, requirePdf, armDocId, signal, options);
         } else {

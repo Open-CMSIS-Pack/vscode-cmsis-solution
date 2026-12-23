@@ -245,6 +245,39 @@ describe('DocumentCommand', () => {
         });
     });
 
+    it('adds and removes through the active solution row and cancels a stale file selection', async () => {
+        const solutionPath = path.join(testData.tmpDir, 'Example.csolution.yml');
+        await manager.setActiveSolution(solutionPath);
+        const row = new COutlineItem('solution');
+        row.addFeature('docParent');
+        row.setAttribute('docParentTag', 'solution');
+        row.setAttribute('docParentId', 'active');
+        row.setAttribute('docSolutionPath', solutionPath);
+        await commands.mockRunRegistered(DocumentCommand.addCommandId, row);
+        const [added] = manager.getSolutionBooks(solutionPath);
+        expect(added.name).toBe(localPath);
+        expect(fsUtils.readTextFile(added.path!)).toBe('Selected document');
+
+        const book = row.createChild('book');
+        book.addFeature('userDoc');
+        book.setAttribute('docParentTag', added.parentTag);
+        book.setAttribute('docParentId', added.parentId);
+        book.setAttribute('docName', added.name);
+        book.setAttribute('docSolutionPath', solutionPath);
+        await commands.mockRunRegistered(DocumentCommand.removeCommandId, book);
+        expect(manager.getSolutionBooks(solutionPath)).toEqual([]);
+        expect(fsUtils.readTextFile(localPath)).toBe('Selected document');
+
+        window.showOpenDialog.mockImplementationOnce(async () => {
+            await manager.setActiveSolution(path.join(testData.tmpDir, 'Other.csolution.yml'));
+            await manager.setActiveSolution(solutionPath);
+            return [vscode.Uri.file(localPath)];
+        });
+        await commands.mockRunRegistered(DocumentCommand.addCommandId, row);
+        expect(manager.getSolutionBooks(solutionPath)).toEqual([]);
+        expect(window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
     it.each([DocumentCommand.addCommandId, DocumentCommand.importCommandId, DocumentCommand.removeCommandId])('uses processor-independent device identity for %s', async command => {
         const parentId = 'Vendor::Selected';
         if (command !== DocumentCommand.addCommandId) {

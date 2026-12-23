@@ -21,6 +21,8 @@ import { expandRootVars } from '../../../utils/path-utils';
 import { COutlineItem } from './solution-outline-item';
 import { matchesContext } from '../../../utils/context-utils';
 import { DocManager } from '../../../doc-manager/doc-manager';
+import { IDocRef } from '../../../doc-manager/docs-yaml-file';
+import { isWebAddress } from '../../../util';
 
 export class SolutionOutlineItemBuilder {
     constructor(
@@ -29,6 +31,81 @@ export class SolutionOutlineItemBuilder {
         protected docManager?: DocManager,
         protected context?: string,
     ) { }
+
+    protected createBookNode(parent: COutlineItem, doc: IDocRef) {
+        if (parent.getChildren().some(item => item.getTag() === 'book'
+            && item.getAttribute('docParentTag') === doc.parentTag
+            && item.getAttribute('docParentId') === doc.parentId
+            && item.getAttribute('docName') === doc.name)) {
+            return;
+        }
+
+        const title = doc.title;
+        if (!title) {
+            return;
+        }
+
+        const localPath = doc.documentError?.kind === 'missing-file' ? undefined : doc.path;
+        const filePath = localPath ?? (doc.mode === 'user' && !doc.isWeb() ? doc.path : doc.name);
+
+        const locationType = doc.locationType;
+        const tooltip = filePath ? [filePath] : [];
+        if (doc.requested) {
+            tooltip.push(`Requested: ${doc.requested.reason}`);
+            parent.setAttribute('description', 'Document requested');
+        }
+        // Books without a resource URI cannot receive an error decoration.
+        if (!filePath && doc.error) {
+            tooltip.push(`Error: ${doc.error}`);
+        }
+
+        const bookItem = parent.createChild('book');
+        bookItem.setAttribute('docSolutionPath', parent.getAttribute('docSolutionPath'));
+        bookItem.setAttribute('label', title);
+        if (doc.requested) {
+            bookItem.setAttribute('description', 'Requested');
+        }
+        bookItem.setAttribute('expandable', '0');
+        bookItem.setAttribute('resourcePath', filePath);
+        bookItem.setAttribute('docPath', filePath);
+        bookItem.setAttribute('docName', doc.name);
+        bookItem.setAttribute('docParentId', doc.parentId);
+        bookItem.setAttribute('docParentTag', doc.parentTag);
+        bookItem.setAttribute('docLocationType', locationType);
+        bookItem.setAttribute('docHasPath', localPath !== undefined ? '1' : '0');
+        bookItem.setAttribute('docError', doc.error);
+        bookItem.setAttribute('tooltip', tooltip.join('\n'));
+        bookItem.addFeature('docFile');
+        if (locationType === 'W') {
+            bookItem.addFeature('webDoc');
+            const isPdf = doc.isPdf();
+            if (isPdf) {
+                bookItem.addFeature('pdfDoc');
+            }
+            if (isPdf && (!localPath || doc.error)) {
+                bookItem.addFeature('docNeedsDownload');
+            }
+            if (doc.error) {
+                bookItem.addFeature('docNeedsManualAdd');
+            }
+        } else if (locationType === 'H') {
+            bookItem.addFeature('webLink');
+            if (doc.requested && !localPath) {
+                bookItem.addFeature('docNeedsManualAdd');
+            }
+        }
+        if (doc.mode === 'user') {
+            bookItem.addFeature('userDoc');
+        }
+        if (this.docManager?.hasLocalCopy(doc)) {
+            bookItem.addFeature('localCopy');
+        }
+
+        const useCommand = doc.parentTag === 'solution' || !filePath || isWebAddress(filePath) || !filePath.toLowerCase().endsWith('.md');
+        if (useCommand) {
+            bookItem.setAttribute('command', 'cmsis-csolution.openDocFile');
+        }
+    }
 
     /**
      * Expands context variables, ${CMSIS_PACK_ROOT}, and ${CMSIS_COMPILER_ROOT} to actual values

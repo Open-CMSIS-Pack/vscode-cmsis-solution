@@ -125,7 +125,7 @@ export class TreeViewFileDecorationProvider implements vscode.FileDecorationProv
 
         const tooltip = TreeViewFileDecorationProvider.documentLocationTooltips.get(locationType);
         return tooltip ? {
-            badge: locationType,
+            badge: locationType === 'L' ? undefined : locationType,
             tooltip,
             color: this.themeProvider.getThemeColor(TreeViewFileDecorationProvider.themeColor),
         } : undefined;

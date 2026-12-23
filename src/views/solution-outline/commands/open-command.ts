@@ -121,6 +121,10 @@ export class OpenCommand {
         const filePath = this.getFilePathForCommand(command, node);
         if (filePath) {
             const openExternal = command === OpenCommand.openDocCommandId;
+            if (openExternal && node.getAttribute('docParentTag') === 'solution'
+                && path.isAbsolute(filePath) && filePath.toLowerCase().endsWith('.md')) {
+                return Promise.resolve(this.commandsProvider.executeCommand<void>('markdown.showPreview', vscode.Uri.file(filePath)));
+            }
             return this.openFile(filePath, openExternal);
         }
         return undefined;
@@ -176,9 +180,14 @@ export class OpenCommand {
             const name = node.getAttribute('docName');
             const parentId = node.getAttribute('docParentId');
             const parentTag = node.getAttribute('docParentTag');
-            const doc = name && parentId && parentTag
-                ? this.solutionManager.getDocManager().file.getDoc(name, parentId, parentTag)
-                : undefined;
+            const manager = this.solutionManager.getDocManager();
+            if (parentTag === 'solution' && (!manager.activeSolution || node.getAttribute('docSolutionPath') !== manager.activeSolution.path)) {
+                return undefined;
+            }
+            const doc = name && parentId && parentTag ? manager.getDocument(name, parentId, parentTag) : undefined;
+            if (parentTag === 'solution' && !doc) {
+                return undefined;
+            }
             const localPath = doc ? doc.path : node.getAttribute('docPath');
             if (localPath && fileExists(localPath)) {
                 return localPath;

@@ -122,6 +122,7 @@ describe('CSolution', () => {
         );
 
         const want = new Map<string, string>();
+        want.set('solution', 'Solution: USB_Device');
         let countContext = 1;
         for (const cbuild of csolution.cbuildYmlRoot.values()) {
             const cbuildItem = cbuild.getChildItem();
@@ -226,6 +227,26 @@ describe('CSolution', () => {
         expect(errorNode.getAttribute('description')).toBe('Solution could not be loaded');
     });
 
+    it('shows local books directly under the first row before build files exist', async () => {
+        const csolution = new CSolution();
+        csolution.solutionPath = path.join(testDataHandler.tmpDir, 'DocsExample.csolution.yml');
+        await docManager.setActiveSolution(csolution.solutionPath);
+        const builder = new SolutionOutlineTree(csolution, rpcData, docManager);
+        const empty = builder.createTree().getChildren()[0] as COutlineItem;
+        expect(empty.getAttribute('label')).toBe('Solution: DocsExample');
+        expect(empty.getFeatures()).toBe('docParent');
+        expect(empty.getAttribute('expandable')).toBe('0');
+
+        const source = path.join(testDataHandler.tmpDir, 'Notes.md');
+        fsUtils.writeTextFile(source, '# Solution notes');
+        const added = await docManager.addDocument({ solution: 'active' }, source);
+        const row = builder.createTree().getChildren()[0];
+        expect(row.getAttribute('expandable')).toBe('2');
+        expect(row.getChildren().map(book => [
+            book.getTag(), book.getAttribute('docPath'), book.getAttribute('docParentTag'), book.getAttribute('features'),
+        ])).toEqual([['book', added.path, 'solution', 'docFile;userDoc']]);
+    });
+
     it('creates error node when build files exist but none are usable', () => {
         const csolution = new CSolution();
         csolution.cbuildYmlRoot = new Map<string, CTreeItem>([
@@ -287,8 +308,8 @@ describe('CSolution', () => {
         expect(stderrComponent?.getHeaders().map(item => item.getHeader())).toContain('retarget_stderr.h');
 
         let topItems = tree.getChildren();
-        expect(topItems.length).toBe(5); // device, board, cdefault and two projects
-        const project = topItems[3];
+        expect(topItems.length).toBe(6); // solution, device, board, cdefault and two projects
+        const project = topItems[4];
         const children = project.getChildren();
 
         const gotGroups: string[] = [];
@@ -332,7 +353,7 @@ describe('CSolution', () => {
         loadResult = await csolution.loadBuildFiles();
         tree = solutionOutlineTree.createTree();
         topItems = tree.getChildren();
-        expect(topItems.length).toBe(4); // device, board, cdefault, one project
+        expect(topItems.length).toBe(5); // solution, device, board, cdefault, one project
         res = await dumpOutline(tree, 'USBD', 'CmsisViewTreeOneProjDmp.txt','CmsisViewTreeOneProjRef.txt');
         expect(res.dump).toEqual(res.ref);
 

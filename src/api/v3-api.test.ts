@@ -27,6 +27,7 @@ import { SolutionManager } from '../solutions/solution-manager';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { TestDataHandler } from '../__test__/test-data';
 import { DocManager } from '../doc-manager/doc-manager';
+import { DocsYamlFile } from '../doc-manager/docs-yaml-file';
 import { CsolutionApiV3Impl } from './v3-api';
 import * as debugAdapters from '../debug/debug-adapters-yaml-file';
 
@@ -88,6 +89,41 @@ describe('CsolutionApiV3Impl', () => {
             solutionManager.getCsolution.mockReturnValue(solution);
         });
         afterEach(() => { manager.dispose(); files.dispose(); });
+
+        it('adds, fetches and removes documents in the active solution inventory', async () => {
+            const scope = { solution: 'active' } as const;
+            const solutionPath = path.join(files.tmpDir, 'Example.csolution.yml');
+            const inventory = new DocsYamlFile(path.join(files.tmpDir, '.cmsis', 'Example.docs.yml'));
+            const source = path.join(files.tmpDir, 'notes.md');
+            writeFileSync(source, '# Notes');
+
+            expect(await api.getDocuments(scope)).toEqual([]);
+            await expect(api.addDocument(scope, source)).rejects.toThrow('Activate a solution');
+            await manager.setActiveSolution(solutionPath);
+            expect(inventory.exists()).toBe(false);
+            const changed = jest.fn();
+            const subscription = api.onDidChangeDocuments(changed);
+            const added = await api.addDocument(scope, source, { title: 'Solution notes' });
+            expect(added).toMatchObject({ parent: scope, title: 'Solution notes', location: 'local' });
+            expect(readFileSync(added.path!, 'utf8')).toBe('# Notes');
+            expect(await inventory.load()).toBe(ETextFileResult.Success);
+            expect(inventory.getDoc(added.name, 'active', 'solution')?.getValue('path')).toBe(
+                path.relative(path.dirname(inventory.fileName), added.path!).replaceAll('\\', '/'),
+            );
+            expect((await api.getDocuments()).some(doc => 'solution' in doc.parent)).toBe(false);
+
+            await manager.setActiveSolution();
+            expect(await api.getDocuments(scope)).toEqual([]);
+            await expect(api.removeDocument(added)).rejects.toThrow('Activate a solution');
+            await manager.setActiveSolution(solutionPath);
+            expect(await api.getDocuments(scope)).toEqual([added]);
+            expect(await api.removeDocument(added)).toBe(true);
+            expect(await api.getDocuments(scope)).toEqual([]);
+            expect(readFileSync(source, 'utf8')).toBe('# Notes');
+            expect(() => readFileSync(added.path!)).toThrow();
+            expect(changed).toHaveBeenLastCalledWith({ documents: [{ parent: scope, name: added.name }] });
+            subscription.dispose();
+        });
 
         it.each([false, true])('returns the local copy to the original request (open vendor page: %s)', async openPage => {
             const key = await api.addDocument(parent, 'https://example.com/manual', { title: 'Device manual' });

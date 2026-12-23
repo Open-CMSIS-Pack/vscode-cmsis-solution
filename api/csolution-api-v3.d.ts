@@ -20,7 +20,7 @@ import type * as vscode from 'vscode';
 /** API V3 retains the existing V2 operations, with build and managed pyOCD result capture. */
 export interface CsolutionApiV3 extends CsolutionApiV2 {
     dispose(): void;
-    /** Read device, board and common Arm documents. Omit target for the loaded active target. */
+    /** Read hardware documents or use { solution: 'active' } for the active solution's local documents. Omit target for the loaded active target. */
     getDocuments(target?: CsolutionApiV3.DocumentTarget): Promise<CsolutionApiV3.DocumentInfo[]>;
     /** Register a URL or copy a local file. An explicit add takes ownership of an existing entry. */
     addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions): Promise<CsolutionApiV3.DocumentInfo>;
@@ -105,8 +105,8 @@ export interface CsolutionApiV3 extends CsolutionApiV2 {
 }
 
 export namespace CsolutionApiV3 {
-    export interface DocumentTarget { device?: string; board?: string; cores?: string[] }
-    export type DocumentParent = { device: string } | { board: string } | { common: 'arm-docs' };
+    export interface DocumentTarget { device?: string; board?: string; cores?: string[]; solution?: 'active' }
+    export type DocumentParent = { device: string } | { board: string } | { common: 'arm-docs' } | { solution: 'active' };
     export interface DocumentKey { parent: DocumentParent; name: string }
     export interface AddDocumentOptions { title?: string; category?: string; format?: 'pdf'; overwrite?: boolean }
     export interface DownloadOptions {

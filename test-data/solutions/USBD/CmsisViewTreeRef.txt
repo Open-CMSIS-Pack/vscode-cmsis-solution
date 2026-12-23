@@ -1,4 +1,13 @@
 solution
+  solution
+    label=Solution: USB_Device
+    iconPath=root-folder
+    resourcePath=TEST_DIR/solutions/USBD/USB_Device.csolution.yml
+    docParentId=active
+    docParentTag=solution
+    docSolutionPath=TEST_DIR/solutions/USBD/USB_Device.csolution.yml
+    features=docParent
+    expandable=0
   board
     hardwareName=STMicroelectronics::B-U585I-IOT02A
     features=docParent
