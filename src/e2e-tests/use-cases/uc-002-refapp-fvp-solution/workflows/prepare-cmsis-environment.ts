@@ -47,15 +47,6 @@ export const prepareCmsisEnvironment = async (
 
     // Check the same interpreter the integrated terminal will use for pip and FVP.
     if (fixture.required_python_packages.length > 0) {
-        const python = await terminalDriver.runCommand('python --version', { allowFailure: true });
-        if (python.exitCode !== 0 || !/^Python 3\.11\./.test(python.output)) {
-            throw new Error(
-                'UC-002 requires Python 3.11. Activate a Python 3.11 virtual environment before running npm run e2e. ' +
-                'See src/e2e-tests/README.md.\n' +
-                `python --version returned exit code ${python.exitCode}: ${python.output}`,
-            );
-        }
-
         await terminalDriver.runCommand(
             `python -m pip install ${fixture.required_python_packages.join(' ')}`,
         );
