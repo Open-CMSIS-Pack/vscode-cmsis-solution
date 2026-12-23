@@ -82,10 +82,11 @@ export class SolutionOutlineItemBuilder {
             if (isPdf) {
                 bookItem.addFeature('pdfDoc');
             }
-            if (doc.error && doc.documentError?.kind !== 'timeout') {
-                bookItem.addFeature('docNeedsManualAdd');
-            } else if (isPdf && !localPath) {
+            if (isPdf && (!localPath || doc.error)) {
                 bookItem.addFeature('docNeedsDownload');
+            }
+            if (doc.error) {
+                bookItem.addFeature('docNeedsManualAdd');
             }
         } else if (locationType === 'H') {
             bookItem.addFeature('webLink');

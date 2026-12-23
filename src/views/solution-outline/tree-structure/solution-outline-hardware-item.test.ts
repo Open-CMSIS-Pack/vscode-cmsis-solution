@@ -246,7 +246,7 @@ describe('HardwareItemBuilder', () => {
             expect(book.getAttribute('docParentTag')).toBe(parentTag);
         }
         expect(books.map(book => book.getAttribute('features'))).toEqual([
-            'docFile;webDoc;pdfDoc;docNeedsManualAdd;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc',
+            'docFile;webDoc;pdfDoc;docNeedsDownload;docNeedsManualAdd;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc',
         ]);
         expect(books[0].getAttribute('docPath')).toBe(selectedPath);
         expect(books[0].getAttribute('resourcePath')).toBe(selectedPath);
@@ -355,16 +355,20 @@ describe('HardwareItemBuilder', () => {
         const builder = new HardwareItemBuilder(csolution, undefined, docManager);
         const features = () => builder.createHardwareNodes(csolution).get(parentId)!.getChildren()
             .find(book => book.getAttribute('docName') === name)?.getAttribute('features')?.split(';');
+        const retryActions = ['docFile', 'webDoc', 'pdfDoc', 'docNeedsDownload', 'docNeedsManualAdd'];
 
         expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsDownload']);
 
         jest.spyOn(DocDownload.prototype, 'downloadDocument').mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
         await expect(docManager.downloadDocument(key)).rejects.toMatchObject({ error: { kind: 'timeout' } });
-        expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsDownload']);
+        expect(features()).toEqual(retryActions);
 
         jest.spyOn(DocDownload.prototype, 'downloadDocument').mockRejectedValueOnce(new Error('Download unavailable'));
         await expect(docManager.downloadDocument(key)).rejects.toThrow('Download unavailable');
-        expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsManualAdd']);
+        expect(features()).toEqual(retryActions);
+
+        await docManager.requestDocument(key, { reason: 'Restore the manual', error: { kind: 'missing-file' } });
+        expect(features()).toEqual(retryActions);
 
         const source = path.join(testDataHandler.tmpDir, 'manual.pdf');
         fsUtils.writeTextFile(source, 'Local copy');
