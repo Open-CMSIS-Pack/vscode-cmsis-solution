@@ -114,7 +114,7 @@
     "semver": "^7.8.6",
     "tcp-port-used": "^1.0.2",
     "tmp": "^0.2.5",
-    "vscode-jsonrpc": "^8.2.1",
+    "vscode-jsonrpc": "^10.0.2",
     "vscode-messenger": "~0.7.0",
     "vscode-messenger-common": "~0.6.0",
     "vscode-messenger-webview": "~0.6.0",
