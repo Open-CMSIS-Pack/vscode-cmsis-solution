@@ -1,4 +1,13 @@
 solution
+  solution
+    label=Solution: image-only-multicore
+    iconPath=root-folder
+    resourcePath=TEST_DIR/solutions/ImageOnly/image-only-multicore.csolution.yml
+    docParentId=active
+    docParentTag=solution
+    docSolutionPath=TEST_DIR/solutions/ImageOnly/image-only-multicore.csolution.yml
+    features=docParent
+    expandable=0
   device
     hardwareName=ARM::RteTest_ARMCM0_Dual
     features=docParent
@@ -23,6 +32,6 @@ solution
       docParentTag=device
       docLocationType=H
       docHasPath=0
-      tooltip=`http://infocenter.arm.com/help/topic/com.arm.doc.dui0497a/index.html`
+      tooltip=http://infocenter.arm.com/help/topic/com.arm.doc.dui0497a/index.html
       features=docFile;webLink
       command=cmsis-csolution.openDocFile

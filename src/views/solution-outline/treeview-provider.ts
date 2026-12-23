@@ -17,11 +17,17 @@
 import * as vscode from 'vscode';
 import { TreeItemCollapsibleState } from 'vscode';
 import path from 'path';
+import { URI } from 'vscode-uri';
 import { COutlineItem } from './tree-structure/solution-outline-item';
 import { OpenCommand } from './commands/open-command';
 import { FileWatcherProvider, fileWatcherProvider } from '../../vscode-api/file-watcher-provider';
+import { getCmsisPackRoot } from '../../utils/path-utils';
 
 export const solutionOutlineUriScheme = 'cmsis-csolution-outline';
+
+export function isPackSourcedFile(uri: vscode.Uri): boolean {
+    return uri.scheme === 'file' && uri.fsPath.startsWith(URI.file(getCmsisPackRoot()).fsPath);
+}
 
 export function getOutlineItemResourceUri(element: COutlineItem): vscode.Uri | undefined {
     const tag = element.getTag();
@@ -282,7 +288,11 @@ export class TreeViewProviderImpl<A extends COutlineItem> implements TreeViewPro
         }
 
         const tooltip = element.getAttribute('tooltip');
-        if (tooltip) {
+        if (element.getTag() === 'file' && resourceUri && isPackSourcedFile(resourceUri)) {
+            treeItem.tooltip = resourceUri.fsPath;
+        } else if (tooltip && element.getTag() === 'book') {
+            treeItem.tooltip = tooltip;
+        } else if (tooltip) {
             const markdownTooltip = new vscode.MarkdownString(tooltip);
             markdownTooltip.supportThemeIcons = true;
             treeItem.tooltip = markdownTooltip;

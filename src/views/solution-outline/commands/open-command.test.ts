@@ -74,6 +74,46 @@ describe('OpenCommand', () => {
         expect(open).toHaveBeenCalledWith(state === 'existing' ? testFile : name);
     });
 
+    it('does not open the original file if the user copy is missing', async () => {
+        const open = jest.spyOn(mockOpenFileExternal, 'openFile').mockClear();
+        const manager = solutionManagerFactory();
+        const doc = manager.getDocManager().file.ensureDoc(testFile, 'Vendor::Board', 'board');
+        doc.mode = 'user';
+        doc.path = path.join(testFolder, 'missing.pdf');
+        const item = new COutlineItem('book');
+        item.setAttribute('docName', doc.name);
+        item.setAttribute('docParentId', doc.parentId);
+        item.setAttribute('docParentTag', doc.parentTag);
+        await new OpenCommand(manager, commandsProvider, mockOpenFileExternal, mockAnnotationChecker).activate(extensionContextFactory());
+        await commandsProvider.mockRunRegistered(OpenCommand.openDocCommandId, item);
+        expect(open).not.toHaveBeenCalled();
+    });
+
+    it('previews the active solution’s managed Markdown copy', async () => {
+        const solutionManager = solutionManagerFactory();
+        const manager = solutionManager.getDocManager();
+        const solutionPath = path.join(testFolder, 'Example.csolution.yml');
+        const source = path.join(testFolder, 'notes.md');
+        fs.writeFileSync(source, '# Solution notes');
+        await manager.setActiveSolution(solutionPath);
+        const doc = await manager.addDocument({ solution: 'active' }, source);
+        const item = new COutlineItem('book');
+        item.setAttribute('docName', doc.name);
+        item.setAttribute('docParentId', doc.parentId);
+        item.setAttribute('docParentTag', doc.parentTag);
+        item.setAttribute('docSolutionPath', solutionPath);
+        await new OpenCommand(solutionManager, commandsProvider, mockOpenFileExternal, mockAnnotationChecker).activate(extensionContextFactory());
+
+        await commandsProvider.mockRunRegistered(OpenCommand.openDocCommandId, item);
+        expect(commandsProvider.executeCommand).toHaveBeenLastCalledWith('markdown.showPreview', Uri.file(doc.path!));
+
+        await manager.setActiveSolution(path.join(testFolder, 'Other.csolution.yml'));
+        commandsProvider.executeCommand.mockClear();
+        await commandsProvider.mockRunRegistered(OpenCommand.openDocCommandId, item);
+        expect(commandsProvider.executeCommand).not.toHaveBeenCalled();
+        manager.dispose();
+    });
+
     it('falls back to the document name when its inventory entry is unavailable', async () => {
         const open = jest.spyOn(mockOpenFileExternal, 'openFile');
         open.mockClear();

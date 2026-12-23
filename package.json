@@ -80,7 +80,7 @@
     "tpip:update:extension": "tsx scripts/update-tpip docs/third-party-licenses.json",
     "tpip:update:cmsis-common": "tsx scripts/update-tpip packages/cmsis-common/third-party-licenses.json packages/cmsis-common",
     "font": "fantasticon",
-    "lint:md": "markdownlint **/*.md -c ./.github/markdownlint.jsonc -i ./node_modules -i ./dist -i ./coverage -i ./tools -i ./test-data -i ./src/e2e-tests/data -i CHANGELOG.md",
+    "lint:md": "markdownlint **/*.md -c ./.github/markdownlint.jsonc -i \"**/node_modules/**\" -i ./dist -i ./coverage -i ./tools -i ./test-data -i ./src/e2e-tests/data -i CHANGELOG.md",
     "copyright:check": "tsx scripts/copyright-manager.ts --mode=check",
     "copyright:fix": "tsx scripts/copyright-manager.ts --mode=fix",
     "fmtlf:check": "tsx scripts/fmtlf.ts --mode=check",

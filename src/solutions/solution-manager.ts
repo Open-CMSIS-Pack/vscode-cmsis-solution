@@ -200,17 +200,19 @@ export class SolutionManagerImpl implements SolutionManager {
         this.debouncedRefreshOnFileChange.cancel();
         this.csolution = undefined; // clear data model
         this.restartRpcOnConvert = false;
+        const documentsLoaded = this.docManager.setActiveSolution(solutionPath).catch(error => {
+            console.error(`Failed to load the document inventory for '${solutionPath}'.`, error);
+        });
 
         // Rebind folder-scoped environment sources only when opening a solution.
         // When closing (solutionPath = undefined), skip the scope change to avoid
         // triggering cascading environment updates.
         if (solutionPath) {
             await this.environmentManager.setActiveScope(SolutionManagerImpl.owningFolderOf(solutionPath));
-
-            // Guard against stale resumption: another solution may have been selected during the await.
-            if (this.activeSolutionTracker.activeSolution !== solutionPath) {
-                return;
-            }
+        }
+        await documentsLoaded;
+        if (this.activeSolutionTracker.activeSolution !== solutionPath) {
+            return;
         }
 
         // Create new state object

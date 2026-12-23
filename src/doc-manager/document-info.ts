@@ -36,6 +36,9 @@ export function documentParent(id: string, tag: string): CsolutionApiV3.Document
     if (tag === 'common' && id === 'arm-docs') {
         return { common: 'arm-docs' };
     }
+    if (tag === 'solution' && id === 'active') {
+        return { solution: 'active' };
+    }
     throw new DocumentFailure('unknown', `Unsupported document parent: ${tag} ${id}`);
 }
 

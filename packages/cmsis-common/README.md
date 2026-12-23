@@ -5,6 +5,7 @@ Shared TypeScript foundations and CMSIS file-model APIs for Open-CMSIS-Pack tool
 ## Publish
 
 For publishing, the following steps should be followed:
+
 1. Set version number in `packages/cmsis-common/package.json`
 2. Create a matching git tag using `git tag cmsis-common-<version_number>`
 3. Push the tag using `git push origin cmsis-common-<version_number>`

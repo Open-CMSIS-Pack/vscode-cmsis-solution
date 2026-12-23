@@ -27,6 +27,7 @@ import { SolutionManager } from '../solutions/solution-manager';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { TestDataHandler } from '../__test__/test-data';
 import { DocManager } from '../doc-manager/doc-manager';
+import { DocsYamlFile } from '../doc-manager/docs-yaml-file';
 import { CsolutionApiV3Impl } from './v3-api';
 import * as debugAdapters from '../debug/debug-adapters-yaml-file';
 
@@ -89,6 +90,41 @@ describe('CsolutionApiV3Impl', () => {
         });
         afterEach(() => { manager.dispose(); files.dispose(); });
 
+        it('adds, fetches and removes documents in the active solution inventory', async () => {
+            const scope = { solution: 'active' } as const;
+            const solutionPath = path.join(files.tmpDir, 'Example.csolution.yml');
+            const inventory = new DocsYamlFile(path.join(files.tmpDir, '.cmsis', 'Example.docs.yml'));
+            const source = path.join(files.tmpDir, 'notes.md');
+            writeFileSync(source, '# Notes');
+
+            expect(await api.getDocuments(scope)).toEqual([]);
+            await expect(api.addDocument(scope, source)).rejects.toThrow('Activate a solution');
+            await manager.setActiveSolution(solutionPath);
+            expect(inventory.exists()).toBe(false);
+            const changed = jest.fn();
+            const subscription = api.onDidChangeDocuments(changed);
+            const added = await api.addDocument(scope, source, { title: 'Solution notes' });
+            expect(added).toMatchObject({ parent: scope, title: 'Solution notes', location: 'local' });
+            expect(readFileSync(added.path!, 'utf8')).toBe('# Notes');
+            expect(await inventory.load()).toBe(ETextFileResult.Success);
+            expect(inventory.getDoc(added.name, 'active', 'solution')?.getValue('path')).toBe(
+                path.relative(path.dirname(inventory.fileName), added.path!).replaceAll('\\', '/'),
+            );
+            expect((await api.getDocuments()).some(doc => 'solution' in doc.parent)).toBe(false);
+
+            await manager.setActiveSolution();
+            expect(await api.getDocuments(scope)).toEqual([]);
+            await expect(api.removeDocument(added)).rejects.toThrow('Activate a solution');
+            await manager.setActiveSolution(solutionPath);
+            expect(await api.getDocuments(scope)).toEqual([added]);
+            expect(await api.removeDocument(added)).toBe(true);
+            expect(await api.getDocuments(scope)).toEqual([]);
+            expect(readFileSync(source, 'utf8')).toBe('# Notes');
+            expect(() => readFileSync(added.path!)).toThrow();
+            expect(changed).toHaveBeenLastCalledWith({ documents: [{ parent: scope, name: added.name }] });
+            subscription.dispose();
+        });
+
         it.each([false, true])('returns the local copy to the original request (open vendor page: %s)', async openPage => {
             const key = await api.addDocument(parent, 'https://example.com/manual', { title: 'Device manual' });
             const source = path.join(files.tmpDir, 'manual.pdf');
@@ -122,7 +158,7 @@ describe('CsolutionApiV3Impl', () => {
             const nextDevice = 'ARM::NextDevice';
             jest.mocked(solutionManager.getCsolution().getDeviceNameWithVendor).mockReturnValue(nextDevice);
             solutionManager.getRpcData.mockReturnValue({ device: { id: nextDevice, ADI: 'ADIv5' } });
-            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0031', 'ihi0029', 'ddi0314', 'ddi0480']);
+            expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0031', 'ihi0029', 'ddi0314', '100536']);
         });
 
         it('selects NPU documents for the requested device and updates them on a target switch', async () => {
@@ -137,6 +173,42 @@ describe('CsolutionApiV3Impl', () => {
             jest.mocked(solutionManager.getCsolution().getDeviceNameWithVendor).mockReturnValue(nextDevice);
             solutionManager.getRpcData.mockReturnValue({ device: { id: nextDevice, npu: [{ n: 'Ethos-U85' }] } });
             expect((await api.getDocuments()).map(doc => doc.arm?.id)).toEqual(['ihi0029', '102685', '102684']);
+        });
+
+        it('records a request without interaction and returns the copy when it becomes available', async () => {
+            const key = await api.addDocument(parent, 'https://example.com/login');
+            const changed = jest.fn();
+            const subscription = api.onDidChangeDocuments(changed);
+            const browser = jest.spyOn(vscode.env, 'openExternal');
+            const result = await api.requestDocument(key, { reason: 'Read the register map', prompt: false });
+            expect(result.requested).toEqual({ by: 'agent', reason: 'Read the register map', at: expect.any(String) });
+            expect(result.path).toBeUndefined();
+            expect(changed).toHaveBeenCalledWith({ documents: [{ parent, name: key.name }] });
+            await manager.initialize(files.tmpDir);
+            expect((await api.getDocuments(parent))[0].requested).toEqual(result.requested);
+            await api.clearDocumentRequest(key);
+            expect((await api.getDocuments(parent))[0].requested).toBeUndefined();
+            const source = path.join(files.tmpDir, 'manual.pdf');
+            writeFileSync(source, '%PDF-user copy');
+            const copy = await api.importDocument(key, source);
+            expect(await api.requestDocument(key, { reason: 'Read again', prompt: false })).toEqual(copy);
+            expect(window.showInformationMessage).not.toHaveBeenCalled();
+            expect(window.showOpenDialog).not.toHaveBeenCalled();
+            expect(browser).not.toHaveBeenCalled();
+            subscription.dispose();
+        });
+
+        it('rejects a non-interactive request when the inventory cannot be saved', async () => {
+            const key = await api.addDocument(parent, 'https://example.com/login');
+            jest.spyOn(manager.file, 'save').mockResolvedValueOnce(ETextFileResult.Error);
+            const changed = jest.fn();
+            const subscription = api.onDidChangeDocuments(changed);
+            await expect(api.requestDocument(key, { reason: 'Read the guide', prompt: false }))
+                .rejects.toMatchObject({ error: { kind: 'unknown' } });
+            expect(changed).not.toHaveBeenCalled();
+            expect(window.showInformationMessage).not.toHaveBeenCalled();
+            expect(window.showOpenDialog).not.toHaveBeenCalled();
+            subscription.dispose();
         });
 
         it('keeps a dismissed request visible until it is cleared', async () => {

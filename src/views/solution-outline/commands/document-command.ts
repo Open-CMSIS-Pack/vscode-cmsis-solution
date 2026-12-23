@@ -65,11 +65,13 @@ export class DocumentCommand {
 
     private getTarget(node?: COutlineItem): { parentId: string; parentTag: string } | undefined {
         if (node) {
-            const isHardware = node.getFeatures().split(';').includes('docParent');
-            const parentTag = isHardware ? node.getTag() : node.getAttribute('docParentTag');
-            const parentId = isHardware
-                ? getDocParentId(node.getAttribute('hardwareName'), parentTag)
-                : node.getAttribute('docParentId');
+            const isParent = node.getFeatures().split(';').includes('docParent');
+            const parentTag = node.getAttribute('docParentTag') ?? (isParent ? node.getTag() : undefined);
+            const parentId = node.getAttribute('docParentId')
+                ?? (isParent ? getDocParentId(node.getAttribute('hardwareName'), parentTag) : undefined);
+            if (parentTag === 'solution' && !this.isActiveSolution(node)) {
+                return undefined;
+            }
             return parentId && parentTag ? { parentId, parentTag } : undefined;
         }
         const solution = this.solutionManager.getCsolution();
@@ -81,12 +83,22 @@ export class DocumentCommand {
         return parentId ? { parentId, parentTag } : undefined;
     }
 
+    private isActiveSolution(node: COutlineItem): boolean {
+        const solutionPath = node.getAttribute('docSolutionPath');
+        return !!solutionPath && solutionPath === this.solutionManager.getDocManager().activeSolution?.path;
+    }
+
     private async addDocument(node?: COutlineItem): Promise<void> {
-        const localPath = await pickDocument('Add Document', undefined, this.window);
-        if (!localPath) {
+        const solutionDocuments = node?.getTag() === 'solution' ? this.solutionManager.getDocManager() : undefined;
+        const activeSolution = solutionDocuments?.activeSolution;
+        if (solutionDocuments && (!activeSolution || activeSolution.path !== node?.getAttribute('docSolutionPath'))) {
             return;
         }
-        const manager = this.solutionManager.getDocManager();
+        const localPath = await pickDocument('Add Document', undefined, this.window);
+        if (!localPath || (solutionDocuments && activeSolution !== solutionDocuments.activeSolution)) {
+            return;
+        }
+        const manager = solutionDocuments ?? this.solutionManager.getDocManager();
         const target = (!node || node.getFeatures().split(';').includes('docParent')) ? this.getTarget(node) : undefined;
         if (!target) {
             await this.window.showWarningMessage('Select a board or device, or activate a target type with board or device hardware.');
@@ -109,22 +121,28 @@ export class DocumentCommand {
     }
 
     private async importDocument(node?: COutlineItem): Promise<void> {
-        if (node?.getAttribute('docLocationType') !== 'W') {
+        const location = node?.getAttribute('docLocationType');
+        if (!node || (location !== 'W' && location !== 'H')) {
             return;
         }
         const manager = this.solutionManager.getDocManager();
+        const activeSolution = manager.activeSolution;
         const target = this.getTarget(node);
         const name = node.getAttribute('docName');
         if (!target || !name) {
             return;
         }
-        const doc = manager.file.getDoc(name, target.parentId, target.parentTag);
-        if (!doc?.isWebDoc()) {
+        const doc = manager.getDocument(name, target.parentId, target.parentTag);
+        if (!doc || (!doc.isWebDoc() && !(doc.locationType === 'H' && doc.requested))) {
             return;
         }
-        const extensions = [(doc.format || path.extname(doc.getDestinationPath()).slice(1)).toLowerCase()];
+        const extensions = doc.isWebDoc()
+            ? [(doc.format || path.extname(doc.getDestinationPath()).slice(1)).toLowerCase()] : undefined;
         const localPath = await pickDocument('Add document manually', extensions, this.window);
         if (!localPath) {
+            return;
+        }
+        if (target.parentTag === 'solution' && activeSolution !== manager.activeSolution) {
             return;
         }
         await manager.importDocument(documentKey(target.parentId, target.parentTag, name), localPath, {}, existingPaths => this.confirmReplacement(

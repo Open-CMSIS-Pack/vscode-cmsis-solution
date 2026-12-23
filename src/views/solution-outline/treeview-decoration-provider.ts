@@ -17,11 +17,9 @@
 import * as vscode from 'vscode';
 import { FileDecorationProviderManager } from '../../vscode-api/file-decoration-provider-manager';
 import { ThemeProvider } from '../../vscode-api/theme-provider';
-import { URI } from 'vscode-uri';
-import { getCmsisPackRoot } from '../../utils/path-utils';
 import { COutlineItem } from './tree-structure/solution-outline-item';
 import * as manifest from '../../manifest';
-import { getOutlineItemResourceUri, solutionOutlineUriScheme } from './treeview-provider';
+import { getOutlineItemResourceUri, isPackSourcedFile, solutionOutlineUriScheme } from './treeview-provider';
 
 export class TreeViewFileDecorationProvider implements vscode.FileDecorationProvider {
     static readonly badge: string = 'P';
@@ -44,7 +42,7 @@ export class TreeViewFileDecorationProvider implements vscode.FileDecorationProv
         ['P', 'Pack sourced'],
         ['L', 'Local document'],
         ['W', 'Web document'],
-        ['H', 'Web page'],
+        ['H', 'Hyperlink to a web page'],
     ]);
 
     private readonly _onDidChangeFileDecorations: vscode.EventEmitter<vscode.Uri | vscode.Uri[] | undefined> = new vscode.EventEmitter<vscode.Uri | vscode.Uri[] | undefined>();
@@ -100,14 +98,7 @@ export class TreeViewFileDecorationProvider implements vscode.FileDecorationProv
             };
         }
 
-        // Check for pack-sourced files
-        const cmsisPackRoot = getCmsisPackRoot();
-        const cmsisPackRootUri = URI.file(cmsisPackRoot);
-
-        const cmsisPackRootFsPath = cmsisPackRootUri.fsPath;
-        const fileFsPath = uri.fsPath;
-
-        if (fileFsPath.startsWith(cmsisPackRootFsPath)) {
+        if (isPackSourcedFile(uri)) {
             return {
                 badge: TreeViewFileDecorationProvider.badge,
                 tooltip: TreeViewFileDecorationProvider.tooltip,
@@ -134,7 +125,7 @@ export class TreeViewFileDecorationProvider implements vscode.FileDecorationProv
 
         const tooltip = TreeViewFileDecorationProvider.documentLocationTooltips.get(locationType);
         return tooltip ? {
-            badge: locationType,
+            badge: locationType === 'L' ? undefined : locationType,
             tooltip,
             color: this.themeProvider.getThemeColor(TreeViewFileDecorationProvider.themeColor),
         } : undefined;

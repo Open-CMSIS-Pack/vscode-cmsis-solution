@@ -38,6 +38,7 @@ type RunCommandOptions = {
 
 type TerminalCommandResult = {
     exitCode: number;
+    output: string;
 };
 
 export class TerminalDriver {
@@ -113,18 +114,23 @@ export class TerminalDriver {
             `cmsis-e2e-command-${id}.txt`,
         );
 
+        // Capture only this command's output. Windows PowerShell can set $? to false
+        // when a successful native command writes to stderr, so prefer its exit code.
         const wrappedCommand = process.platform === 'win32'
-            ? '$global:LASTEXITCODE=0; ' +
-          `try { ${command}; $commandSucceeded=$? } ` +
-          'catch { $commandSucceeded=$false }; ' +
-          '$exitCode=if ($commandSucceeded) { 0 } ' +
-          'elseif ($LASTEXITCODE -ne 0) { $LASTEXITCODE } ' +
-          'else { 1 }; ' +
-          `Set-Content -Path "${completionFile}" ` +
-          `-Value "${marker}:$exitCode"`
-            : `${command}; ` +
-          'exitCode=$?; ' +
-          `printf '${marker}:%s\\n' "$exitCode" > "${completionFile}"`;
+            ? [
+                '$global:LASTEXITCODE=$null',
+                `try { $commandOutput=${command} 2>&1; $succeeded=$?; ` +
+                '$exitCode=if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($succeeded) { 0 } else { 1 } ' +
+                '} catch { $commandOutput=$_; $exitCode=1 }',
+                '$commandOutput',
+                `Set-Content -LiteralPath "${completionFile}" -Encoding UTF8 -Value @($commandOutput; "${marker}:$exitCode")`,
+            ].join('; ')
+            : [
+                `commandOutput=$(${command} 2>&1)`,
+                'exitCode=$?',
+                'printf \'%s\\n\' "$commandOutput"',
+                `printf '%s\\n${marker}:%s\\n' "$commandOutput" "$exitCode" > "${completionFile}"`,
+            ].join('; ');
 
         const terminal = this.getActiveTerminal();
 
@@ -132,22 +138,21 @@ export class TerminalDriver {
             await terminal.pressSequentially(wrappedCommand);
             await terminal.press('Enter');
 
+            // The file can exist before the shell finishes writing the output.
+            const markerPattern = new RegExp(`${marker}:(-?\\d+)\\s*$`);
+            let result = '';
             await expect.poll(
-                () => fs.existsSync(completionFile),
+                () => {
+                    if (fs.existsSync(completionFile)) {
+                        result = fs.readFileSync(completionFile, 'utf8');
+                    }
+                    return markerPattern.test(result);
+                },
                 {
                     timeout,
                     message: `Waiting for command to complete: ${command}`,
                 },
             ).toBe(true);
-
-            const result = fs.readFileSync(
-                completionFile,
-                'utf8',
-            ).trim();
-
-            const markerPattern = new RegExp(
-                `${marker}:(-?\\d+)`,
-            );
 
             const match = result.match(markerPattern);
 
@@ -158,16 +163,16 @@ export class TerminalDriver {
             }
 
             const exitCode = Number(match[1]);
+            const output = result.slice(0, match.index).trim();
 
             if (exitCode !== 0 && !allowFailure) {
                 throw new Error(
-                    `Command failed with exit code ${exitCode}: ${command}`,
+                    `Command failed with exit code ${exitCode}: ${command}` +
+                    (output ? `\n${output}` : ''),
                 );
             }
 
-            return {
-                exitCode,
-            };
+            return { exitCode, output };
         } finally {
             if (fs.existsSync(completionFile)) {
                 fs.unlinkSync(completionFile);

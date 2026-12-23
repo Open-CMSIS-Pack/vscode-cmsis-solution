@@ -15,14 +15,12 @@
  */
 
 import { COutlineItem } from './solution-outline-item';
-import { isWebAddress } from '../../../util';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import path from 'path';
 import { FileItemBuilder } from './solution-outline-file-item';
 import { CSolution } from '../../../solutions/csolution';
 import { SolutionOutlineItemBuilder } from './solution-outline-item-builder';
 import { buildPackOverviewLink } from './pack-tooltip';
-import { IDocRef } from '../../../doc-manager/docs-yaml-file';
 import { deviceInfoFor } from '../../../solutions/solution-rpc-data';
 
 export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
@@ -85,84 +83,6 @@ export class HardwareItemBuilder extends SolutionOutlineItemBuilder {
         hardwareItem.setAttribute('tooltip', tooltip);
 
         return hardwareItem;
-    }
-
-    private createBookNode(hardwareItem: COutlineItem, doc: IDocRef) {
-        if (hardwareItem.getChildren().some(item => item.getTag() === 'book'
-            && item.getAttribute('docParentTag') === doc.parentTag
-            && item.getAttribute('docParentId') === doc.parentId
-            && item.getAttribute('docName') === doc.name)) {
-            return;
-        }
-
-        const title = doc.title;
-        if (!title) {
-            return;
-        }
-
-        const localPath = doc.documentError?.kind === 'missing-file' ? undefined : doc.path;
-        const filePath = localPath ?? doc.name;
-        if (!filePath) {
-            return;
-        }
-
-        const locationType = doc.locationType;
-        const tooltip = [`\`${filePath}\``];
-        if (locationType === 'P' && doc.mode !== 'user') {
-            const packId = this.docManager?.file.getDocParent(doc.parentId, doc.parentTag)?.packId;
-            if (packId) {
-                tooltip.push(`From pack: \`${packId}\``);
-            }
-        }
-        if (doc.requested) {
-            tooltip.push(`Requested: ${doc.requested.reason}`);
-            hardwareItem.setAttribute('description', 'Document requested');
-        }
-        if (doc.error) {
-            tooltip.push(`Error: ${doc.error}`);
-        }
-
-        const bookItem = hardwareItem.createChild('book');
-        bookItem.setAttribute('label', title);
-        if (doc.requested) {
-            bookItem.setAttribute('description', 'Requested');
-        }
-        bookItem.setAttribute('expandable', '0');
-        bookItem.setAttribute('resourcePath', filePath);
-        bookItem.setAttribute('docPath', filePath);
-        bookItem.setAttribute('docName', doc.name);
-        bookItem.setAttribute('docParentId', doc.parentId);
-        bookItem.setAttribute('docParentTag', doc.parentTag);
-        bookItem.setAttribute('docLocationType', locationType);
-        bookItem.setAttribute('docHasPath', localPath !== undefined ? '1' : '0');
-        bookItem.setAttribute('docError', doc.error);
-        bookItem.setAttribute('tooltip', tooltip.join('\n\n'));
-        bookItem.addFeature('docFile');
-        if (locationType === 'W') {
-            bookItem.addFeature('webDoc');
-            const isPdf = doc.isPdf();
-            if (isPdf) {
-                bookItem.addFeature('pdfDoc');
-            }
-            if (doc.error) {
-                bookItem.addFeature('docNeedsManualAdd');
-            } else if (isPdf && !localPath) {
-                bookItem.addFeature('docNeedsDownload');
-            }
-        } else if (locationType === 'H') {
-            bookItem.addFeature('webLink');
-        }
-        if (doc.mode === 'user') {
-            bookItem.addFeature('userDoc');
-        }
-        if (this.docManager?.hasLocalCopy(doc)) {
-            bookItem.addFeature('localCopy');
-        }
-
-        const useCommand = isWebAddress(filePath) || !filePath.toLowerCase().endsWith('.md');
-        if (useCommand) {
-            bookItem.setAttribute('command', 'cmsis-csolution.openDocFile');
-        }
     }
 
     private createDbgConfigNode(hardwareItem: COutlineItem, isBoard: boolean, cbuild?: CTreeItem) {

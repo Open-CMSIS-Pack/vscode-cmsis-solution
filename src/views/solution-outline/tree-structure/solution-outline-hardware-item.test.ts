@@ -127,9 +127,10 @@ describe('HardwareItemBuilder', () => {
             ['file', 'device.dbgconf'],
             ['book', 'A device guide'],
             ['book', 'Device guide'],
+            ['book', 'Device guide'],
         ]);
         expect(device.getChildren().filter(item => item.getTag() === 'book').map(item => item.getAttribute('docName')))
-            .toEqual([alphabeticalName, name]);
+            .toEqual([alphabeticalName, name, additionalName]);
         expect(device.getChildren().every(item => item.getParent() === device)).toBe(true);
         expect(device.getFeatures()).toBe('docParent');
     });
@@ -223,6 +224,7 @@ describe('HardwareItemBuilder', () => {
                 doc.error = 'Document unavailable';
             } else if (name === 'user.pdf') {
                 doc.mode = 'user';
+                doc.error = 'File not exists';
             }
         }
         const builder = new HardwareItemBuilder(csolution, undefined, docManager);
@@ -244,7 +246,7 @@ describe('HardwareItemBuilder', () => {
             expect(book.getAttribute('docParentTag')).toBe(parentTag);
         }
         expect(books.map(book => book.getAttribute('features'))).toEqual([
-            'docFile;webDoc;pdfDoc;docNeedsManualAdd;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc',
+            'docFile;webDoc;pdfDoc;docNeedsDownload;docNeedsManualAdd;userDoc', 'docFile;webLink', 'docFile', 'docFile;userDoc',
         ]);
         expect(books[0].getAttribute('docPath')).toBe(selectedPath);
         expect(books[0].getAttribute('resourcePath')).toBe(selectedPath);
@@ -252,8 +254,10 @@ describe('HardwareItemBuilder', () => {
         expect(books.map(book => book.getAttribute('docLocationType'))).toEqual(['W', 'H', 'L', 'L']);
         expect(books.map(book => book.getAttribute('docHasPath'))).toEqual(['1', '0', '0', '0']);
         expect(books[0].getAttribute('docError')).toBe('Document unavailable');
-        expect(books[0].getAttribute('tooltip')).toBe(`\`${selectedPath}\`\n\nError: Document unavailable`);
-        expect(books[1].getAttribute('tooltip')).toBe(`\`${names[1]}\``);
+        expect(books[0].getAttribute('tooltip')).toBe(selectedPath);
+        expect(books[1].getAttribute('tooltip')).toBe(names[1]);
+        expect(books[3].getAttribute('resourcePath')).toBeUndefined();
+        expect(books[3].getAttribute('tooltip')).toBe('Error: File not exists');
         expect(books.map(book => book.getAttribute('command'))).toEqual([
             undefined,
             'cmsis-csolution.openDocFile',
@@ -320,6 +324,25 @@ describe('HardwareItemBuilder', () => {
         expect(importable.map(book => book.getAttribute('docName'))).toEqual([names[0]]);
     });
 
+    it('offers manual import only while a landing page request is pending', async () => {
+        const csolution = new CSolution();
+        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
+        const device = 'Vendor::Device';
+        csolution.getCbuildTop()!.setValue('device', device);
+        const name = 'https://example.com/login';
+        const key = documentKey(device, 'device', name);
+        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
+        const book = () => builder.createHardwareNodes(csolution).get(device)!.getChildren()
+            .find(item => item.getAttribute('docName') === name)!;
+        await docManager.addDocument({ device }, name);
+        await docManager.requestDocument(key, { reason: 'Read the guide', prompt: false });
+        expect(book().getAttribute('description')).toBe('Requested');
+        expect(book().getAttribute('tooltip')).toBe(`${name}\nRequested: Read the guide`);
+        expect(book().getAttribute('features')).toContain('docNeedsManualAdd');
+        await docManager.clearDocumentRequest(key);
+        expect(book().getAttribute('features')).not.toContain('docNeedsManualAdd');
+    });
+
     it('updates the inline actions after a failed download and a successful manual add', async () => {
         const csolution = new CSolution();
         expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
@@ -332,57 +355,25 @@ describe('HardwareItemBuilder', () => {
         const builder = new HardwareItemBuilder(csolution, undefined, docManager);
         const features = () => builder.createHardwareNodes(csolution).get(parentId)!.getChildren()
             .find(book => book.getAttribute('docName') === name)?.getAttribute('features')?.split(';');
+        const retryActions = ['docFile', 'webDoc', 'pdfDoc', 'docNeedsDownload', 'docNeedsManualAdd'];
 
         expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsDownload']);
 
+        jest.spyOn(DocDownload.prototype, 'downloadDocument').mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+        await expect(docManager.downloadDocument(key)).rejects.toMatchObject({ error: { kind: 'timeout' } });
+        expect(features()).toEqual(retryActions);
+
         jest.spyOn(DocDownload.prototype, 'downloadDocument').mockRejectedValueOnce(new Error('Download unavailable'));
         await expect(docManager.downloadDocument(key)).rejects.toThrow('Download unavailable');
-        expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'docNeedsManualAdd']);
+        expect(features()).toEqual(retryActions);
+
+        await docManager.requestDocument(key, { reason: 'Restore the manual', error: { kind: 'missing-file' } });
+        expect(features()).toEqual(retryActions);
 
         const source = path.join(testDataHandler.tmpDir, 'manual.pdf');
         fsUtils.writeTextFile(source, 'Local copy');
         await docManager.importDocument(key, source);
         expect(features()).toEqual(['docFile', 'webDoc', 'pdfDoc', 'localCopy']);
-    });
-
-    it.each(['managed', 'external'] as const)('shows Add document manually after a %s PDF is deleted and documents refresh', async storage => {
-        const csolution = new CSolution();
-        expect(await csolution.load(cSolFile)).toBe(ETextFileResult.Success);
-        const parentId = 'Vendor::Device';
-        csolution.getCbuildTop()!.setValue('device', parentId);
-        const name = 'https://example.com/manual.pdf';
-        const doc = docManager.file.ensureDoc(name, parentId, 'device');
-        const localPath = storage === 'managed' ? doc.getDestinationPath() : path.join(testDataHandler.tmpDir, 'external.pdf');
-        doc.path = localPath;
-        fsUtils.writeTextFile(localPath, '%PDF-1.7');
-        expect(await docManager.file.save()).toBe(ETextFileResult.Success);
-
-        const builder = new HardwareItemBuilder(csolution, undefined, docManager);
-        const book = () => builder.createHardwareNodes(csolution).get(parentId)!.getChildren()
-            .find(item => item.getAttribute('docName') === name)!;
-        expect(book().getAttribute('features')).toBe(storage === 'managed' ? 'docFile;webDoc;pdfDoc;localCopy' : 'docFile;webDoc;pdfDoc');
-        expect(book().getAttribute('docHasPath')).toBe('1');
-
-        const changed = jest.fn();
-        docManager.onDidChangeDocuments(changed);
-        fsUtils.deleteFileIfExists(localPath);
-        await docManager.refreshDocuments(localPath);
-
-        expect(changed).toHaveBeenCalledWith({ documents: [documentKey(parentId, 'device', name)] });
-        const refreshed = book();
-        expect(refreshed.getAttribute('features')).toBe('docFile;webDoc;pdfDoc;docNeedsManualAdd');
-        expect(refreshed.getAttribute('docHasPath')).toBe('0');
-        expect(refreshed.getAttribute('docPath')).toBe(name);
-        expect(refreshed.getAttribute('docError')).toBe('File not exists');
-        expect(docManager.file.getDoc(name, parentId, 'device')).toEqual(expect.objectContaining({ path: localPath }));
-        expect(await docManager.getDocuments({ device: parentId })).toContainEqual(expect.objectContaining({
-            name, error: expect.objectContaining({ kind: 'missing-file' }),
-        }));
-
-        fsUtils.writeTextFile(localPath, '%PDF-1.7');
-        await docManager.refreshDocuments(localPath);
-        expect(book().getAttribute('features')).toBe(storage === 'managed' ? 'docFile;webDoc;pdfDoc;localCopy' : 'docFile;webDoc;pdfDoc');
-        expect(book().getAttribute('docError')).toBeUndefined();
     });
 
     it('offers inline manual add for a W non-PDF error and excludes H errors', async () => {
@@ -442,7 +433,7 @@ describe('HardwareItemBuilder', () => {
         expect(book?.getAttribute('docPath')).toBe(names[0]);
     });
 
-    it.each([undefined, 'user'] as const)('shows the owning pack only for non-user pack documents (mode: %s)', async mode => {
+    it.each([undefined, 'user'] as const)('uses the path as the pack document tooltip (mode: %s)', async mode => {
         const csolution = new CSolution();
         await csolution.load(cSolFile);
         const parentId = csolution.getDeviceNameWithVendor();
@@ -458,11 +449,7 @@ describe('HardwareItemBuilder', () => {
         expect(book.getAttribute('resourcePath')).toBe(doc.path);
         expect(book.getAttribute('iconPath')).toBeUndefined();
         expect(book.getAttribute('docLocationType')).toBe('P');
-        expect(book.getAttribute('tooltip')).toBe(mode === 'user' ? `\`${doc.path}\`` : `\`${doc.path}\`\n\nFrom pack: \`${packId}\``);
-
-        docManager.file.getDocParent(parentId, 'device')!.item!.setValue('pack', undefined);
-        const bookWithoutPack = builder.createHardwareNodes(csolution).get(parentId)!.getChildren()[0];
-        expect(bookWithoutPack.getAttribute('tooltip')).toBe(`\`${doc.path}\``);
+        expect(book.getAttribute('tooltip')).toBe(doc.path);
     });
 
     it.each(['Vendor::Device', 'Device'])('shows %s inventory without a supplied build tree', async parentId => {

@@ -20,13 +20,13 @@ import type * as vscode from 'vscode';
 /** API V3 retains the existing V2 operations, with build and managed pyOCD result capture. */
 export interface CsolutionApiV3 extends CsolutionApiV2 {
     dispose(): void;
-    /** Read device, board and common Arm documents. Omit target for the loaded active target. */
+    /** Read hardware documents or use { solution: 'active' } for the active solution's local documents. Omit target for the loaded active target. */
     getDocuments(target?: CsolutionApiV3.DocumentTarget): Promise<CsolutionApiV3.DocumentInfo[]>;
     /** Register a URL or copy a local file. An explicit add takes ownership of an existing entry. */
     addDocument(parent: CsolutionApiV3.DocumentParent, source: string, options?: CsolutionApiV3.AddDocumentOptions): Promise<CsolutionApiV3.DocumentInfo>;
     /** Download a PDF, reusing an existing copy unless overwrite is set. Concurrent calls share the transfer. */
     downloadDocument(document: CsolutionApiV3.DocumentKey, options?: CsolutionApiV3.DownloadOptions): Promise<CsolutionApiV3.DocumentInfo>;
-    /** Ask the user to obtain the document. Resolves with the imported copy. Dismissal rejects with cancelled. */
+    /** Record a request. By default wait for the imported copy and reject with cancelled on dismissal. */
     requestDocument(document: CsolutionApiV3.DocumentKey, request: CsolutionApiV3.DocumentRequest): Promise<CsolutionApiV3.DocumentInfo>;
     /** Associate a local file with a URL. Omit localPath to select the file interactively. */
     importDocument(document: CsolutionApiV3.DocumentKey, localPath?: string, options?: { overwrite?: boolean }): Promise<CsolutionApiV3.DocumentInfo>;
@@ -105,8 +105,8 @@ export interface CsolutionApiV3 extends CsolutionApiV2 {
 }
 
 export namespace CsolutionApiV3 {
-    export interface DocumentTarget { device?: string; board?: string; cores?: string[] }
-    export type DocumentParent = { device: string } | { board: string } | { common: 'arm-docs' };
+    export interface DocumentTarget { device?: string; board?: string; cores?: string[]; solution?: 'active' }
+    export type DocumentParent = { device: string } | { board: string } | { common: 'arm-docs' } | { solution: 'active' };
     export interface DocumentKey { parent: DocumentParent; name: string }
     export interface AddDocumentOptions { title?: string; category?: string; format?: 'pdf'; overwrite?: boolean }
     export interface DownloadOptions {
@@ -124,7 +124,13 @@ export namespace CsolutionApiV3 {
         at?: string;
     }
     export interface DocumentFailure extends Error { readonly error: DocumentError }
-    export interface DocumentRequest { by?: 'agent' | 'user'; reason: string; error?: DocumentError }
+    export interface DocumentRequest {
+        by?: 'agent' | 'user';
+        reason: string;
+        error?: DocumentError;
+        /** Set to false to return after saving the request without opening any UI. Defaults to true. */
+        prompt?: boolean;
+    }
     export interface DocumentInfo extends DocumentKey {
         title: string;
         category?: string;

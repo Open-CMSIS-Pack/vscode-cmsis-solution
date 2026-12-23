@@ -84,7 +84,14 @@ describe('DocsYamlFile', () => {
             doc.version = 'latest';
             doc.format = 'pdf';
         }
-        expect(doc.getDestinationPath()).toBe(path.resolve(path.dirname(fileName), 'docs', ...segments));
+        const legacyPath = path.resolve(path.dirname(fileName), 'docs', ...segments);
+        if (tag === 'common') {
+            expect(doc.getDestinationPath()).toBe(legacyPath);
+        } else {
+            expect(doc.getLegacyDestinationPath()).toBe(legacyPath);
+            expect(path.dirname(doc.indexDir!)).toBe(path.dirname(path.dirname(legacyPath)));
+            expect(path.basename(doc.getDestinationPath())).toBe(path.basename(legacyPath));
+        }
         expect(path.dirname(doc.getDestinationPath())).toBe(doc.indexDir);
     });
 
@@ -187,10 +194,11 @@ describe('DocsYamlFile', () => {
         }
     });
 
-    it.each(['board', 'device', 'foo', 'bar', 'component'])('resolves %s index directories identically for W, P and L without I/O', parentTag => {
+    it.each(['board', 'device', 'foo', 'bar', 'component'])('resolves %s index directories for W, P and L without I/O', parentTag => {
         const inventoryName = path.resolve('..', 'index-inventory', 'docs.yml');
         const file = new DocsYamlFile(inventoryName);
         jest.replaceProperty(process, 'env', { ...process.env, CMSIS_PACK_ROOT: path.resolve('packs') });
+        const folders = new Set<string>();
         for (const [name, locationType] of [
             ['https://example.com/reference.manual.pdf?download=1#page=2', 'W'],
             ['${CMSIS_PACK_ROOT}/reference.manual.pdf', 'P'],
@@ -200,8 +208,51 @@ describe('DocsYamlFile', () => {
             doc.path = '/downloaded/different.pdf';
 
             expect(doc.locationType).toBe(locationType);
-            expect(doc.indexDir).toBe(path.resolve(path.dirname(inventoryName), 'docs', 'Vendor', 'Hardware', 'reference.manual'));
+            folders.add(doc.indexDir!);
+            expect(path.dirname(doc.indexDir!)).toBe(path.resolve(path.dirname(inventoryName), 'docs', 'Vendor', 'Hardware'));
         }
+        expect(folders.size).toBe(['board', 'device'].includes(parentTag) ? 3 : 1);
+        expect(fileSystem.read).not.toHaveBeenCalled();
+    });
+
+    it('keeps the storage contract across roots, registration orders and processor suffixes', () => {
+        const urls = ['https://example.com/a/manual.pdf', 'https://example.com/b/manual.pdf'];
+        const expected = ['manual-53e67cbd009e5ea4b991edc4e7b767c7', 'manual-625a43e51a512449114fb6de90ce8a54'];
+        for (const order of [[0, 1], [1, 0]]) {
+            const root = path.resolve('inventory' + order[0]);
+            const file = new DocsYamlFile(path.join(root, 'docs.yml'));
+            for (const index of order) {
+                const doc = file.ensureDoc(urls[index], 'Vendor::Device:CPU' + order[0], 'device');
+                doc.title = 'Manual';
+                expect(doc.indexDir).toBe(path.join(root, 'docs', 'Vendor', 'Device', expected[index]));
+            }
+        }
+    });
+
+    it('isolates document sources, hardware kinds and board revisions with bounded folder names', () => {
+        const file = new DocsYamlFile(fileName);
+        const name = 'https://example.com/' + 'x'.repeat(100) + '.pdf';
+        const urls = [name, name + '?lang=de', name + '#page=1', 'https://example.com/document/viewer.php?file=UM.pdf',
+            'https://example.com/document/viewer.php?file=DS.pdf', 'https://developer.arm.com/documentation/dui0646/latest',
+            'https://developer.arm.com/documentation/dui0553/latest'];
+        const refs = urls.map(url => file.ensureDoc(url, 'Vendor::Hardware', 'device'));
+        for (const suffix of ['', ':RevA', ':RevB']) {
+            refs.push(file.ensureDoc(name, 'Vendor::Hardware' + suffix, 'board'));
+        }
+        expect(new Set(refs.map(ref => ref.indexDir)).size).toBe(refs.length);
+        expect(path.basename(refs[0].indexDir!)).toMatch(/^x{16}-[a-f0-9]{32}$/);
+        expect(path.basename(refs[0].getDestinationPath())).toBe('x'.repeat(100) + '.pdf');
+    });
+
+    it('uses pack-relative identities across different installation roots', () => {
+        const file = new DocsYamlFile(fileName);
+        const folders = ['first', 'second'].map(root => {
+            const packRoot = path.resolve(root, 'packs');
+            jest.replaceProperty(process, 'env', { ...process.env, CMSIS_PACK_ROOT: packRoot });
+            return file.ensureDoc(path.join(packRoot, 'Vendor', 'Pack', '1.2.3', 'manual.pdf'), 'Vendor::Device', 'device').indexDir;
+        });
+        expect(folders[0]).toBe(folders[1]);
+        expect(file.ensureDoc('${CMSIS_PACK_ROOT}/Vendor/Pack/1.2.3/manual.pdf', 'Vendor::Device', 'device').indexDir).toBe(folders[0]);
     });
 
     it.each([
@@ -217,22 +268,38 @@ describe('DocsYamlFile', () => {
         const file = new DocsYamlFile(inventoryName);
         for (const parentTag of ['board', 'device']) {
             const doc = file.ensureDoc('manual.pdf', id, parentTag);
-            expect(doc.indexDir).toBe(path.resolve(path.dirname(inventoryName), 'docs', ...segments, 'manual'));
+            expect(path.dirname(doc.indexDir!)).toBe(path.resolve(path.dirname(inventoryName), 'docs', ...segments));
         }
     });
 
     it.each([
         ['www.example.com/manual.pdf?query=.html#fragment', 'manual'],
-        ['https://example.com/manual%20one.pdf', 'manual%20one'],
-        ['https://example.com/manual%2Fone.pdf', 'manual%2Fone'],
+        ['https://example.com/manual%20one.pdf', 'manual_20one'],
+        ['https://example.com/manual%2Fone.pdf', 'manual_2Fone'],
         ['file://server/share/manual.pdf', 'manual'],
-        [pathToFileURL(path.resolve('books', 'local manual.pdf')).href, 'local manual'],
+        [pathToFileURL(path.resolve('books', 'local manual.pdf')).href, 'local_manual'],
         ['books/reference.manual.pdf', 'reference.manual'],
         ['manual', 'manual'],
     ])('derives index basename from %s', (name, basename) => {
         const file = new DocsYamlFile(fileName);
         const doc = file.ensureDoc(name, 'Vendor::Board:revision', 'board');
-        expect(doc.indexDir).toBe(path.resolve(path.dirname(fileName), 'docs', 'Vendor', 'Board', basename));
+        expect(path.basename(doc.indexDir!).slice(0, -33)).toBe(basename);
+    });
+
+    it.each([
+        'C:\\Users\\Engineer\\reference.manual.pdf',
+        '\\\\server\\share\\reference.manual.pdf',
+        '/home/engineer/reference.manual.pdf',
+        'file:///C:/Users/Engineer/reference.manual.pdf',
+        'file:///home/engineer/reference.manual.pdf',
+    ])('derives the same managed folder and destination filename from %s', name => {
+        const file = new DocsYamlFile(path.join(path.dirname(fileName), 'Example.docs.yml'));
+        const doc = file.ensureDoc(name, 'active', 'solution');
+        doc.mode = 'user';
+        doc.sourceId = 'home/Long Documents/reference.manual.pdf';
+        const folder = path.resolve(path.dirname(file.fileName), 'docs', 'Example', 'reference.manual-b7fa31fa23b838b17636024f7757739f');
+        expect(doc.indexDir).toBe(folder);
+        expect(doc.getDestinationPath()).toBe(path.join(folder, 'reference.manual.pdf'));
     });
 
     it.each([
@@ -243,8 +310,8 @@ describe('DocsYamlFile', () => {
     ])('provides a managed destination for an imported H reference: %s', (name, basename, localFile) => {
         const file = new DocsYamlFile(fileName);
         const doc = file.ensureDoc(name, 'Vendor::Board', 'board');
-        const directory = path.resolve(path.dirname(fileName), 'docs', 'Vendor', 'Board', basename);
-        expect(doc.indexDir).toBe(directory);
+        const directory = doc.indexDir!;
+        expect(path.basename(directory).slice(0, -33)).toBe(basename);
         expect(() => doc.getDestinationPath()).toThrow('Invalid document filename');
         expect(doc.getDestinationPath(path.resolve('source', localFile))).toBe(path.join(directory, localFile));
         doc.path = doc.getDestinationPath(path.resolve('source', localFile));
@@ -280,17 +347,19 @@ describe('DocsYamlFile', () => {
         expect(await file.load()).toBe(ETextFileResult.Success);
         const parent = file.getDocParent('NXP::LPC4300', 'device')!;
         const doc = parent.docs[0];
-        expect(doc.indexDir).toBe(path.resolve(path.dirname(fileName), 'docs', 'NXP', 'LPC4300', 'datasheet'));
+        expect(path.dirname(doc.indexDir!)).toBe(path.resolve(path.dirname(fileName), 'docs', 'NXP', 'LPC4300'));
+        expect(path.basename(doc.indexDir!)).toMatch(/^datasheet-[a-f0-9]{32}$/);
 
         parent.name = 'Other::Renamed:processor';
         doc.name = 'https://example.com/changed.pdf';
         doc.path = '/downloads/different.pdf';
-        const expectedPath = path.join('docs', 'Other', 'Renamed', 'changed');
-        expect(doc.indexDir).toBe(path.resolve(path.dirname(fileName), expectedPath));
+        const expectedPath = path.relative(path.dirname(fileName), doc.indexDir!);
+        expect(path.dirname(expectedPath)).toBe(path.join('docs', 'Other', 'Renamed'));
+        expect(path.basename(expectedPath)).toMatch(/^changed-[a-f0-9]{32}$/);
         file.fileName = path.resolve('..', 'other-inventory', 'docs.yml');
         expect(doc.indexDir).toBe(path.resolve(path.dirname(file.fileName), expectedPath));
         doc.name = undefined;
-        expect(doc.indexDir).toBe(path.resolve(path.dirname(file.fileName), 'docs', 'Other', 'Renamed', 'different'));
+        expect(path.basename(doc.indexDir!)).toMatch(/^different-[a-f0-9]{32}$/);
         expect(await file.save()).toBe(ETextFileResult.Success);
         expect(files.get(file.fileName)).not.toContain('indexDir:');
 
@@ -299,7 +368,7 @@ describe('DocsYamlFile', () => {
         const saved = reloaded.getDocs(parent.id, 'device')[0];
         expect(saved.indexDir).toBe(doc.indexDir);
         saved.path = 'next.pdf';
-        expect(saved.indexDir).toBe(path.resolve(path.dirname(file.fileName), 'docs', 'Other', 'Renamed', 'next'));
+        expect(path.basename(saved.indexDir!)).toMatch(/^next-[a-f0-9]{32}$/);
     });
 
     it('persists user mode and removes it when cleared with undefined', async () => {
