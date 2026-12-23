@@ -48,6 +48,13 @@ to query explicitly using the full hardware names. Each result carries its `pare
 filenames can appear more than once. Only identical URLs (including query and
 fragment) or equal normalized local paths are combined in the results.
 
+Use `{ solution: 'active' }` as the target or parent to list or add documents for the
+active solution. Pass the returned document to `removeDocument` to remove its entry and
+managed copy. The solution's inventory and managed copies live under its `.cmsis/`
+directory. A query returns an empty list when no solution is active. Adding or removing
+a solution document requires an active solution. Fetch fresh document keys after
+switching solutions.
+
 ```typescript
 const manual = await api.addDocument({ device: 'NXP::LPC4300' }, pdfUrl, { format: 'pdf' });
 const copy = await api.downloadDocument(manual);

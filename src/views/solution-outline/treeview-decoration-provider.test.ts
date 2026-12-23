@@ -46,7 +46,6 @@ describe('provideFileDecoration', () => {
 
     it.each([
         ['P', 'Pack sourced'],
-        ['L', 'Local document'],
         ['W', 'Web document'],
         ['H', 'Hyperlink to a web page'],
     ])('decorates documents with location %s', (locationType, tooltip) => {
@@ -78,13 +77,13 @@ describe('provideFileDecoration', () => {
     });
 
     it.each([
-        ['P', '1', 'Pack sourced'],
-        ['L', '1', 'Local document'],
-        ['W', '0', 'Web document'],
-        ['H', '0', 'Hyperlink to a web page'],
-        ['W', '1', undefined],
-        ['H', '1', undefined],
-    ])('prioritizes errors and restores location %s with path flag %s after clearing', (locationType, hasPath, tooltip) => {
+        ['P', '1', 'Pack sourced', 'P'],
+        ['L', '1', 'Local document', undefined],
+        ['W', '0', 'Web document', 'W'],
+        ['H', '0', 'Hyperlink to a web page', 'H'],
+        ['W', '1', undefined, undefined],
+        ['H', '1', undefined, undefined],
+    ])('prioritizes errors and restores location %s with path flag %s after clearing', (locationType, hasPath, tooltip, badge) => {
         const root = new COutlineItem('root');
         const book = root.createChild('book');
         book.setAttribute('resourcePath', path.resolve('manual.md'));
@@ -104,7 +103,7 @@ describe('provideFileDecoration', () => {
         treeViewDecorationProvider.setTreeRoot(root);
 
         expect(treeViewDecorationProvider.provideFileDecoration(uri)).toEqual(tooltip ? {
-            badge: locationType,
+            badge,
             tooltip,
             color: { id: 'descriptionForeground' },
         } : undefined);

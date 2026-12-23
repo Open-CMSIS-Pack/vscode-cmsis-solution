@@ -17,7 +17,7 @@
 import type { EnvironmentManagerApiV1, EnvironmentManagerExtension } from '@arm-software/vscode-environment-manager';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
-import { ExtensionContext, RelativePattern, window, workspace } from 'vscode';
+import { ExtensionContext, window, workspace } from 'vscode';
 import { CsolutionExtension } from '../../api/csolution';
 import { CsolutionExtensionImpl } from '../api/csolution-extension';
 import { DataManager } from '../data-manager/data-manager';
@@ -308,10 +308,6 @@ export const activate = async (context: ExtensionContext): Promise<CsolutionExte
     context.subscriptions.push(docManager);
     const docsDirectory = path.join(homedir(), '.cmsis');
     await docManager.initialize(docsDirectory);
-    const refreshDocuments = (changedPath: string) => void docManager.refreshDocuments(changedPath).catch(console.error);
-    context.subscriptions.push(fileWatcherProvider.watchFiles(new RelativePattern(docsDirectory, '{docs.yml,docs/**/*}'), {
-        onCreate: refreshDocuments, onChange: refreshDocuments, onDelete: refreshDocuments,
-    }));
 
     const activations = [
         eventHub.activate(context),

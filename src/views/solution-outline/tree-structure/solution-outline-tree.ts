@@ -37,6 +37,10 @@ export class SolutionOutlineTree extends SolutionOutlineItemBuilder {
             return rootItem;
         }
 
+        if (this.csolution.solutionPath) {
+            this.addSolutionNode(rootItem, this.csolution);
+        }
+
         const treeNodeItems = this.csolution.cbuildYmlRoot.size > 0
             ? this.processBuildFiles(rootItem, this.csolution)
             : this.createProjectsFromCsolution(rootItem, this.csolution);
@@ -47,6 +51,21 @@ export class SolutionOutlineTree extends SolutionOutlineItemBuilder {
 
         this.addNodeItems(rootItem, treeNodeItems);
         return rootItem;
+    }
+
+    private addSolutionNode(parent: COutlineItem, solution: CSolution): void {
+        const node = parent.createChild('solution');
+        node.setAttribute('label', `Solution: ${solution.solutionName}`);
+        node.setAttribute('iconPath', 'root-folder');
+        node.setAttribute('resourcePath', solution.solutionPath);
+        node.setAttribute('docParentId', 'active');
+        node.setAttribute('docParentTag', 'solution');
+        node.setAttribute('docSolutionPath', solution.solutionPath);
+        node.addFeature('docParent');
+        for (const book of this.docManager?.getSolutionBooks(solution.solutionPath) ?? []) {
+            this.createBookNode(node, book);
+        }
+        node.setAttribute('expandable', node.getChildren().length ? '2' : '0');
     }
 
     private addLoadError(rootItem: COutlineItem): void {

@@ -1,4 +1,13 @@
 solution
+  solution
+    label=Solution: solution
+    iconPath=root-folder
+    resourcePath=TEST_DIR/solutions/WestSupport/solution.csolution.yml
+    docParentId=active
+    docParentTag=solution
+    docSolutionPath=TEST_DIR/solutions/WestSupport/solution.csolution.yml
+    features=docParent
+    expandable=0
   board
     hardwareName=Keil::RteTest Dummy board:1.2.3
     features=docParent

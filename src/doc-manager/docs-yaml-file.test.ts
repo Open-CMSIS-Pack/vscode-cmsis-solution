@@ -287,6 +287,22 @@ describe('DocsYamlFile', () => {
     });
 
     it.each([
+        'C:\\Users\\Engineer\\reference.manual.pdf',
+        '\\\\server\\share\\reference.manual.pdf',
+        '/home/engineer/reference.manual.pdf',
+        'file:///C:/Users/Engineer/reference.manual.pdf',
+        'file:///home/engineer/reference.manual.pdf',
+    ])('derives the same managed folder and destination filename from %s', name => {
+        const file = new DocsYamlFile(path.join(path.dirname(fileName), 'Example.docs.yml'));
+        const doc = file.ensureDoc(name, 'active', 'solution');
+        doc.mode = 'user';
+        doc.sourceId = 'home/Long Documents/reference.manual.pdf';
+        const folder = path.resolve(path.dirname(file.fileName), 'docs', 'Example', 'reference.manual-b7fa31fa23b838b17636024f7757739f');
+        expect(doc.indexDir).toBe(folder);
+        expect(doc.getDestinationPath()).toBe(path.join(folder, 'reference.manual.pdf'));
+    });
+
+    it.each([
         ['https://example.com/manual.html', 'manual', 'selected.pdf'],
         ['https://example.com/manual', 'manual', 'selected.md'],
         ['https://example.com/manual/', 'manual', 'selected.pdf'],

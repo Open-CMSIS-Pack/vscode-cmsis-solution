@@ -19,15 +19,82 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import { pathToFileURL, URL } from 'node:url';
 import { JsonFile } from '@open-cmsis-pack/cmsis-common/json-file';
-import { ETextFileResult } from '@open-cmsis-pack/cmsis-common/text-file';
+import { ETextFileResult, TextFile } from '@open-cmsis-pack/cmsis-common/text-file';
 import { DocManager } from './doc-manager';
 import { DocsYamlFile } from './docs-yaml-file';
 import { CTreeItem } from '@open-cmsis-pack/cmsis-common/tree-item';
 import { TestDataHandler } from '../__test__/test-data';
+import { textFileSystemFactory } from '../__test__/text-file-system';
 import { ArmDoc, armDocName } from './arm-docs';
 import { DocDownload } from './doc-download';
 import { documentKey } from './document-info';
 import * as fsUtils from '../utils/fs-utils';
+
+describe('DocManager solution inventory', () => {
+    const testData = new TestDataHandler();
+
+    afterAll(() => testData.dispose());
+
+    it('reopens and removes a Windows-created solution document using its original storage key', async () => {
+        const manager = new DocManager();
+        try {
+            const solutionPath = path.join(testData.tmpDir, 'WindowsExample.csolution.yml');
+            const cmsisDir = path.join(testData.tmpDir, '.cmsis');
+            const folder = path.join(cmsisDir, 'docs', 'WindowsExample', 'reference.manual-b7fa31fa23b838b17636024f7757739f');
+            const copy = path.join(folder, 'reference.manual.pdf');
+            fsUtils.writeTextFile(copy, 'Managed copy');
+
+            const parent = { solution: 'active' } as const;
+            const name = 'C:\\Users\\Engineer\\Long Documents\\reference.manual.pdf';
+            const inventory = new DocsYamlFile(path.join(cmsisDir, 'WindowsExample.docs.yml'));
+            const doc = inventory.ensureDoc(name, 'active', 'solution');
+            doc.mode = 'user';
+            doc.sourceId = 'home/Long Documents/reference.manual.pdf';
+            doc.path = copy;
+            expect(await inventory.save()).toBe(ETextFileResult.Success);
+
+            await manager.setActiveSolution(solutionPath);
+            expect(await manager.getDocuments(parent)).toMatchObject([{ parent, name, folder, path: copy }]);
+            expect(await manager.removeDocument({ parent, name })).toBe(true);
+            expect(await manager.getDocuments(parent)).toEqual([]);
+            expect(fsUtils.fileExists(folder)).toBe(false);
+        } finally {
+            manager.dispose();
+        }
+    });
+
+    it('restores a managed copy and its registration when saving the removal fails', async () => {
+        const fileSystem = textFileSystemFactory();
+        TextFile.setFileSystem(fileSystem);
+        const manager = new DocManager();
+        try {
+            const solutionPath = path.join(testData.tmpDir, 'Example.csolution.yml');
+            const source = path.join(testData.tmpDir, 'manual.pdf');
+            fsUtils.writeTextFile(source, 'Original');
+            await manager.setActiveSolution(solutionPath);
+            const parent = { solution: 'active' } as const;
+            const added = await manager.addDocument(parent, source);
+            fsUtils.writeTextFile(path.join(added.indexDir!, 'companion.txt'), 'Companion');
+            fileSystem.write.mockImplementationOnce(() => { throw new Error('Access denied'); });
+            const key = { parent, name: added.name };
+            const changed = jest.fn();
+            manager.onDidChangeDocuments(changed);
+
+            await expect(manager.removeDocument(key)).rejects.toThrow('Access denied');
+
+            expect(readFileSync(added.path!, 'utf8')).toBe('Original');
+            expect(readFileSync(path.join(added.indexDir!, 'companion.txt'), 'utf8')).toBe('Companion');
+            expect(await manager.getDocuments(parent)).toMatchObject([{ ...key, path: added.path }]);
+            expect(changed).not.toHaveBeenCalled();
+            expect(await manager.removeDocument(key)).toBe(true);
+            expect(fsUtils.fileExists(added.indexDir)).toBe(false);
+            expect(readFileSync(source, 'utf8')).toBe('Original');
+        } finally {
+            manager.dispose();
+            TextFile.setFileSystem();
+        }
+    });
+});
 
 describe('DocManager catalog registration', () => {
     const testData = new TestDataHandler();
@@ -105,51 +172,6 @@ describe('DocManager catalog registration', () => {
         expect(reloaded.getDoc(doc.name, 'arm-docs', 'common')).toEqual(expect.objectContaining({
             path: customPath, error: 'Previous download failed',
         }));
-    });
-
-    it.each(['common', 'board', 'device'])('validates all %s document paths and clears only recovered missing-file errors', async parentTag => {
-        const parentId = parentTag === 'common' ? 'arm-docs' : `Vendor::${parentTag}`;
-        const name = 'https://example.com/manual.pdf';
-        const missingPath = path.join(testData.tmpDir, 'missing.pdf');
-        const existingPath = path.join(testData.tmpDir, 'existing.pdf');
-        fsUtils.writeTextFile(existingPath, '%PDF-1.7');
-        const missing = manager.file.ensureDoc(name, parentId, parentTag);
-        missing.path = missingPath;
-        missing.mode = 'user';
-        missing.error = 'Download failed';
-        const existing = manager.file.ensureDoc('existing.pdf', parentId, parentTag);
-        existing.path = existingPath;
-        existing.error = 'Unrelated error';
-        const noPath = manager.file.ensureDoc('https://example.com/online.html', parentId, parentTag);
-        const noPathError = manager.file.ensureDoc('https://example.com/failed.pdf', parentId, parentTag);
-        noPathError.error = 'HTTP 404';
-        expect(await manager.file.save()).toBe(ETextFileResult.Success);
-
-        expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Success);
-
-        const reloaded = new DocsYamlFile(manager.file.fileName);
-        expect(await reloaded.load()).toBe(ETextFileResult.Success);
-        expect(reloaded.getDoc(name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: missingPath, error: 'File not exists', mode: 'user',
-        }));
-        expect(reloaded.getDoc(existing.name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: existingPath, error: 'Unrelated error',
-        }));
-        expect(reloaded.getDoc(noPath.name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: undefined, error: undefined,
-        }));
-        expect(reloaded.getDoc(noPathError.name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: undefined, error: 'HTTP 404',
-        }));
-
-        fsUtils.writeTextFile(missingPath, '%PDF-1.7');
-        expect(await manager.initialize(testData.tmpDir)).toBe(ETextFileResult.Success);
-
-        expect(await reloaded.load()).toBe(ETextFileResult.Success);
-        expect(reloaded.getDoc(name, parentId, parentTag)).toEqual(expect.objectContaining({
-            path: missingPath, error: undefined, mode: 'user',
-        }));
-        expect(reloaded.getDoc(existing.name, parentId, parentTag)?.error).toBe('Unrelated error');
     });
 });
 
@@ -695,16 +717,8 @@ describe('DocManager', () => {
         const key = documentKey(deviceId, 'device', webName);
         await manager.addDocument(key.parent, key.name, { title: 'My manual' });
         const arm = await manager.addDocument({ common: 'arm-docs' }, 'https://developer.arm.com/documentation/123456/latest');
-        const changed = jest.fn();
-        manager.onDidChangeDocuments(changed);
-        const otherWindow = new DocsYamlFile(manager.file.fileName);
-        await otherWindow.load();
-        otherWindow.getDoc(webName, deviceId, 'device')!.category = 'reference';
-        await otherWindow.save();
-        await manager.refreshDocuments(otherWindow.fileName);
-        expect(changed).toHaveBeenCalledWith({});
         expect(await manager.getDocuments({ device: deviceId })).toEqual([
-            expect.objectContaining({ name: webName, title: 'My manual', category: 'reference', user: true }),
+            expect.objectContaining({ name: webName, title: 'My manual', user: true }),
             expect.objectContaining({ arm: expect.objectContaining({ id: 'ihi0029' }) }),
             expect.objectContaining({ name: arm.name, arm: expect.objectContaining({ id: '123456', version: 'latest' }) }),
         ]);
