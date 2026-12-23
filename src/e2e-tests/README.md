@@ -106,43 +106,19 @@ workflows:
 
 3. **VS Code**: Framework downloads VS Code stable automatically via `@vscode/test-electron`
 
-### Python setup for UC-002
+### Running UC-002
 
-UC-002 uses Python 3.11 for the FVP reference application. The test checks `python --version`
-in the VS Code integrated terminal before installing PyAudio and OpenCV with pip. On Windows,
-PyAudio 0.2.14 has a prebuilt wheel for Python 3.11. With Python 3.14, pip tries to compile
-PyAudio from source and needs the PortAudio headers.
+Before launching VS Code, UC-002 installs the [required packs][uc002-packs] and registers
+the AVH checkout in a temporary pack root. This lets the wizard discover the local Blinky
+reference application without changing your pack registrations. The worker removes the
+pack root and checkout when it exits.
 
-From the repository root in PowerShell, create a virtual environment once using 64-bit Python 3.11.
-If the `py` launcher is unavailable, replace `py -3.11` with the path to your Python 3.11 executable.
-
-```powershell
-py -3.11 -m venv "$env:TEMP\cmsis-e2e-py311"
-```
-
-In each new PowerShell session, put the environment first on `PATH` and launch the test
-from that same session. Check that the version printed is `Python 3.11.x`.
+Blinky uses the Corstone-300 base layer for virtual I/O and standard output. No Python
+setup is needed. PyAudio and OpenCV are dependencies of the AVH audio and video streams.
 
 ```powershell
-$env:Path = "$env:TEMP\cmsis-e2e-py311\Scripts;$env:Path"
-python --version
 npm run e2e -- uc-002-refapp-fvp-solution.test.ts
 ```
-
-This changes only the current session and its child processes. The Windows CI job
-selects Python 3.11 before running Playwright.
-
-### Troubleshooting UC-002 pack discovery
-
-If solution conversion cannot find `ARM::AVH_FVP`, run `cpackget list` in the same shell.
-UC-002 registers a local pack from a temporary Git checkout. A path to a deleted
-`.e2e-setup/AVH` directory indicates a stale registration from a previous run.
-The public pack index cannot supply this local pack.
-
-For an isolated run, point `CMSIS_PACK_ROOT` at a separate pack directory in that shell.
-Initialize the directory and install the [required public packs][uc002-packs] before launching
-Playwright so that the wizard can discover the local Blinky reference application at startup.
-Leave the AVH checkout and registration to UC-002.
 
 [uc002-packs]: ./use-cases/uc-002-refapp-fvp-solution/fixtures/wf-001-refapp-fvp-solution.yml
 
