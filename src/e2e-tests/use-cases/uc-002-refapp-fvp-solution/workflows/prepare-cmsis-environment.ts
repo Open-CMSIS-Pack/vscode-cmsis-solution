@@ -26,6 +26,31 @@ import type { CreateSolutionFixture } from './wf-001-refapp-fvp-solution';
 const PACK_INDEX_URL = 'https://www.keil.com/pack/index.pidx';
 const execute = promisify(execFile);
 
+const makeDirectoriesWritable = async (directory: string): Promise<void> => {
+    await fs.chmod(directory, 0o700);
+    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+            await makeDirectoriesWritable(path.join(directory, entry.name));
+        }
+    }
+};
+
+const removeWorkerDirectory = async (directory: string): Promise<void> => {
+    const options = { recursive: true, force: true };
+    try {
+        await fs.rm(directory, options);
+    } catch (error) {
+        if (process.platform === 'win32' || (error as NodeJS.ErrnoException).code !== 'EACCES') {
+            throw error;
+        }
+
+        // cpackget protects installed packs. Restore directory write access only
+        // inside this worker's private temporary tree before removing it.
+        await makeDirectoriesWritable(directory);
+        await fs.rm(directory, options);
+    }
+};
+
 export const prepareCmsisEnvironment = async (
     fixture: CreateSolutionFixture,
     runTests: (fixture: CreateSolutionFixture) => Promise<void>,
@@ -61,6 +86,6 @@ export const prepareCmsisEnvironment = async (
         } else {
             process.env.CMSIS_PACK_ROOT = previousPackRoot;
         }
-        await fs.rm(directory, { recursive: true, force: true });
+        await removeWorkerDirectory(directory);
     }
 };
