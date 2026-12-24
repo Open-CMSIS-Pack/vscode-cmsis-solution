@@ -26,13 +26,22 @@ import type { CreateSolutionFixture } from './wf-001-refapp-fvp-solution';
 const PACK_INDEX_URL = 'https://www.keil.com/pack/index.pidx';
 const execute = promisify(execFile);
 
-// Pack setup runs before a solution environment is active. Use the bundled executable
-// without relying on the integrated terminal's PATH.
-const isWindows = process.platform === 'win32';
-const cpackgetPath = path.join(CMSIS_TOOLBOX_FOLDER, 'bin', isWindows ? 'cpackget.exe' : 'cpackget');
-const cpackgetCommand = isWindows
-    ? `& '${cpackgetPath.replaceAll("'", "''")}'`
-    : `'${cpackgetPath.replaceAll("'", "'\"'\"'")}'`;
+const makeDirectoriesWritable = async (directory: string): Promise<void> => {
+    try {
+        await fs.chmod(directory, 0o700);
+    } catch (error) {
+        // Pack setup may have failed before creating this directory.
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return;
+        }
+        throw error;
+    }
+    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+            await makeDirectoriesWritable(path.join(directory, entry.name));
+        }
+    }
+};
 
 export const prepareCmsisEnvironment = async (
     fixture: CreateSolutionFixture,
@@ -41,10 +50,11 @@ export const prepareCmsisEnvironment = async (
     const cpackget = path.join(getCmsisToolboxRoot(), 'bin', process.platform === 'win32' ? 'cpackget.exe' : 'cpackget');
     const previousPackRoot = process.env.CMSIS_PACK_ROOT;
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uc-002-'));
+    const packRoot = path.join(directory, 'packs');
 
     try {
         // Keep the local pack registration and its temporary checkout together for the worker's lifetime.
-        process.env.CMSIS_PACK_ROOT = path.join(directory, 'packs');
+        process.env.CMSIS_PACK_ROOT = packRoot;
         await execute(cpackget, ['init', PACK_INDEX_URL], { timeout: TASK_TIMEOUT_MS });
 
         for (const pack of fixture.required_packs) {
@@ -68,6 +78,11 @@ export const prepareCmsisEnvironment = async (
             delete process.env.CMSIS_PACK_ROOT;
         } else {
             process.env.CMSIS_PACK_ROOT = previousPackRoot;
+        }
+        if (process.platform !== 'win32') {
+            // cpackget protects installed pack directories. Unlock them before rm
+            // starts deleting siblings in parallel.
+            await makeDirectoriesWritable(packRoot);
         }
         await fs.rm(directory, { recursive: true, force: true });
     }

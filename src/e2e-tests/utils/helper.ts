@@ -46,7 +46,8 @@ export async function copyTerminalText(vscode: VsCodeDriver): Promise<string> {
     await page.evaluate(() => navigator.clipboard.writeText(''));
 
     await vscode.page.getCommands().runCommandFromPalette('Terminal: Select All');
-    await vscode.page.getCommands().runCommandFromPalette('Terminal: Copy Selection');
+    // Opening the palette again presses Escape, which clears a focused terminal's selection.
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+KeyC' : 'Control+Shift+KeyC');
 
     const copiedText = await page.evaluate(() =>
         navigator.clipboard.readText(),
