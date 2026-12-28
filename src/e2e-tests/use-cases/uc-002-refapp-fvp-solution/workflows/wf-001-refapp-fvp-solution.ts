@@ -480,6 +480,7 @@ export const runWf001RefAppFVPSolution = async (
                         }).toContain(expectedText);
                     }
                 } catch (error) {
+                    await vsCodeDriver.page.screenshot('UC-002/CMSIS Run terminal failure');
                     const cause = error instanceof Error ? error.message : String(error);
                     throw new Error(
                         'FVP did not produce the expected application output.\n'

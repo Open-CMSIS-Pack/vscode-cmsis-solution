@@ -114,6 +114,8 @@ export class TerminalDriver {
             `cmsis-e2e-command-${id}.txt`,
         );
 
+        const pendingFile = `${completionFile}.tmp`;
+
         // Capture only this command's output. Windows PowerShell can set $? to false
         // when a successful native command writes to stderr, so prefer its exit code.
         const wrappedCommand = process.platform === 'win32'
@@ -123,13 +125,14 @@ export class TerminalDriver {
                 '$exitCode=if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($succeeded) { 0 } else { 1 } ' +
                 '} catch { $commandOutput=$_; $exitCode=1 }',
                 '$commandOutput',
-                `Set-Content -LiteralPath "${completionFile}" -Encoding UTF8 -Value @($commandOutput; "${marker}:$exitCode")`,
+                `Set-Content -LiteralPath "${pendingFile}" -Encoding UTF8 -Value @($commandOutput; "${marker}:$exitCode") -ErrorAction Stop`,
+                `Move-Item -LiteralPath "${pendingFile}" -Destination "${completionFile}"`,
             ].join('; ')
             : [
                 `commandOutput=$(${command} 2>&1)`,
                 'exitCode=$?',
                 'printf \'%s\\n\' "$commandOutput"',
-                `printf '%s\\n${marker}:%s\\n' "$commandOutput" "$exitCode" > "${completionFile}"`,
+                `printf '%s\\n${marker}:%s\\n' "$commandOutput" "$exitCode" > "${pendingFile}" && mv -- "${pendingFile}" "${completionFile}"`,
             ].join('; ');
 
         const terminal = this.getActiveTerminal();
@@ -138,7 +141,7 @@ export class TerminalDriver {
             await terminal.pressSequentially(wrappedCommand);
             await terminal.press('Enter');
 
-            // The file can exist before the shell finishes writing the output.
+            // The shell publishes the completed output by renaming the temporary file.
             const markerPattern = new RegExp(`${marker}:(-?\\d+)\\s*$`);
             let result = '';
             await expect.poll(
@@ -174,9 +177,8 @@ export class TerminalDriver {
 
             return { exitCode, output };
         } finally {
-            if (fs.existsSync(completionFile)) {
-                fs.unlinkSync(completionFile);
-            }
+            fs.rmSync(completionFile, { force: true });
+            fs.rmSync(pendingFile, { force: true });
         }
     }
 }

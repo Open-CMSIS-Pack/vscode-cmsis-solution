@@ -29,7 +29,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
+import { installExtension } from '../infrastructure/vscode';
 import { TestDirectories } from '../infrastructure/test-directories';
 import { log } from './logger';
 
@@ -47,14 +47,6 @@ async function getLocalExtensions(): Promise<string[]> {
         .map((file) => path.join(EXTENSIONS_DIR, file));
 }
 
-const getCodeCliExecutableRelativePath = (platform: typeof process.platform): string => {
-    switch (platform) {
-        case 'win32': return '.\\bin\\code.cmd';
-        case 'darwin': return '../Resources/app/bin/code';
-        default: return './bin/code';
-    }
-};
-
 /**
  * Manages VS Code extension installation for testing
  */
@@ -65,64 +57,11 @@ export class ExtensionCache {
     ) {}
 
     async installExtension(extensionPathOrId: string): Promise<void> {
-        const codeCliExecutablePath = path.resolve(
-            path.dirname(this.vsCodeExecutablePath),
-            getCodeCliExecutableRelativePath(process.platform)
-        );
-
-        log('info', '🔧 Installing extension:', extensionPathOrId);
-        log('debug', '📁 VS Code executable path:', this.vsCodeExecutablePath);
-        log('debug', '📁 Code CLI path:', codeCliExecutablePath);
-        log('debug', '📁 Extensions dir:', this.testDirectories.extensions);
-
-        if (!fs.existsSync(codeCliExecutablePath)) {
-            log('error', '❌ Code CLI executable not found at:', codeCliExecutablePath);
-            throw new Error(`Code CLI executable not found at: ${codeCliExecutablePath}`);
-        }
-
-        try {
-            // On Windows, use spawn with shell: true for .cmd files
-            const process = spawn(codeCliExecutablePath, [
-                `--extensions-dir=${this.testDirectories.extensions}`,
-                `--install-extension=${extensionPathOrId}`,
-            ], {
-                shell: true,
-                stdio: 'pipe'
-            });
-
-            let stdout = '';
-            let stderr = '';
-
-            process.stdout?.on('data', (data: Buffer) => {
-                stdout += data.toString();
-            });
-
-            process.stderr?.on('data', (data: Buffer) => {
-                stderr += data.toString();
-            });
-
-            await new Promise<void>((resolve, reject) => {
-                process.on('close', (code: number) => {
-                    if (code === 0) {
-                        log('info', `✅ Installed extension ${extensionPathOrId} into test environment`);
-                        if (stdout) log('debug', 'Output:', stdout);
-                        resolve();
-                    } else {
-                        log('error', '❌ Failed to install extension. Exit code:', code);
-                        if (stderr) log('error', 'Error output:', stderr);
-                        reject(new Error(`Extension installation failed with exit code ${code}: ${stderr}`));
-                    }
-                });
-
-                process.on('error', (error: Error) => {
-                    log('error', '❌ Process error:', error);
-                    reject(error);
-                });
-            });
-        } catch (error) {
-            log('error', '❌ Failed to install extension:', error);
-            throw error;
-        }
+        await installExtension({
+            extensionId: extensionPathOrId,
+            vsCodeExecutablePath: this.vsCodeExecutablePath,
+            testDirectories: this.testDirectories,
+        });
     }
 }
 

@@ -53,6 +53,9 @@ const TEST_USER_SETTINGS = {
     'workbench.secondarySideBar.defaultVisibility': 'hidden',
     'chat.commandCenter.enabled': false,
     'workbench.startupEditor': 'none',
+    // The terminal driver uses PowerShell syntax on Windows and POSIX shell syntax on Linux.
+    'terminal.integrated.defaultProfile.windows': 'PowerShell',
+    'terminal.integrated.defaultProfile.linux': 'bash',
 };
 
 export const createTestDirectories = async (): Promise<TestDirectories> => {
